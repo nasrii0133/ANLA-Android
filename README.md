@@ -1,25 +1,33 @@
-# ANLA
+# ANLA – Akıllı Belge Açıklama Uygulaması
 
-ANLA, karmaşık belge ve metinleri kullanıcılar için daha anlaşılır hâle getirmeyi amaçlayan bir Android uygulamasıdır.
+## Proje Hakkında
+ANLA, kullanıcıların karmaşık belge ve metinleri daha kolay anlamasını amaçlayan Kotlin ve Jetpack Compose tabanlı bir Android uygulamasıdır.
 
 ## Projenin Amacı
-Kullanıcıların günlük hayatta karşılaştıkları resmî yazıları, faturaları ve bilgilendirme belgelerini daha kolay anlamalarına yardımcı olmak.
+Resmî yazılar, faturalar, bilgilendirme belgeleri ve benzeri metinlerde yer alan zor ifadelerin kullanıcılar için daha anlaşılır hâle getirilmesi hedeflenmektedir.
 
-## Planlanan Özellikler
-- Kamera ile belge tarama
-- OCR ile metin tanıma
-- Tanınan metni kontrol etme ve düzenleme
-- Yapay zekâ ile sade Türkçe açıklama
-- Önemli noktaları listeleme
-- Açıklama geçmişini kaydetme
+## Hedeflenen Özellikler
+- Kamera ile belge görüntüsü alma
+- Galeriden belge seçme
+- OCR ile belge metnini tanıma
+- Yapay zekâ yardımıyla metni sadeleştirme
+- Önemli noktaları ve zor terimleri açıklama
+- Önceki belge açıklamalarını görüntüleme
 
-## Kullanılacak Teknolojiler
+## Kullanılan Teknolojiler
 - Kotlin
 - Android Studio
 - Jetpack Compose
-- Google ML Kit
-- Room Database
-- REST API
+- Android SDK
 
-## Geliştirme Durumu
-Proje planlama ve tasarım aşamasındadır.
+## Mevcut Geliştirme Durumu
+- [x] Android proje iskeleti oluşturuldu.
+- [x] Ana ekran arayüzü hazırlandı.
+- [ ] Kamera ile belge alma
+- [ ] Galeriden belge seçme
+- [ ] OCR entegrasyonu
+- [ ] Yapay zekâ ile açıklama oluşturma
+- [ ] Geçmiş kayıtlarının saklanması
+
+## Geliştirme Notu
+Proje aşamalı olarak geliştirilmektedir. Tamamlanmamış özellikler sonraki geliştirme aşamalarında uygulanacaktır.
