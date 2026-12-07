@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.ui.theme.ANLATheme
 
 private val Navy = Color(0xFF172B4D)
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ANLAHomeScreen() {
     val context = LocalContext.current
+    val offlineAnalyzer = remember { OfflineRuleBasedAnalyzer() }
 
     var recognizedText by remember { mutableStateOf("") }
     var summaryText by remember { mutableStateOf("") }
@@ -232,7 +234,7 @@ fun ANLAHomeScreen() {
 
                 Button(
                     onClick = {
-                        summaryText = createQuickSummary(recognizedText)
+                        summaryText = offlineAnalyzer.createQuickSummary(recognizedText)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -290,19 +292,5 @@ fun ANLAHomeScreen() {
                 color = Color.Gray
             )
         }
-    }
-}
-
-private fun createQuickSummary(text: String): String {
-    val sentences = text
-        .replace("\n", " ")
-        .split(Regex("(?<=[.!?])\\s+"))
-        .map { it.trim() }
-        .filter { it.length > 20 }
-
-    return if (sentences.isEmpty()) {
-        "Özet oluşturulamadı."
-    } else {
-        sentences.take(3).joinToString("\n\n")
     }
 }
