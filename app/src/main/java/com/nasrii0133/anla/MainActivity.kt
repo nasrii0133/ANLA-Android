@@ -24,8 +24,13 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.nasrii0133.anla.analysis.AnalysisOutcome
+import com.nasrii0133.anla.analysis.DocumentAnalysisResult
+import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.ui.theme.ANLATheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 private val Navy = Color(0xFF172B4D)
 private val Teal = Color(0xFF16A6A1)
@@ -46,15 +51,26 @@ class MainActivity : ComponentActivity() {
 fun ANLAHomeScreen() {
     val context = LocalContext.current
     val offlineAnalyzer = remember { OfflineRuleBasedAnalyzer() }
+    val geminiAnalyzer = remember { GeminiDocumentAnalyzer() }
+    val coroutineScope = rememberCoroutineScope()
 
     var recognizedText by remember { mutableStateOf("") }
     var summaryText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+    var aiResult by remember { mutableStateOf<DocumentAnalysisResult?>(null) }
+    var isAnalyzingAi by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf<String?>(null) }
+    var aiJob by remember { mutableStateOf<Job?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
+            aiJob?.cancel()
+            aiJob = null
+            isAnalyzingAi = false
+            aiResult = null
+            aiError = null
             status = "Belge inceleniyor..."
             recognizedText = ""
             summaryText = ""
@@ -250,6 +266,64 @@ fun ANLAHomeScreen() {
                         fontWeight = FontWeight.Bold
                     )
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = {
+                        if (isAnalyzingAi || recognizedText.isBlank()) return@Button
+                        isAnalyzingAi = true
+                        aiError = null
+                        val currentText = recognizedText
+                        aiJob = coroutineScope.launch {
+                            try {
+                                when (val outcome = geminiAnalyzer.analyze(currentText)) {
+                                    is AnalysisOutcome.Success -> {
+                                        aiResult = outcome.result
+                                        aiError = null
+                                    }
+
+                                    is AnalysisOutcome.Failure -> {
+                                        aiResult = null
+                                        aiError = outcome.message
+                                    }
+                                }
+                            } finally {
+                                isAnalyzingAi = false
+                            }
+                        }
+                    },
+                    enabled = !isAnalyzingAi,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(55.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Teal
+                    )
+                ) {
+                    if (isAnalyzingAi) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "AI analiz ediyor...",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    } else {
+                        Text(
+                            text = "AI ile Analiz Et",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
             }
 
             if (summaryText.isNotEmpty()) {
@@ -280,6 +354,148 @@ fun ANLAHomeScreen() {
                             color = Color.DarkGray,
                             lineHeight = 21.sp
                         )
+                    }
+                }
+            }
+
+            if (aiError != null) {
+                Spacer(modifier = Modifier.height(15.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFFFFEBEE)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = "AI Analizi Tamamlanamadı",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFB71C1C)
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = aiError.orEmpty(),
+                            fontSize = 14.sp,
+                            color = Color(0xFF5F2120),
+                            lineHeight = 20.sp
+                        )
+                    }
+                }
+            }
+
+            aiResult?.let { result ->
+                Spacer(modifier = Modifier.height(15.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color.White
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = "Yapay Zekâ Analizi (Gemini)",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Navy
+                        )
+
+                        if (result.documentType.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Genel Konu / Belge Türü",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Teal
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val topicText = if (result.detectedLanguage.isNotBlank()) {
+                                "${result.documentType} (${result.detectedLanguage})"
+                            } else {
+                                result.documentType
+                            }
+                            Text(
+                                text = topicText,
+                                fontSize = 14.sp,
+                                color = Color.DarkGray,
+                                lineHeight = 20.sp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Sade Türkçe Açıklama",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Teal
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = result.summary,
+                            fontSize = 14.sp,
+                            color = Color.DarkGray,
+                            lineHeight = 21.sp
+                        )
+
+                        if (result.keyPoints.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Önemli Noktalar",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Teal
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            result.keyPoints.forEach { point ->
+                                Text(
+                                    text = "• $point",
+                                    fontSize = 14.sp,
+                                    color = Color.DarkGray,
+                                    lineHeight = 20.sp,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
+                        }
+
+                        if (result.difficultTerms.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Zor Terimler",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Teal
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            result.difficultTerms.forEach { item ->
+                                Text(
+                                    text = "${item.term}: ${item.explanation}",
+                                    fontSize = 14.sp,
+                                    color = Color.DarkGray,
+                                    lineHeight = 20.sp,
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                )
+                            }
+                        }
+
+                        if (!result.notice.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = result.notice,
+                                fontSize = 12.sp,
+                                color = Color.Gray,
+                                lineHeight = 18.sp
+                            )
+                        }
                     }
                 }
             }
