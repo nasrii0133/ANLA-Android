@@ -23,6 +23,7 @@ data class DocumentAnalysisResult(
 
 enum class AnalysisErrorType {
     NO_INTERNET,
+    SSL_ERROR,
     MISSING_API_KEY,
     TIMEOUT,
     RATE_LIMITED,

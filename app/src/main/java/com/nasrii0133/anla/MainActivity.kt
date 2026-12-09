@@ -61,11 +61,16 @@ fun ANLAHomeScreen() {
     var isAnalyzingAi by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf<String?>(null) }
     var aiJob by remember { mutableStateOf<Job?>(null) }
+    var activeAiRequestId by remember { mutableLongStateOf(0L) }
+    var activeOcrRequestId by remember { mutableLongStateOf(0L) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
+            val ocrRequestId = activeOcrRequestId + 1
+            activeOcrRequestId = ocrRequestId
+            activeAiRequestId += 1
             aiJob?.cancel()
             aiJob = null
             isAnalyzingAi = false
@@ -83,23 +88,33 @@ fun ANLAHomeScreen() {
 
                 recognizer.process(image)
                     .addOnSuccessListener { visionText ->
-                        recognizedText = visionText.text
-
-                        status = if (visionText.text.isBlank()) {
-                            "Görselde okunabilir bir yazı bulunamadı."
-                        } else {
-                            "Belgedeki yazılar başarıyla çıkarıldı."
+                        if (activeOcrRequestId == ocrRequestId) {
+                            val extractedText = visionText.text
+                            if (extractedText.isBlank()) {
+                                recognizedText = ""
+                                status = "Görselde okunabilir bir yazı bulunamadı."
+                            } else {
+                                recognizedText = extractedText
+                                status = "Belgedeki yazılar başarıyla çıkarıldı."
+                            }
                         }
 
                         recognizer.close()
                     }
                     .addOnFailureListener {
-                        status = "Belge okunurken bir hata oluştu."
+                        if (activeOcrRequestId == ocrRequestId) {
+                            status = "Belge okunurken bir hata oluştu."
+                        }
+                        recognizer.close()
+                    }
+                    .addOnCanceledListener {
                         recognizer.close()
                     }
 
             } catch (e: Exception) {
-                status = "Görsel açılamadı: ${e.localizedMessage}"
+                if (activeOcrRequestId == ocrRequestId) {
+                    status = "Görsel açılamadı: ${e.localizedMessage}"
+                }
             }
         }
     }
@@ -215,7 +230,7 @@ fun ANLAHomeScreen() {
                 )
             }
 
-            if (recognizedText.isNotEmpty()) {
+            if (recognizedText.isNotBlank()) {
                 Spacer(modifier = Modifier.height(15.dp))
 
                 Card(
@@ -272,12 +287,16 @@ fun ANLAHomeScreen() {
                 Button(
                     onClick = {
                         if (isAnalyzingAi || recognizedText.isBlank()) return@Button
+                        val requestId = activeAiRequestId + 1
+                        activeAiRequestId = requestId
                         isAnalyzingAi = true
                         aiError = null
                         val currentText = recognizedText
                         aiJob = coroutineScope.launch {
                             try {
-                                when (val outcome = geminiAnalyzer.analyze(currentText)) {
+                                val outcome = geminiAnalyzer.analyze(currentText)
+                                if (activeAiRequestId != requestId) return@launch
+                                when (outcome) {
                                     is AnalysisOutcome.Success -> {
                                         aiResult = outcome.result
                                         aiError = null
@@ -289,7 +308,10 @@ fun ANLAHomeScreen() {
                                     }
                                 }
                             } finally {
-                                isAnalyzingAi = false
+                                if (activeAiRequestId == requestId) {
+                                    isAnalyzingAi = false
+                                    aiJob = null
+                                }
                             }
                         }
                     },

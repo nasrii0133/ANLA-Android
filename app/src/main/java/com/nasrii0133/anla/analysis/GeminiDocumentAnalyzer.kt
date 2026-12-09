@@ -6,11 +6,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -20,6 +24,10 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class GeminiDocumentAnalyzer(
     private val model: String = DEFAULT_MODEL,
@@ -72,119 +80,119 @@ class GeminiDocumentAnalyzer(
                         .post(requestBodyJson.toRequestBody(JSON_MEDIA_TYPE))
                         .build()
 
-                    val outcome: AnalysisOutcome? = httpClient.newCall(request).execute().use { response ->
-                        val elapsedMs = System.currentTimeMillis() - startTimeMs
-                        val responseBody = try {
-                            response.body?.string().orEmpty()
-                        } catch (e: IOException) {
-                            logError(
-                                "Attempt $attempt/$maxAttempts body read failed: " +
-                                    "httpCode=${response.code} elapsedMs=$elapsedMs " +
-                                    "exception=${e.javaClass.simpleName}"
-                            )
-                            ""
-                        }
+                    val call = httpClient.newCall(request)
+                    val rawResponse = executeCancellable(call)
+                    ensureActive()
 
-                        logDebug(
-                            "Attempt $attempt/$maxAttempts received: model=$model " +
-                                "httpCode=${response.code} elapsedMs=$elapsedMs"
+                    val elapsedMs = System.currentTimeMillis() - startTimeMs
+                    if (rawResponse.bodyReadError != null) {
+                        logError(
+                            "Attempt $attempt/$maxAttempts body read failed: " +
+                                "httpCode=${rawResponse.code} elapsedMs=$elapsedMs " +
+                                "exception=${rawResponse.bodyReadError.javaClass.simpleName}"
                         )
+                    }
 
-                        when (response.code) {
-                            in 200..299 -> {
-                                val parsed = responseParser.parse(responseBody)
-                                when (parsed) {
-                                    is AnalysisOutcome.Success -> logDebug(
-                                        "Attempt $attempt/$maxAttempts parse succeeded: " +
-                                            "httpCode=${response.code} " +
-                                            "keyPoints=${parsed.result.keyPoints.size} " +
-                                            "difficultTerms=${parsed.result.difficultTerms.size}"
-                                    )
-                                    is AnalysisOutcome.Failure -> logWarn(
-                                        "Attempt $attempt/$maxAttempts parse failed: " +
-                                            "httpCode=${response.code} errorType=${parsed.type}"
-                                    )
-                                }
-                                parsed
-                            }
-                            429, 503 -> {
-                                val details = extractSafeErrorDetails(responseBody, apiKey)
-                                logWarn(
-                                    "Attempt $attempt/$maxAttempts retryable HTTP error: " +
-                                        "model=$model httpCode=${response.code} $details"
+                    logDebug(
+                        "Attempt $attempt/$maxAttempts received: model=$model " +
+                            "httpCode=${rawResponse.code} elapsedMs=$elapsedMs"
+                    )
+
+                    val responseBody = rawResponse.body
+                    val outcome: AnalysisOutcome? = when (rawResponse.code) {
+                        in 200..299 -> {
+                            val parsed = responseParser.parse(responseBody)
+                            when (parsed) {
+                                is AnalysisOutcome.Success -> logDebug(
+                                    "Attempt $attempt/$maxAttempts parse succeeded: " +
+                                        "httpCode=${rawResponse.code} " +
+                                        "keyPoints=${parsed.result.keyPoints.size} " +
+                                        "difficultTerms=${parsed.result.difficultTerms.size}"
                                 )
-                                if (attempt < maxAttempts) {
-                                    retryDelayMs = RETRY_DELAYS_MS[attempt - 1]
-                                    null
-                                } else if (response.code == 429) {
-                                    AnalysisOutcome.Failure(
-                                        type = AnalysisErrorType.RATE_LIMITED,
-                                        message = "API kullanım sınırına ulaşıldı (HTTP 429). " +
-                                            "$maxAttempts deneme yapıldı, lütfen biraz bekleyip tekrar deneyin."
-                                    )
-                                } else {
-                                    AnalysisOutcome.Failure(
-                                        type = AnalysisErrorType.SERVER_ERROR,
-                                        message = "Yapay zekâ servisi yoğunluk nedeniyle şu anda yanıt veremiyor (HTTP 503). " +
-                                            "$maxAttempts deneme yapıldı, lütfen biraz sonra tekrar deneyin."
-                                    )
-                                }
-                            }
-                            400 -> {
-                                logError(
-                                    "Attempt $attempt/$maxAttempts HTTP bad request (no retry): " +
-                                        "model=$model httpCode=400 " +
-                                        extractSafeErrorDetails(responseBody, apiKey)
+                                is AnalysisOutcome.Failure -> logWarn(
+                                    "Attempt $attempt/$maxAttempts parse failed: " +
+                                        "httpCode=${rawResponse.code} errorType=${parsed.type}"
                                 )
+                            }
+                            parsed
+                        }
+                        429, 503 -> {
+                            val details = extractSafeErrorDetails(responseBody, apiKey)
+                            logWarn(
+                                "Attempt $attempt/$maxAttempts retryable HTTP error: " +
+                                    "model=$model httpCode=${rawResponse.code} $details"
+                            )
+                            if (attempt < maxAttempts) {
+                                retryDelayMs = RETRY_DELAYS_MS[attempt - 1]
+                                null
+                            } else if (rawResponse.code == 429) {
                                 AnalysisOutcome.Failure(
-                                    type = AnalysisErrorType.UNKNOWN,
-                                    message = "İstek sunucu tarafından kabul edilmedi (HTTP 400)."
+                                    type = AnalysisErrorType.RATE_LIMITED,
+                                    message = "API kullanım sınırına ulaşıldı (HTTP 429). " +
+                                        "$maxAttempts deneme yapıldı, lütfen biraz bekleyip tekrar deneyin."
                                 )
-                            }
-                            401, 403 -> {
-                                logError(
-                                    "Attempt $attempt/$maxAttempts HTTP auth error (no retry): " +
-                                        "model=$model httpCode=${response.code} " +
-                                        extractSafeErrorDetails(responseBody, apiKey)
-                                )
-                                AnalysisOutcome.Failure(
-                                    type = AnalysisErrorType.MISSING_API_KEY,
-                                    message = "API anahtarı geçersiz veya yetkisiz (HTTP ${response.code}). Lütfen yapılandırmayı kontrol edin."
-                                )
-                            }
-                            408, 504 -> {
-                                logWarn(
-                                    "Attempt $attempt/$maxAttempts HTTP timeout (no retry): " +
-                                        "model=$model httpCode=${response.code} " +
-                                        extractSafeErrorDetails(responseBody, apiKey)
-                                )
-                                AnalysisOutcome.Failure(
-                                    type = AnalysisErrorType.TIMEOUT,
-                                    message = "Sunucu yanıt süresi doldu (HTTP ${response.code}). Lütfen tekrar deneyin."
-                                )
-                            }
-                            in 500..599 -> {
-                                logError(
-                                    "Attempt $attempt/$maxAttempts HTTP server error (no retry): " +
-                                        "model=$model httpCode=${response.code} " +
-                                        extractSafeErrorDetails(responseBody, apiKey)
-                                )
+                            } else {
                                 AnalysisOutcome.Failure(
                                     type = AnalysisErrorType.SERVER_ERROR,
-                                    message = "Yapay zekâ servisi şu anda geçici olarak yanıt veremiyor (HTTP ${response.code}). Lütfen daha sonra tekrar deneyin."
+                                    message = "Yapay zekâ servisi yoğunluk nedeniyle şu anda yanıt veremiyor (HTTP 503). " +
+                                        "$maxAttempts deneme yapıldı, lütfen biraz sonra tekrar deneyin."
                                 )
                             }
-                            else -> {
-                                logError(
-                                    "Attempt $attempt/$maxAttempts HTTP unexpected error (no retry): " +
-                                        "model=$model httpCode=${response.code} " +
-                                        extractSafeErrorDetails(responseBody, apiKey)
-                                )
-                                AnalysisOutcome.Failure(
-                                    type = AnalysisErrorType.UNKNOWN,
-                                    message = "Yapay zekâ isteği başarısız oldu (HTTP ${response.code})."
-                                )
-                            }
+                        }
+                        400 -> {
+                            logError(
+                                "Attempt $attempt/$maxAttempts HTTP bad request (no retry): " +
+                                    "model=$model httpCode=400 " +
+                                    extractSafeErrorDetails(responseBody, apiKey)
+                            )
+                            AnalysisOutcome.Failure(
+                                type = AnalysisErrorType.UNKNOWN,
+                                message = "İstek sunucu tarafından kabul edilmedi (HTTP 400)."
+                            )
+                        }
+                        401, 403 -> {
+                            logError(
+                                "Attempt $attempt/$maxAttempts HTTP auth error (no retry): " +
+                                    "model=$model httpCode=${rawResponse.code} " +
+                                    extractSafeErrorDetails(responseBody, apiKey)
+                            )
+                            AnalysisOutcome.Failure(
+                                type = AnalysisErrorType.MISSING_API_KEY,
+                                message = "API anahtarı geçersiz veya yetkisiz (HTTP ${rawResponse.code}). Lütfen yapılandırmayı kontrol edin."
+                            )
+                        }
+                        408, 504 -> {
+                            logWarn(
+                                "Attempt $attempt/$maxAttempts HTTP timeout (no retry): " +
+                                    "model=$model httpCode=${rawResponse.code} " +
+                                    extractSafeErrorDetails(responseBody, apiKey)
+                            )
+                            AnalysisOutcome.Failure(
+                                type = AnalysisErrorType.TIMEOUT,
+                                message = "Sunucu yanıt süresi doldu (HTTP ${rawResponse.code}). Lütfen tekrar deneyin."
+                            )
+                        }
+                        in 500..599 -> {
+                            logError(
+                                "Attempt $attempt/$maxAttempts HTTP server error (no retry): " +
+                                    "model=$model httpCode=${rawResponse.code} " +
+                                    extractSafeErrorDetails(responseBody, apiKey)
+                            )
+                            AnalysisOutcome.Failure(
+                                type = AnalysisErrorType.SERVER_ERROR,
+                                message = "Yapay zekâ servisi şu anda geçici olarak yanıt veremiyor (HTTP ${rawResponse.code}). Lütfen daha sonra tekrar deneyin."
+                            )
+                        }
+                        else -> {
+                            logError(
+                                "Attempt $attempt/$maxAttempts HTTP unexpected error (no retry): " +
+                                    "model=$model httpCode=${rawResponse.code} " +
+                                    extractSafeErrorDetails(responseBody, apiKey)
+                            )
+                            AnalysisOutcome.Failure(
+                                type = AnalysisErrorType.UNKNOWN,
+                                message = "Yapay zekâ isteği başarısız oldu (HTTP ${rawResponse.code})."
+                            )
                         }
                     }
 
@@ -232,6 +240,20 @@ class GeminiDocumentAnalyzer(
                         message = "Ağ bağlantısına ulaşılamıyor. İnternet bağlantınızı kontrol edin.",
                         cause = e
                     )
+                } catch (e: SSLHandshakeException) {
+                    logException("SSL_ERROR", attempt, maxAttempts, e, startTimeMs, apiKey)
+                    return@withContext AnalysisOutcome.Failure(
+                        type = AnalysisErrorType.SSL_ERROR,
+                        message = "Güvenli bağlantı (SSL) kurulamadı. Cihaz tarih/saat ayarını ve ağ bağlantınızı kontrol edin.",
+                        cause = e
+                    )
+                } catch (e: SSLException) {
+                    logException("SSL_ERROR", attempt, maxAttempts, e, startTimeMs, apiKey)
+                    return@withContext AnalysisOutcome.Failure(
+                        type = AnalysisErrorType.SSL_ERROR,
+                        message = "Güvenli bağlantı sırasında bir sertifika veya şifreleme hatası oluştu. Lütfen tekrar deneyin.",
+                        cause = e
+                    )
                 } catch (e: IOException) {
                     logException("IO_ERROR", attempt, maxAttempts, e, startTimeMs, apiKey)
                     return@withContext AnalysisOutcome.Failure(
@@ -272,6 +294,63 @@ class GeminiDocumentAnalyzer(
             )
         }
     }
+
+    private data class RawHttpResponse(
+        val code: Int,
+        val body: String,
+        val bodyReadError: IOException? = null
+    )
+
+    private suspend fun executeCancellable(call: Call): RawHttpResponse =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            var bodyReadError: IOException? = null
+                            val bodyText = try {
+                                res.body?.string().orEmpty()
+                            } catch (e: IOException) {
+                                if (call.isCanceled() || !continuation.isActive) {
+                                    return
+                                }
+                                if (res.code in 200..299) {
+                                    if (continuation.isActive) {
+                                        continuation.resumeWithException(e)
+                                    }
+                                    return
+                                }
+                                bodyReadError = e
+                                ""
+                            }
+
+                            if (continuation.isActive) {
+                                continuation.resume(
+                                    RawHttpResponse(
+                                        code = res.code,
+                                        body = bodyText,
+                                        bodyReadError = bodyReadError
+                                    )
+                                )
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(e)
+                        }
+                    }
+                }
+
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+            })
+        }
 
     private fun buildRequestJson(documentText: String): JSONObject {
         val systemInstruction = JSONObject().put(
@@ -366,9 +445,18 @@ class GeminiDocumentAnalyzer(
             val errorObj = JSONObject(responseBody).optJSONObject("error")
                 ?: return "nonErrorJson(length=${responseBody.length})"
             val apiErrorCode = errorObj.optInt("code", -1)
-            val status = errorObj.optString("status", "").trim().ifBlank { "UNKNOWN" }
+            val status = if (errorObj.isNull("status")) {
+                "UNKNOWN"
+            } else {
+                errorObj.optString("status", "").trim().ifBlank { "UNKNOWN" }
+            }
+            val rawMessage = if (errorObj.isNull("message")) {
+                ""
+            } else {
+                errorObj.optString("message", "").trim()
+            }
             val safeMessage = sanitizeLogText(
-                text = errorObj.optString("message", "").trim(),
+                text = rawMessage,
                 apiKey = apiKey,
                 maxLength = 200
             )

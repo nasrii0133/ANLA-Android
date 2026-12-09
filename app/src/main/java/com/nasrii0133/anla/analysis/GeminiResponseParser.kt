@@ -26,9 +26,8 @@ class GeminiResponseParser {
         val candidates = rootJson.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
             val blockReason = rootJson.optJSONObject("promptFeedback")
-                ?.optString("blockReason", "")
+                ?.optCleanString("blockReason")
                 .orEmpty()
-                .trim()
 
             val message = if (blockReason.isNotEmpty()) {
                 "Belge güvenlik politikaları nedeniyle analiz edilemedi."
@@ -42,7 +41,13 @@ class GeminiResponseParser {
             )
         }
 
-        val extractedText = extractCandidateText(candidates)
+        val firstCandidate = candidates.optJSONObject(0)
+        val finishReason = firstCandidate?.optCleanString("finishReason").orEmpty().uppercase()
+        mapBlockingFinishReason(finishReason)?.let { failure ->
+            return failure
+        }
+
+        val extractedText = extractCandidateText(firstCandidate)
         if (extractedText.isBlank()) {
             return AnalysisOutcome.Failure(
                 type = AnalysisErrorType.INVALID_RESPONSE,
@@ -75,10 +80,27 @@ class GeminiResponseParser {
         )
     }
 
-    private fun extractCandidateText(candidates: JSONArray): String {
+    private fun mapBlockingFinishReason(finishReason: String): AnalysisOutcome.Failure? {
+        return when (finishReason) {
+            "MAX_TOKENS" -> AnalysisOutcome.Failure(
+                type = AnalysisErrorType.INVALID_RESPONSE,
+                message = "Yapay zekâ yanıtı uzunluk sınırına ulaştığı için yarım kaldı (MAX_TOKENS). Lütfen daha kısa bir metinle tekrar deneyin."
+            )
+            "SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII" -> AnalysisOutcome.Failure(
+                type = AnalysisErrorType.INVALID_RESPONSE,
+                message = "Belge güvenlik politikaları nedeniyle analiz edilemedi ($finishReason)."
+            )
+            "RECITATION" -> AnalysisOutcome.Failure(
+                type = AnalysisErrorType.INVALID_RESPONSE,
+                message = "Belge telif veya alıntı kısıtlamaları nedeniyle analiz edilemedi (RECITATION)."
+            )
+            else -> null
+        }
+    }
+
+    private fun extractCandidateText(firstCandidate: JSONObject?): String {
         val builder = StringBuilder()
-        val firstCandidate = candidates.optJSONObject(0) ?: return ""
-        val content = firstCandidate.optJSONObject("content") ?: return ""
+        val content = firstCandidate?.optJSONObject("content") ?: return ""
         val parts = content.optJSONArray("parts") ?: return ""
 
         for (index in 0 until parts.length()) {
@@ -86,7 +108,7 @@ class GeminiResponseParser {
             // Düşünme (thought) parçalarını nihai JSON çıktısına karıştırma.
             if (part.optBoolean("thought", false)) continue
 
-            val text = part.optString("text", "")
+            val text = part.optCleanString("text")
             if (text.isNotBlank()) {
                 if (builder.isNotEmpty()) builder.append("\n")
                 builder.append(text)
@@ -134,9 +156,9 @@ class GeminiResponseParser {
     }
 
     private fun buildStructuredOutcome(json: JSONObject): AnalysisOutcome {
-        val documentType = json.optString("documentType", "").trim()
-        val detectedLanguage = json.optString("detectedLanguage", "").trim()
-        val rawSummary = json.optString("summary", "").trim()
+        val documentType = json.optCleanString("documentType")
+        val detectedLanguage = json.optCleanString("detectedLanguage")
+        val rawSummary = json.optCleanString("summary")
         val keyPoints = parseStringList(json.optJSONArray("keyPoints"))
         val difficultTerms = parseDifficultTerms(json.optJSONArray("difficultTerms"))
 
@@ -170,7 +192,7 @@ class GeminiResponseParser {
         if (array == null) return emptyList()
         val items = mutableListOf<String>()
         for (index in 0 until array.length()) {
-            val value = array.optString(index, "").trim()
+            val value = array.optCleanString(index)
             if (value.isNotBlank()) {
                 items.add(value)
             }
@@ -183,12 +205,22 @@ class GeminiResponseParser {
         val items = mutableListOf<DifficultTerm>()
         for (index in 0 until array.length()) {
             val obj = array.optJSONObject(index) ?: continue
-            val term = obj.optString("term", "").trim()
-            val explanation = obj.optString("explanation", "").trim()
+            val term = obj.optCleanString("term")
+            val explanation = obj.optCleanString("explanation")
             if (term.isNotBlank() && explanation.isNotBlank()) {
                 items.add(DifficultTerm(term = term, explanation = explanation))
             }
         }
         return items
+    }
+
+    private fun JSONObject.optCleanString(key: String): String {
+        if (isNull(key)) return ""
+        return optString(key, "").trim()
+    }
+
+    private fun JSONArray.optCleanString(index: Int): String {
+        if (isNull(index)) return ""
+        return optString(index, "").trim()
     }
 }
