@@ -8,8 +8,10 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -42,9 +44,14 @@ import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.export.PdfExportResult
+import com.nasrii0133.anla.rag.DocumentChatMessage
+import com.nasrii0133.anla.rag.DocumentChunker
+import com.nasrii0133.anla.rag.DocumentQaService
+import com.nasrii0133.anla.rag.RagAnswerOutcome
 import com.nasrii0133.anla.tts.TtsPlaybackState
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
+import com.nasrii0133.anla.ui.DocumentChatScreen
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -71,6 +78,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class AnlaScreen {
+    HOME,
+    DOCUMENT_CHAT
+}
+
 private data class PendingPdfExport(
     val title: String,
     val content: String
@@ -81,6 +93,7 @@ fun ANLAHomeScreen() {
     val context = LocalContext.current
     val offlineAnalyzer = remember { OfflineRuleBasedAnalyzer() }
     val geminiAnalyzer = remember { GeminiDocumentAnalyzer() }
+    val documentQaService = remember { DocumentQaService() }
     val ttsController = remember(context) { TurkishTtsController(context) }
     val ttsState by ttsController.uiState.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -92,7 +105,9 @@ fun ANLAHomeScreen() {
         }
     }
 
+    var currentScreen by remember { mutableStateOf(AnlaScreen.HOME) }
     var recognizedText by remember { mutableStateOf("") }
+    var documentDisplayName by remember { mutableStateOf("Yüklenen Belge") }
     var summaryText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var cameraNotice by remember { mutableStateOf<String?>(null) }
@@ -106,6 +121,12 @@ fun ANLAHomeScreen() {
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPdfExport by remember { mutableStateOf<PendingPdfExport?>(null) }
     var isExportingPdf by remember { mutableStateOf(false) }
+
+    var chatMessages by remember { mutableStateOf<List<DocumentChatMessage>>(emptyList()) }
+    var isAnsweringQuestion by remember { mutableStateOf(false) }
+    var chatJob by remember { mutableStateOf<Job?>(null) }
+    var activeChatSessionId by remember { mutableLongStateOf(0L) }
+    var nextChatMessageId by remember { mutableLongStateOf(1L) }
 
     fun showFeedback(message: String) {
         coroutineScope.launch {
@@ -186,17 +207,28 @@ fun ANLAHomeScreen() {
         }
     }
 
-    fun processDocumentUri(uri: Uri, onFinished: (() -> Unit)? = null) {
+    fun processDocumentUri(
+        uri: Uri,
+        sourceLabel: String? = null,
+        onFinished: (() -> Unit)? = null
+    ) {
         val ocrRequestId = activeOcrRequestId + 1
         activeOcrRequestId = ocrRequestId
         activeAiRequestId += 1
         aiJob?.cancel()
         aiJob = null
+        activeChatSessionId += 1
+        chatJob?.cancel()
+        chatJob = null
+        chatMessages = emptyList()
+        isAnsweringQuestion = false
+        currentScreen = AnlaScreen.HOME
         ttsController.stop()
         isAnalyzingAi = false
         aiResult = null
         aiError = null
         cameraNotice = null
+        documentDisplayName = sourceLabel ?: resolveDocumentDisplayName(context, uri)
         status = "Belge inceleniyor..."
         recognizedText = ""
         summaryText = ""
@@ -259,7 +291,10 @@ fun ANLAHomeScreen() {
         pendingCameraUriString = null
 
         if (isSuccess && capturedUri != null && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
-            processDocumentUri(capturedUri) {
+            processDocumentUri(
+                uri = capturedUri,
+                sourceLabel = "Kamerayla Taranan Belge"
+            ) {
                 capturedFile.delete()
             }
         } else {
@@ -334,7 +369,85 @@ fun ANLAHomeScreen() {
         }
     }
 
+    fun askDocumentQuestion(question: String, appendUserMessage: Boolean = true) {
+        val trimmedQuestion = question.trim()
+        if (trimmedQuestion.isBlank() || recognizedText.isBlank() || isAnsweringQuestion) return
+
+        val sessionId = activeChatSessionId
+        val currentDocText = recognizedText
+        val historySnapshot = chatMessages
+
+        if (appendUserMessage) {
+            val userMsgId = nextChatMessageId++
+            chatMessages = chatMessages + DocumentChatMessage(
+                id = userMsgId,
+                isUser = true,
+                text = trimmedQuestion
+            )
+        }
+
+        isAnsweringQuestion = true
+        chatJob = coroutineScope.launch {
+            try {
+                val outcome = documentQaService.askQuestion(
+                    documentText = currentDocText,
+                    question = trimmedQuestion,
+                    recentHistory = historySnapshot
+                )
+                if (activeChatSessionId != sessionId) return@launch
+
+                val botMsgId = nextChatMessageId++
+                chatMessages = when (outcome) {
+                    is RagAnswerOutcome.Success -> {
+                        chatMessages + DocumentChatMessage(
+                            id = botMsgId,
+                            isUser = false,
+                            text = outcome.answer.answerText,
+                            citedSections = outcome.answer.citedSections,
+                            foundInDocument = outcome.answer.foundInDocument,
+                            generalInfoNote = outcome.answer.generalInfoNote
+                        )
+                    }
+
+                    is RagAnswerOutcome.Failure -> {
+                        chatMessages + DocumentChatMessage(
+                            id = botMsgId,
+                            isUser = false,
+                            text = outcome.message,
+                            isError = true,
+                            retryQuestion = trimmedQuestion
+                        )
+                    }
+                }
+            } finally {
+                if (activeChatSessionId == sessionId) {
+                    isAnsweringQuestion = false
+                    chatJob = null
+                }
+            }
+        }
+    }
+
     val colorScheme = MaterialTheme.colorScheme
+
+    if (currentScreen == AnlaScreen.DOCUMENT_CHAT && recognizedText.isNotBlank()) {
+        BackHandler {
+            currentScreen = AnlaScreen.HOME
+        }
+        val chunkCount = remember(recognizedText) {
+            DocumentChunker.chunkDocument(recognizedText).size
+        }
+        DocumentChatScreen(
+            documentName = documentDisplayName,
+            chunkCount = chunkCount,
+            messages = chatMessages,
+            isLoading = isAnsweringQuestion,
+            onSendQuestion = { question -> askDocumentQuestion(question, appendUserMessage = true) },
+            onRetryQuestion = { question -> askDocumentQuestion(question, appendUserMessage = false) },
+            onBack = { currentScreen = AnlaScreen.HOME }
+        )
+        return
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -700,6 +813,34 @@ fun ANLAHomeScreen() {
                             color = colorScheme.onPrimary
                         )
                     }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        if (recognizedText.isNotBlank()) {
+                            ttsController.stop()
+                            currentScreen = AnlaScreen.DOCUMENT_CHAT
+                        }
+                    },
+                    enabled = recognizedText.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(55.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, colorScheme.primary),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.primary
+                    )
+                ) {
+                    Text(
+                        text = "Belgeye Soru Sor",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.primary
+                    )
                 }
             }
 
@@ -1160,6 +1301,26 @@ private fun TtsControlSection(
                 )
             }
         }
+    }
+}
+
+private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            } ?: "Seçilen Belge"
+    } catch (_: Exception) {
+        "Seçilen Belge"
     }
 }
 
