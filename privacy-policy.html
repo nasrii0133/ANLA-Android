@@ -128,19 +128,22 @@
     <header>
         <h1 class="app-name">ANLA – Gizlilik Politikası</h1>
         <p class="subtitle">Akıllı Belge Açıklama Uygulaması (<code>com.nasrii0133.anla</code>)</p>
-        <p class="meta">Son güncelleme: 10 Aralık 2026</p>
+        <p class="meta">Son güncelleme: 17 Aralık 2026</p>
     </header>
 
     <p>
-        Bu gizlilik politikası, <strong>ANLA</strong> Android uygulamasının kullanıcıların seçtiği belge görsellerini
-        ve bu görsellerden çıkarılan metinleri nasıl işlediğini şeffaf biçimde açıklamak amacıyla hazırlanmıştır.
+        Bu gizlilik politikası, <strong>ANLA</strong> Android uygulamasının kullanıcıların seçtiği veya kamerayla
+        taradığı belge görsellerini ve bu görsellerden çıkarılan metinleri nasıl işlediğini şeffaf biçimde açıklamak
+        amacıyla hazırlanmıştır.
     </p>
 
     <div class="notice">
-        <strong>Kısa Özet:</strong> ANLA'da kullanıcı hesabı ve reklam bulunmaz. Belge ve görseller yalnızca sizin
-        seçiminizle açılır. Metin tanıma (OCR) cihaz üzerinde Google ML Kit ile yapılır. Yalnızca siz
-        <strong>"AI ile Analiz Et"</strong> butonuna bastığınızda çıkarılan belge metni analiz için Google Gemini
-        API'ye gönderilir.
+        <strong>Kısa Özet:</strong> ANLA'da kullanıcı hesabı ve reklam bulunmaz. Belge görselleri yalnızca sizin
+        seçiminizle veya başlattığınız kamera taramasıyla açılır; çekilen geçici fotoğraflar işlem sonrasında silinir.
+        Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme, metin kopyalama ve sesli okuma (TTS) cihaz üzerinde
+        çalışır. Yalnızca siz <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong> veya
+        <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda ilgili belge metinleri (veya cihazda
+        seçilen ilgili metin parçaları ve sorunuz) <strong>Google Gemini API</strong>'ye gönderilir.
     </div>
 
     <h2>1. Veri Toplama</h2>
@@ -156,8 +159,16 @@
             planda taramaz veya kopyalamaz.
         </li>
         <li>
-            <strong>Görselden çıkarılan metinler:</strong> Seçtiğiniz görseldeki yazılar metne dönüştürülür. Bu metinler,
-            yalnızca sizin tercih etmeniz hâlinde hızlı özetleme veya yapay zekâ analizi için kullanılır.
+            <strong>Kamera izni ve geçici fotoğraflar:</strong> Kamera izni yalnızca siz <em>"Belge Tara"</em> veya
+            karşılaştırma ekranında <em>"Kamerayla Tara"</em> işlemini başlattığınızda istenir ve kullanılır. Çekilen
+            fotoğraf OCR işlemi için cihazdaki geçici önbellek alanına kaydedilir; OCR tamamlandığında veya çekim
+            iptal edildiğinde uygulama tarafından silinir.
+        </li>
+        <li>
+            <strong>Görselden çıkarılan metinler ve sorduğunuz sorular:</strong> Seçtiğiniz veya taradığınız
+            görsellerdeki yazılar cihazda metne dönüştürülür. Bu metinler ve isteğe bağlı olarak yazdığınız sorular,
+            yalnızca sizin tercih ettiğiniz özelliklerin (hızlı özet, PDF kaydetme, kopyalama, sesli okuma, AI analizi,
+            belgeye soru sorma veya iki belge karşılaştırma) çalışması için kullanılır.
         </li>
     </ul>
     <p>
@@ -167,19 +178,44 @@
     <h2>2. Verilerin İşlenmesi</h2>
     <ul>
         <li>
-            <strong>Görselden Metin Çıkarma (OCR):</strong> Seçtiğiniz görseldeki metinler,
+            <strong>Görselden Metin Çıkarma (OCR):</strong> Seçtiğiniz veya kamerayla çektiğiniz görseldeki metinler,
             <strong>Google ML Kit Text Recognition</strong> kütüphanesi kullanılarak cihaz üzerinde okunur.
-            Seçtiğiniz görsel dosyası geliştiriciye ait bir sunucuya yüklenmez.
+            Görsel dosyası geliştiriciye ait bir sunucuya yüklenmez.
         </li>
         <li>
             <strong>Çevrimdışı Hızlı Özet:</strong> <em>"Hızlı Özet Oluştur"</em> seçeneğini kullandığınızda metin
             yalnızca cihaz üzerinde basit kurallarla işlenir ve internet üzerinden herhangi bir servise gönderilmez.
         </li>
         <li>
+            <strong>PDF Kaydetme ve Metin Kopyalama:</strong> Çıkarılan OCR metnini, hızlı özeti veya karşılaştırma
+            sonucunu PDF olarak kaydetme ve panoya kopyalama işlemleri tamamen cihaz üzerinde gerçekleşir. PDF dosyası
+            yalnızca Android sistem dosya seçicisinde sizin belirlediğiniz konuma kaydedilir; geliştiriciye ait bir
+            sunucuya veya haricî bir servise gönderilmez.
+        </li>
+        <li>
+            <strong>Sesli Okuma (TTS):</strong> Sade Türkçe açıklamanın veya hızlı özetin sesli okunması cihazınızdaki
+            Android <strong>TextToSpeech (TTS)</strong> servisi aracılığıyla cihaz üzerinde gerçekleştirilir. Bu işlem
+            için metinler geliştirici sunucularına aktarılmaz.
+        </li>
+        <li>
             <strong>Yapay Zekâ (AI) Analizi:</strong> <em>"AI ile Analiz Et"</em> seçeneğini kendi isteğinizle
             başlattığınızda, OCR ile çıkarılan belge metni; sade Türkçe açıklama, genel konu, önemli noktalar ve zor
             terimler üretilmesi amacıyla <strong>Google Gemini API</strong>'ye gönderilir. Görselin kendisi değil,
             yalnızca çıkarılan metin gönderilir.
+        </li>
+        <li>
+            <strong>Belgeye Soru Sor (RAG Soru-Cevap):</strong> <em>"Belgeye Soru Sor"</em> ekranında kendi
+            isteğinizle bir soru gönderdiğinizde, OCR metni cihaz üzerinde bölümlere ayrılır ve sorunuzla en alakalı
+            belge parçaları yerel olarak seçilir. Yalnızca kullanıcının sorusu, cihazda seçilen bu ilgili belge
+            parçaları (ve takip soruları için aynı oturumdaki kısa sohbet bağlamı) yanıt üretilmesi amacıyla
+            <strong>Google Gemini API</strong>'ye gönderilir.
+        </li>
+        <li>
+            <strong>İki Belge Karşılaştırma:</strong> <em>"Belgeleri Karşılaştır"</em> işlemini kendi isteğinizle
+            başlattığınızda, seçtiğiniz iki belgenin OCR metinleri — belgeler uzun olduğunda ise cihaz üzerinde
+            seçilen ilgili öncelikli bölümleri — ortak noktalar, farklılıklar, değişen tarihler, ücretler ve
+            yükümlülüklerin belirlenmesi amacıyla <strong>Google Gemini API</strong>'ye gönderilir. Görsellerin kendisi
+            değil, yalnızca çıkarılan metinler gönderilir.
         </li>
     </ul>
 
@@ -191,9 +227,16 @@
             Google ML Kit'in teknik veri işleme detayları Google'ın kendi koşullarına ve gizlilik politikasına tabidir.
         </li>
         <li>
-            <strong>Google Gemini API:</strong> Kullanıcı yapay zekâ analizini başlattığında çıkarılan belge metninin
-            işlenmesi ve yapılandırılmış açıklama üretilmesi için kullanılır. Bu aşamada gönderilen metinler ve teknik
-            istek kayıtları Google'ın API koşulları ve gizlilik politikası kapsamında işlenir.
+            <strong>Google Gemini API:</strong> Kullanıcı <em>"AI ile Analiz Et"</em>, <em>"Belgeye Soru Sor"</em> veya
+            <em>"Belgeleri Karşılaştır"</em> özelliklerini başlattığında ilgili belge metinlerinin, cihazda seçilen
+            belge parçalarının ve kullanıcı sorularının işlenerek Türkçe yanıt üretilmesi için kullanılır. Bu aşamada
+            gönderilen metinler ve teknik istek kayıtları Google'ın API koşulları ve gizlilik politikası kapsamında
+            işlenir.
+        </li>
+        <li>
+            <strong>Cihaz Metin Okuma (Android TTS) Motoru:</strong> Sesli okuma özelliği cihazda kurulu olan sistem
+            TTS motorunu kullanır; ilgili motorun kendi çalışma ve gizlilik koşulları cihaz/servis sağlayıcısına
+            tabidir.
         </li>
     </ul>
     <p>
@@ -230,23 +273,34 @@
     </ul>
     <p>
         <strong>Önemli Hatırlatma:</strong> T.C. kimlik numarası, şifre, banka/kart bilgisi, sağlık kaydı veya ticari
-        sır gibi yüksek hassasiyetli kişisel veriler içeren belgeleri <em>"AI ile Analiz Et"</em> özelliğiyle haricî
-        yapay zekâ servisine göndermeden önce bu durumu göz önünde bulundurmanız önerilir.
+        sır gibi yüksek hassasiyetli kişisel veriler içeren belgeleri <em>"AI ile Analiz Et"</em>,
+        <em>"Belgeye Soru Sor"</em> veya <em>"Belgeleri Karşılaştır"</em> özellikleriyle haricî yapay zekâ servisine
+        göndermeden önce bu durumu göz önünde bulundurmanız önerilir.
     </p>
 
     <h2>5. Veri Saklama</h2>
     <ul>
         <li>
-            ANLA geliştiricisinin kullanıcı belgelerini, görsellerini, OCR metinlerini veya analiz sonuçlarını
-            depoladığı kendine ait bir sunucusu ya da bulut veritabanı bulunmamaktadır.
+            ANLA geliştiricisinin kullanıcı belgelerini, görsellerini, OCR metinlerini, sohbet geçmişini veya analiz
+            sonuçlarını depoladığı kendine ait bir sunucusu ya da bulut veritabanı bulunmamaktadır.
         </li>
         <li>
-            Çıkarılan metinler ve analiz sonuçları yalnızca aktif kullanım sırasında cihaz belleğinde geçici olarak
-            tutulur; yeni bir belge seçildiğinde veya uygulama kapatıldığında bu geçici veriler bellekten temizlenir.
+            Kamera ile çekilen geçici fotoğraf dosyaları yalnızca OCR işlemi sırasında cihazın önbellek klasöründe
+            tutulur ve işlem tamamlandığında veya iptal edildiğinde uygulama tarafından silinir.
         </li>
         <li>
-            Kullanıcı <em>"AI ile Analiz Et"</em> işlemini başlattığında Google Gemini API'ye iletilen metinlerin
-            Google sistemlerindeki olası geçici işleme veya saklama süreleri Google'ın kendi politikalarına bağlıdır.
+            Çıkarılan metinler, sohbet mesajları, analiz ve karşılaştırma sonuçları yalnızca aktif kullanım sırasında
+            cihaz belleğinde geçici olarak tutulur; yeni bir belge seçildiğinde veya uygulama kapatıldığında bu geçici
+            veriler bellekten temizlenir.
+        </li>
+        <li>
+            Kendi isteğinizle PDF olarak dışa aktardığınız dosyalar cihazınızda seçtiğiniz klasörde saklanır ve bu
+            dosyaların yönetimi tamamen size aittir.
+        </li>
+        <li>
+            Kullanıcı yapay zekâ destekli özellikleri (<em>"AI ile Analiz Et"</em>, <em>"Belgeye Soru Sor"</em>,
+            <em>"Belgeleri Karşılaştır"</em>) başlattığında Google Gemini API'ye iletilen metinlerin Google
+            sistemlerindeki olası geçici işleme veya saklama süreleri Google'ın kendi politikalarına bağlıdır.
             Geliştirici, üçüncü taraf sunuculardaki veriler için silme garantisi veremez.
         </li>
     </ul>
@@ -255,17 +309,18 @@
     <p>Kullanıcı olarak verileriniz üzerinde şu doğrudan kontrollere sahipsiniz:</p>
     <ul>
         <li>
-            <strong>Seçimli Paylaşım:</strong> Uygulamaya yalnızca kendi seçtiğiniz belgeleri verirsiniz; istemediğiniz
-            hiçbir görsel işlenmez.
+            <strong>Seçimli Paylaşım ve İzin Kontrolü:</strong> Uygulamaya yalnızca kendi seçtiğiniz veya kamerayla
+            taradığınız belgeleri verirsiniz; kamera izni vermeden de galeriden belge seçebilirsiniz.
         </li>
         <li>
             <strong>Yapay Zekâ Kullanmama Hakkı:</strong> Belge metninizin Google Gemini API'ye gönderilmesini
-            istemiyorsanız <em>"AI ile Analiz Et"</em> butonunu kullanmadan yalnızca cihaz içi OCR ve
-            <em>"Hızlı Özet Oluştur"</em> özelliklerinden yararlanabilirsiniz.
+            istemiyorsanız yapay zekâ özelliklerini kullanmadan yalnızca cihaz içi OCR, <em>"Hızlı Özet Oluştur"</em>,
+            PDF kaydetme, kopyalama ve sesli okuma (TTS) özelliklerinden yararlanabilirsiniz.
         </li>
         <li>
-            <strong>Yerel Temizlik:</strong> Uygulamayı kapatarak geçici bellek verilerini temizleyebilir veya
-            uygulamayı cihazınızdan tamamen kaldırabilirsiniz.
+            <strong>Yerel Temizlik:</strong> Uygulamayı kapatarak geçici bellek verilerini temizleyebilir, cihazınıza
+            kaydettiğiniz PDF dosyalarını dilediğiniz zaman silebilir veya uygulamayı cihazınızdan tamamen
+            kaldırabilirsiniz.
         </li>
         <li>
             <strong>Bilgi Talebi:</strong> Uygulamanın gizlilik uygulamaları hakkında sorularınız veya bildirimleriniz
