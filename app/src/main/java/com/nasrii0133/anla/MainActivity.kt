@@ -42,6 +42,9 @@ import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.export.PdfExportResult
+import com.nasrii0133.anla.tts.TtsPlaybackState
+import com.nasrii0133.anla.tts.TtsUiState
+import com.nasrii0133.anla.tts.TurkishTtsController
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -78,8 +81,16 @@ fun ANLAHomeScreen() {
     val context = LocalContext.current
     val offlineAnalyzer = remember { OfflineRuleBasedAnalyzer() }
     val geminiAnalyzer = remember { GeminiDocumentAnalyzer() }
+    val ttsController = remember(context) { TurkishTtsController(context) }
+    val ttsState by ttsController.uiState.collectAsState()
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    DisposableEffect(ttsController) {
+        onDispose {
+            ttsController.release()
+        }
+    }
 
     var recognizedText by remember { mutableStateOf("") }
     var summaryText by remember { mutableStateOf("") }
@@ -181,6 +192,7 @@ fun ANLAHomeScreen() {
         activeAiRequestId += 1
         aiJob?.cancel()
         aiJob = null
+        ttsController.stop()
         isAnalyzingAi = false
         aiResult = null
         aiError = null
@@ -787,6 +799,24 @@ fun ANLAHomeScreen() {
                                 )
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        TtsControlSection(
+                            label = "Hızlı Özeti Dinle",
+                            targetId = TurkishTtsController.TARGET_QUICK_SUMMARY,
+                            textToSpeak = summaryText,
+                            ttsState = ttsState,
+                            onSpeak = {
+                                ttsController.speak(
+                                    TurkishTtsController.TARGET_QUICK_SUMMARY,
+                                    summaryText
+                                )
+                            },
+                            onPause = { ttsController.pause() },
+                            onResume = { ttsController.resume() },
+                            onStop = { ttsController.stop() }
+                        )
                     }
                 }
             }
@@ -880,6 +910,24 @@ fun ANLAHomeScreen() {
                             lineHeight = 21.sp
                         )
 
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        TtsControlSection(
+                            label = "Sade Açıklamayı Sesli Dinle",
+                            targetId = TurkishTtsController.TARGET_AI_SUMMARY,
+                            textToSpeak = result.summary,
+                            ttsState = ttsState,
+                            onSpeak = {
+                                ttsController.speak(
+                                    TurkishTtsController.TARGET_AI_SUMMARY,
+                                    result.summary
+                                )
+                            },
+                            onPause = { ttsController.pause() },
+                            onResume = { ttsController.resume() },
+                            onStop = { ttsController.stop() }
+                        )
+
                         if (result.keyPoints.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
@@ -940,6 +988,177 @@ fun ANLAHomeScreen() {
                 fontSize = 12.sp,
                 color = colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun TtsControlSection(
+    label: String,
+    targetId: String,
+    textToSpeak: String,
+    ttsState: TtsUiState,
+    onSpeak: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isThisTarget = ttsState.activeTargetId == targetId
+    val isPlayingThis = isThisTarget && ttsState.playbackState == TtsPlaybackState.PLAYING
+    val isPausedThis = isThisTarget && ttsState.playbackState == TtsPlaybackState.PAUSED
+    val hasContent = textToSpeak.isNotBlank()
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = colorScheme.background,
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onBackground
+                )
+
+                val statusBadge = when {
+                    isPlayingThis && ttsState.totalChunks > 1 ->
+                        "Okunuyor (${ttsState.currentChunkNumber}/${ttsState.totalChunks})"
+                    isPlayingThis -> "Okunuyor"
+                    isPausedThis && ttsState.totalChunks > 1 ->
+                        "Duraklatıldı (${ttsState.currentChunkNumber}/${ttsState.totalChunks})"
+                    isPausedThis -> "Duraklatıldı"
+                    else -> ""
+                }
+
+                if (statusBadge.isNotEmpty()) {
+                    Text(
+                        text = statusBadge,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.tertiary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isPausedThis) {
+                    Button(
+                        onClick = onResume,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary
+                        )
+                    ) {
+                        Text(
+                            text = "Devam Et",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onSpeak,
+                        enabled = hasContent && !isPlayingThis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary,
+                            disabledContainerColor = colorScheme.primary.copy(alpha = 0.45f),
+                            disabledContentColor = colorScheme.onPrimary
+                        )
+                    ) {
+                        Text(
+                            text = "Dinlet",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onPause,
+                    enabled = isPlayingThis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPlayingThis) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground,
+                        disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Text(
+                        text = "Duraklat",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onStop,
+                    enabled = isPlayingThis || isPausedThis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPlayingThis || isPausedThis) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground,
+                        disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Text(
+                        text = "Durdur",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (!ttsState.errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = ttsState.errorMessage,
+                    fontSize = 12.sp,
+                    color = colorScheme.error,
+                    lineHeight = 17.sp
+                )
+            }
         }
     }
 }
