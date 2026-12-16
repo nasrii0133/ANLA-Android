@@ -1,11 +1,15 @@
 
 package com.nasrii0133.anla
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,7 +19,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -32,13 +35,19 @@ import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private val Navy = Color(0xFF172B4D)
-private val Teal = Color(0xFF16A6A1)
-private val Background = Color(0xFFF5F8FA)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                lightScrim = AndroidColor.TRANSPARENT,
+                darkScrim = AndroidColor.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                lightScrim = AndroidColor.argb(0xE6, 0xF5, 0xF8, 0xFA),
+                darkScrim = AndroidColor.argb(0xCC, 0x0E, 0x17, 0x26)
+            )
+        )
         setContent {
             ANLATheme {
                 ANLAHomeScreen()
@@ -119,41 +128,44 @@ fun ANLAHomeScreen() {
         }
     }
 
-    Surface(
+    val colorScheme = MaterialTheme.colorScheme
+
+    Scaffold(
         modifier = Modifier.fillMaxSize(),
-        color = Background
-    ) {
+        containerColor = colorScheme.background
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 30.dp),
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(35.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Text(
                 text = "ANLA",
                 fontSize = 38.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Navy,
+                color = colorScheme.onBackground,
                 letterSpacing = 5.sp
             )
 
             Text(
                 text = "Karmaşık belgeleri kolayca anla.",
                 fontSize = 15.sp,
-                color = Color.Gray,
+                color = colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(55.dp))
+            Spacer(modifier = Modifier.height(48.dp))
 
             Box(
                 modifier = Modifier
                     .size(125.dp)
                     .background(
-                        color = Color(0xFFDDF3F1),
+                        color = colorScheme.primaryContainer,
                         shape = RoundedCornerShape(32.dp)
                     ),
                 contentAlignment = Alignment.Center
@@ -161,7 +173,7 @@ fun ANLAHomeScreen() {
                 Text(
                     text = "▤",
                     fontSize = 65.sp,
-                    color = Teal
+                    color = colorScheme.tertiary
                 )
             }
 
@@ -171,7 +183,7 @@ fun ANLAHomeScreen() {
                 text = "Belgelerini bizimle keşfet",
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold,
-                color = Navy
+                color = colorScheme.onBackground
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -179,7 +191,7 @@ fun ANLAHomeScreen() {
             Text(
                 text = "Metinleri tara, sade açıklamalarını gör ve önemli noktaları kolayca öğren.",
                 fontSize = 14.sp,
-                color = Color.Gray,
+                color = colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 lineHeight = 21.sp
             )
@@ -193,13 +205,15 @@ fun ANLAHomeScreen() {
                     .height(58.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Teal
+                    containerColor = colorScheme.primary,
+                    contentColor = colorScheme.onPrimary
                 )
             ) {
                 Text(
                     text = "Belge Tara",
                     fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onPrimary
                 )
             }
 
@@ -210,12 +224,18 @@ fun ANLAHomeScreen() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, colorScheme.outline),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colorScheme.surface,
+                    contentColor = colorScheme.onBackground
+                )
             ) {
                 Text(
                     text = "Galeriden Seç",
                     fontSize = 16.sp,
-                    color = Navy
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onBackground
                 )
             }
 
@@ -224,7 +244,7 @@ fun ANLAHomeScreen() {
 
                 Text(
                     text = status,
-                    color = Teal,
+                    color = colorScheme.tertiary,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
@@ -237,7 +257,7 @@ fun ANLAHomeScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color.White
+                        containerColor = colorScheme.surface
                     )
                 ) {
                     Column(
@@ -247,7 +267,7 @@ fun ANLAHomeScreen() {
                             text = "Belgeden Çıkarılan Metin",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Navy
+                            color = colorScheme.onBackground
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -255,7 +275,7 @@ fun ANLAHomeScreen() {
                         Text(
                             text = recognizedText,
                             fontSize = 14.sp,
-                            color = Color.DarkGray,
+                            color = colorScheme.onSurface,
                             lineHeight = 21.sp
                         )
                     }
@@ -272,13 +292,15 @@ fun ANLAHomeScreen() {
                         .height(55.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Navy
+                        containerColor = colorScheme.secondary,
+                        contentColor = colorScheme.onSecondary
                     )
                 ) {
                     Text(
                         text = "Hızlı Özet Oluştur",
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onSecondary
                     )
                 }
 
@@ -321,13 +343,16 @@ fun ANLAHomeScreen() {
                         .height(55.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Teal
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary,
+                        disabledContainerColor = colorScheme.primary.copy(alpha = 0.65f),
+                        disabledContentColor = colorScheme.onPrimary
                     )
                 ) {
                     if (isAnalyzingAi) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
-                            color = Color.White,
+                            color = colorScheme.onPrimary,
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -335,14 +360,14 @@ fun ANLAHomeScreen() {
                             text = "AI analiz ediyor...",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = colorScheme.onPrimary
                         )
                     } else {
                         Text(
                             text = "AI ile Analiz Et",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = colorScheme.onPrimary
                         )
                     }
                 }
@@ -355,7 +380,7 @@ fun ANLAHomeScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFDDF3F1)
+                        containerColor = colorScheme.primaryContainer
                     )
                 ) {
                     Column(
@@ -365,7 +390,7 @@ fun ANLAHomeScreen() {
                             text = "Belgenin Hızlı Özeti",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Navy
+                            color = colorScheme.onPrimaryContainer
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -373,7 +398,7 @@ fun ANLAHomeScreen() {
                         Text(
                             text = summaryText,
                             fontSize = 14.sp,
-                            color = Color.DarkGray,
+                            color = colorScheme.onPrimaryContainer,
                             lineHeight = 21.sp
                         )
                     }
@@ -387,7 +412,7 @@ fun ANLAHomeScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFFFEBEE)
+                        containerColor = colorScheme.errorContainer
                     )
                 ) {
                     Column(
@@ -397,7 +422,7 @@ fun ANLAHomeScreen() {
                             text = "AI Analizi Tamamlanamadı",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB71C1C)
+                            color = colorScheme.error
                         )
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -405,7 +430,7 @@ fun ANLAHomeScreen() {
                         Text(
                             text = aiError.orEmpty(),
                             fontSize = 14.sp,
-                            color = Color(0xFF5F2120),
+                            color = colorScheme.onErrorContainer,
                             lineHeight = 20.sp
                         )
                     }
@@ -419,7 +444,7 @@ fun ANLAHomeScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color.White
+                        containerColor = colorScheme.surface
                     )
                 ) {
                     Column(
@@ -429,7 +454,7 @@ fun ANLAHomeScreen() {
                             text = "Yapay Zekâ Analizi (Gemini)",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Navy
+                            color = colorScheme.onBackground
                         )
 
                         if (result.documentType.isNotBlank()) {
@@ -438,7 +463,7 @@ fun ANLAHomeScreen() {
                                 text = "Genel Konu / Belge Türü",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Teal
+                                color = colorScheme.tertiary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             val topicText = if (result.detectedLanguage.isNotBlank()) {
@@ -449,7 +474,7 @@ fun ANLAHomeScreen() {
                             Text(
                                 text = topicText,
                                 fontSize = 14.sp,
-                                color = Color.DarkGray,
+                                color = colorScheme.onSurface,
                                 lineHeight = 20.sp
                             )
                         }
@@ -459,13 +484,13 @@ fun ANLAHomeScreen() {
                             text = "Sade Türkçe Açıklama",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Teal
+                            color = colorScheme.tertiary
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = result.summary,
                             fontSize = 14.sp,
-                            color = Color.DarkGray,
+                            color = colorScheme.onSurface,
                             lineHeight = 21.sp
                         )
 
@@ -475,14 +500,14 @@ fun ANLAHomeScreen() {
                                 text = "Önemli Noktalar",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Teal
+                                color = colorScheme.tertiary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             result.keyPoints.forEach { point ->
                                 Text(
                                     text = "• $point",
                                     fontSize = 14.sp,
-                                    color = Color.DarkGray,
+                                    color = colorScheme.onSurface,
                                     lineHeight = 20.sp,
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 )
@@ -495,14 +520,14 @@ fun ANLAHomeScreen() {
                                 text = "Zor Terimler",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Teal
+                                color = colorScheme.tertiary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             result.difficultTerms.forEach { item ->
                                 Text(
                                     text = "${item.term}: ${item.explanation}",
                                     fontSize = 14.sp,
-                                    color = Color.DarkGray,
+                                    color = colorScheme.onSurface,
                                     lineHeight = 20.sp,
                                     modifier = Modifier.padding(bottom = 6.dp)
                                 )
@@ -514,7 +539,7 @@ fun ANLAHomeScreen() {
                             Text(
                                 text = result.notice,
                                 fontSize = 12.sp,
-                                color = Color.Gray,
+                                color = colorScheme.onSurfaceVariant,
                                 lineHeight = 18.sp
                             )
                         }
@@ -526,8 +551,8 @@ fun ANLAHomeScreen() {
 
             Text(
                 text = "ANLA • Belgelerini anlamanın kolay yolu",
-                fontSize = 11.sp,
-                color = Color.Gray
+                fontSize = 12.sp,
+                color = colorScheme.onSurfaceVariant
             )
         }
     }
