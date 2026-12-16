@@ -39,6 +39,9 @@ import com.nasrii0133.anla.analysis.AnalysisOutcome
 import com.nasrii0133.anla.analysis.DocumentAnalysisResult
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
+import com.nasrii0133.anla.export.ClipboardHelper
+import com.nasrii0133.anla.export.DocumentPdfExporter
+import com.nasrii0133.anla.export.PdfExportResult
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -65,12 +68,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class PendingPdfExport(
+    val title: String,
+    val content: String
+)
+
 @Composable
 fun ANLAHomeScreen() {
     val context = LocalContext.current
     val offlineAnalyzer = remember { OfflineRuleBasedAnalyzer() }
     val geminiAnalyzer = remember { GeminiDocumentAnalyzer() }
     val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var recognizedText by remember { mutableStateOf("") }
     var summaryText by remember { mutableStateOf("") }
@@ -84,6 +93,87 @@ fun ANLAHomeScreen() {
     var activeOcrRequestId by remember { mutableLongStateOf(0L) }
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPdfExport by remember { mutableStateOf<PendingPdfExport?>(null) }
+    var isExportingPdf by remember { mutableStateOf(false) }
+
+    fun showFeedback(message: String) {
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
+    val pdfCreateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val exportRequest = pendingPdfExport
+        pendingPdfExport = null
+
+        if (uri == null) {
+            showFeedback("PDF kaydetme iptal edildi.")
+            return@rememberLauncherForActivityResult
+        }
+
+        if (exportRequest == null || exportRequest.content.isBlank()) {
+            showFeedback("Kaydedilecek metin bulunamadı.")
+            return@rememberLauncherForActivityResult
+        }
+
+        isExportingPdf = true
+        coroutineScope.launch {
+            try {
+                when (
+                    val result = DocumentPdfExporter.exportToUri(
+                        context = context,
+                        uri = uri,
+                        title = exportRequest.title,
+                        content = exportRequest.content
+                    )
+                ) {
+                    is PdfExportResult.Success -> {
+                        val pageLabel = if (result.pageCount == 1) "1 sayfa" else "${result.pageCount} sayfa"
+                        showFeedback("PDF başarıyla kaydedildi ($pageLabel).")
+                    }
+
+                    is PdfExportResult.Error -> {
+                        showFeedback(result.message)
+                    }
+                }
+            } finally {
+                isExportingPdf = false
+            }
+        }
+    }
+
+    fun startPdfExport(
+        filePrefix: String,
+        documentTitle: String,
+        content: String
+    ) {
+        if (isExportingPdf) return
+        if (content.isBlank()) {
+            showFeedback("Kaydedilecek metin bulunamadı.")
+            return
+        }
+
+        pendingPdfExport = PendingPdfExport(
+            title = documentTitle,
+            content = content
+        )
+        try {
+            val suggestedName = DocumentPdfExporter.buildSuggestedFileName(filePrefix)
+            pdfCreateLauncher.launch(suggestedName)
+        } catch (_: ActivityNotFoundException) {
+            pendingPdfExport = null
+            showFeedback("Cihazda PDF kaydetme ekranı açılamadı.")
+        } catch (_: Exception) {
+            pendingPdfExport = null
+            showFeedback("PDF kaydetme işlemi başlatılamadı.")
+        }
+    }
 
     fun processDocumentUri(uri: Uri, onFinished: (() -> Unit)? = null) {
         val ocrRequestId = activeOcrRequestId + 1
@@ -236,7 +326,10 @@ fun ANLAHomeScreen() {
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = colorScheme.background
+        containerColor = colorScheme.background,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState)
+        }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -435,6 +528,74 @@ fun ANLAHomeScreen() {
                             color = colorScheme.onSurface,
                             lineHeight = 21.sp
                         )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    startPdfExport(
+                                        filePrefix = "anla_ocr_metni",
+                                        documentTitle = "Belgeden Çıkarılan Metin",
+                                        content = recognizedText
+                                    )
+                                },
+                                enabled = recognizedText.isNotBlank() && !isExportingPdf,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colorScheme.surface,
+                                    contentColor = colorScheme.onBackground
+                                )
+                            ) {
+                                Text(
+                                    text = if (isExportingPdf) "Hazırlanıyor..." else "PDF'e Dönüştür",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val copied = ClipboardHelper.copyText(
+                                        context = context,
+                                        label = "ANLA OCR Metni",
+                                        text = recognizedText
+                                    )
+                                    if (copied) {
+                                        showFeedback("Belge metni panoya kopyalandı.")
+                                    } else {
+                                        showFeedback("Kopyalanacak metin bulunamadı.")
+                                    }
+                                },
+                                enabled = recognizedText.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colorScheme.surface,
+                                    contentColor = colorScheme.onBackground
+                                )
+                            ) {
+                                Text(
+                                    text = "Metni Kopyala",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -558,6 +719,74 @@ fun ANLAHomeScreen() {
                             color = colorScheme.onPrimaryContainer,
                             lineHeight = 21.sp
                         )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    startPdfExport(
+                                        filePrefix = "anla_hizli_ozet",
+                                        documentTitle = "Belgenin Hızlı Özeti",
+                                        content = summaryText
+                                    )
+                                },
+                                enabled = summaryText.isNotBlank() && !isExportingPdf,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colorScheme.surface,
+                                    contentColor = colorScheme.onBackground
+                                )
+                            ) {
+                                Text(
+                                    text = if (isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val copied = ClipboardHelper.copyText(
+                                        context = context,
+                                        label = "ANLA Hızlı Özet",
+                                        text = summaryText
+                                    )
+                                    if (copied) {
+                                        showFeedback("Hızlı özet panoya kopyalandı.")
+                                    } else {
+                                        showFeedback("Kopyalanacak özet bulunamadı.")
+                                    }
+                                },
+                                enabled = summaryText.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colorScheme.surface,
+                                    contentColor = colorScheme.onBackground
+                                )
+                            ) {
+                                Text(
+                                    text = "Özeti Kopyala",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
             }
