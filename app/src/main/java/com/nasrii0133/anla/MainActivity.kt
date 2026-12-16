@@ -1,7 +1,12 @@
 
 package com.nasrii0133.anla
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -34,6 +42,7 @@ import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,65 +75,160 @@ fun ANLAHomeScreen() {
     var recognizedText by remember { mutableStateOf("") }
     var summaryText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+    var cameraNotice by remember { mutableStateOf<String?>(null) }
     var aiResult by remember { mutableStateOf<DocumentAnalysisResult?>(null) }
     var isAnalyzingAi by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf<String?>(null) }
     var aiJob by remember { mutableStateOf<Job?>(null) }
     var activeAiRequestId by remember { mutableLongStateOf(0L) }
     var activeOcrRequestId by remember { mutableLongStateOf(0L) }
+    var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun processDocumentUri(uri: Uri, onFinished: (() -> Unit)? = null) {
+        val ocrRequestId = activeOcrRequestId + 1
+        activeOcrRequestId = ocrRequestId
+        activeAiRequestId += 1
+        aiJob?.cancel()
+        aiJob = null
+        isAnalyzingAi = false
+        aiResult = null
+        aiError = null
+        cameraNotice = null
+        status = "Belge inceleniyor..."
+        recognizedText = ""
+        summaryText = ""
+
+        try {
+            val image = InputImage.fromFilePath(context, uri)
+            val recognizer = TextRecognition.getClient(
+                TextRecognizerOptions.DEFAULT_OPTIONS
+            )
+
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    if (activeOcrRequestId == ocrRequestId) {
+                        val extractedText = visionText.text
+                        if (extractedText.isBlank()) {
+                            recognizedText = ""
+                            status = "Görselde okunabilir bir yazı bulunamadı."
+                        } else {
+                            recognizedText = extractedText
+                            status = "Belgedeki yazılar başarıyla çıkarıldı."
+                        }
+                    }
+
+                    recognizer.close()
+                    onFinished?.invoke()
+                }
+                .addOnFailureListener {
+                    if (activeOcrRequestId == ocrRequestId) {
+                        status = "Belge okunurken bir hata oluştu."
+                    }
+                    recognizer.close()
+                    onFinished?.invoke()
+                }
+                .addOnCanceledListener {
+                    recognizer.close()
+                    onFinished?.invoke()
+                }
+        } catch (e: Exception) {
+            if (activeOcrRequestId == ocrRequestId) {
+                status = "Görsel açılamadı: ${e.localizedMessage}"
+            }
+            onFinished?.invoke()
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            val ocrRequestId = activeOcrRequestId + 1
-            activeOcrRequestId = ocrRequestId
-            activeAiRequestId += 1
-            aiJob?.cancel()
-            aiJob = null
-            isAnalyzingAi = false
-            aiResult = null
-            aiError = null
-            status = "Belge inceleniyor..."
-            recognizedText = ""
-            summaryText = ""
+            processDocumentUri(uri)
+        }
+    }
 
-            try {
-                val image = InputImage.fromFilePath(context, uri)
-                val recognizer = TextRecognition.getClient(
-                    TextRecognizerOptions.DEFAULT_OPTIONS
-                )
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { isSuccess ->
+        val capturedFile = pendingCameraFilePath?.let { File(it) }
+        val capturedUri = pendingCameraUriString?.let { Uri.parse(it) }
+        pendingCameraFilePath = null
+        pendingCameraUriString = null
 
-                recognizer.process(image)
-                    .addOnSuccessListener { visionText ->
-                        if (activeOcrRequestId == ocrRequestId) {
-                            val extractedText = visionText.text
-                            if (extractedText.isBlank()) {
-                                recognizedText = ""
-                                status = "Görselde okunabilir bir yazı bulunamadı."
-                            } else {
-                                recognizedText = extractedText
-                                status = "Belgedeki yazılar başarıyla çıkarıldı."
-                            }
-                        }
-
-                        recognizer.close()
-                    }
-                    .addOnFailureListener {
-                        if (activeOcrRequestId == ocrRequestId) {
-                            status = "Belge okunurken bir hata oluştu."
-                        }
-                        recognizer.close()
-                    }
-                    .addOnCanceledListener {
-                        recognizer.close()
-                    }
-
-            } catch (e: Exception) {
-                if (activeOcrRequestId == ocrRequestId) {
-                    status = "Görsel açılamadı: ${e.localizedMessage}"
-                }
+        if (isSuccess && capturedUri != null && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+            processDocumentUri(capturedUri) {
+                capturedFile.delete()
             }
+        } else {
+            capturedFile?.delete()
+            cameraNotice = "Kamera çekimi iptal edildi. Dilerseniz tekrar deneyebilir veya galeriden belge seçebilirsiniz."
+        }
+    }
+
+    fun launchCameraCapture() {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            cameraNotice = "Bu cihazda kamera donanımı bulunamadı. Belgenizi galeriden seçerek devam edebilirsiniz."
+            return
+        }
+
+        pendingCameraFilePath?.let { File(it).delete() }
+        pendingCameraFilePath = null
+        pendingCameraUriString = null
+
+        val createdCapture = try {
+            createTempCameraCapture(context)
+        } catch (_: Exception) {
+            cameraNotice = "Geçici fotoğraf dosyası hazırlanamadı. Lütfen galeriden belge seçmeyi deneyin."
+            return
+        }
+
+        val (photoFile, photoUri) = createdCapture
+        pendingCameraFilePath = photoFile.absolutePath
+        pendingCameraUriString = photoUri.toString()
+        cameraNotice = null
+
+        try {
+            cameraLauncher.launch(photoUri)
+        } catch (_: ActivityNotFoundException) {
+            photoFile.delete()
+            pendingCameraFilePath = null
+            pendingCameraUriString = null
+            cameraNotice = "Bu cihazda kullanılabilir bir kamera uygulaması bulunamadı. Galeriden belge seçebilirsiniz."
+        } catch (_: Exception) {
+            photoFile.delete()
+            pendingCameraFilePath = null
+            pendingCameraUriString = null
+            cameraNotice = "Kamera başlatılamadı. Lütfen tekrar deneyin veya galeriden belge seçin."
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            cameraNotice = null
+            launchCameraCapture()
+        } else {
+            cameraNotice = "Kamera ile belge taramak için kamera izni gereklidir. İzin vermeden de galeriden belge seçebilirsiniz."
+        }
+    }
+
+    fun startDocumentCameraScan() {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            cameraNotice = "Bu cihazda kamera donanımı bulunamadı. Belgenizi galeriden seçerek devam edebilirsiniz."
+            return
+        }
+
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasPermission) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -199,7 +303,7 @@ fun ANLAHomeScreen() {
             Spacer(modifier = Modifier.height(35.dp))
 
             Button(
-                onClick = { imagePicker.launch("image/*") },
+                onClick = { startDocumentCameraScan() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp),
@@ -220,7 +324,10 @@ fun ANLAHomeScreen() {
             Spacer(modifier = Modifier.height(14.dp))
 
             OutlinedButton(
-                onClick = { imagePicker.launch("image/*") },
+                onClick = {
+                    cameraNotice = null
+                    imagePicker.launch("image/*")
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp),
@@ -237,6 +344,56 @@ fun ANLAHomeScreen() {
                     fontWeight = FontWeight.SemiBold,
                     color = colorScheme.onBackground
                 )
+            }
+
+            cameraNotice?.let { noticeText ->
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = colorScheme.surface
+                    ),
+                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = "Kamera Bilgilendirmesi",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onBackground
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = noticeText,
+                            fontSize = 14.sp,
+                            color = colorScheme.onSurface,
+                            lineHeight = 20.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        TextButton(
+                            onClick = {
+                                cameraNotice = null
+                                imagePicker.launch("image/*")
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Galeriden Belge Seç",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.tertiary
+                            )
+                        }
+                    }
+                }
             }
 
             if (status.isNotEmpty()) {
@@ -556,4 +713,19 @@ fun ANLAHomeScreen() {
             )
         }
     }
+}
+
+private fun createTempCameraCapture(context: Context): Pair<File, Uri> {
+    val cameraDir = File(context.cacheDir, "camera").apply {
+        if (!exists()) {
+            mkdirs()
+        }
+    }
+    val photoFile = File.createTempFile("anla_scan_", ".jpg", cameraDir)
+    val photoUri = FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        photoFile
+    )
+    return photoFile to photoUri
 }
