@@ -140,8 +140,9 @@
     <div class="notice">
         <strong>Kısa Özet:</strong> ANLA'da kullanıcı hesabı ve reklam bulunmaz. Belge görselleri yalnızca sizin
         seçiminizle veya başlattığınız kamera taramasıyla açılır; çekilen geçici fotoğraflar işlem sonrasında silinir.
-        Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme, metin kopyalama ve sesli okuma (TTS) cihaz üzerinde
-        çalışır. Yalnızca siz <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong> veya
+        Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme ve metin kopyalama cihaz üzerinde gerçekleştirilir;
+        sesli okuma (TTS) ise cihazda kurulu Android TextToSpeech motoru üzerinden çalışır. Yalnızca siz
+        <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong> veya
         <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda ilgili belge metinleri (veya cihazda
         seçilen ilgili metin parçaları ve sorunuz) <strong>Google Gemini API</strong>'ye gönderilir.
     </div>
@@ -179,8 +180,10 @@
     <ul>
         <li>
             <strong>Görselden Metin Çıkarma (OCR):</strong> Seçtiğiniz veya kamerayla çektiğiniz görseldeki metinler,
-            <strong>Google ML Kit Text Recognition</strong> kütüphanesi kullanılarak cihaz üzerinde okunur.
-            Görsel dosyası geliştiriciye ait bir sunucuya yüklenmez.
+            uygulamaya gömülü <strong>Google ML Kit Text Recognition</strong>
+            (<code>com.google.mlkit:text-recognition</code>) kütüphanesi kullanılarak cihaz üzerinde tanınır. Görsel
+            dosyası geliştiriciye ait bir sunucuya yüklenmez; ML Kit kütüphanesinin teknik kullanım ve tanılama
+            verilerine ilişkin işleme süreçleri ise Google'ın kendi koşullarına tabidir.
         </li>
         <li>
             <strong>Çevrimdışı Hızlı Özet:</strong> <em>"Hızlı Özet Oluştur"</em> seçeneğini kullandığınızda metin
@@ -193,9 +196,10 @@
             sunucuya veya haricî bir servise gönderilmez.
         </li>
         <li>
-            <strong>Sesli Okuma (TTS):</strong> Sade Türkçe açıklamanın veya hızlı özetin sesli okunması cihazınızdaki
-            Android <strong>TextToSpeech (TTS)</strong> servisi aracılığıyla cihaz üzerinde gerçekleştirilir. Bu işlem
-            için metinler geliştirici sunucularına aktarılmaz.
+            <strong>Sesli Okuma (TTS):</strong> Sesli okuma, cihazda kurulu Android <strong>TextToSpeech (TTS)</strong>
+            motoru aracılığıyla gerçekleştirilir. Bu işlem için metinler geliştirici sunucularına aktarılmaz; ancak
+            kullanılan TTS motorunun çevrimiçi hizmetlere başvurup başvurmadığı, ilgili motorun sağlayıcısına ve cihaz
+            ayarlarına bağlıdır.
         </li>
         <li>
             <strong>Yapay Zekâ (AI) Analizi:</strong> <em>"AI ile Analiz Et"</em> seçeneğini kendi isteğinizle
@@ -235,8 +239,8 @@
         </li>
         <li>
             <strong>Cihaz Metin Okuma (Android TTS) Motoru:</strong> Sesli okuma özelliği cihazda kurulu olan sistem
-            TTS motorunu kullanır; ilgili motorun kendi çalışma ve gizlilik koşulları cihaz/servis sağlayıcısına
-            tabidir.
+            TTS motorunu kullanır; kullanılan TTS motorunun çevrimiçi hizmetlere başvurup başvurmadığı ve veri işleme
+            koşulları ilgili motorun sağlayıcısına ve cihaz ayarlarına tabidir.
         </li>
     </ul>
     <p>
@@ -289,9 +293,9 @@
             tutulur ve işlem tamamlandığında veya iptal edildiğinde uygulama tarafından silinir.
         </li>
         <li>
-            Çıkarılan metinler, sohbet mesajları, analiz ve karşılaştırma sonuçları yalnızca aktif kullanım sırasında
-            cihaz belleğinde geçici olarak tutulur; yeni bir belge seçildiğinde veya uygulama kapatıldığında bu geçici
-            veriler bellekten temizlenir.
+            Çıkarılan metinler, sohbet mesajları, analiz ve karşılaştırma sonuçları uygulamanın aktif oturumu boyunca
+            geçici olarak bellekte tutulur. Yeni bir belge seçildiğinde veya uygulama oturumu sona erdiğinde bu
+            verilere uygulama içinden erişim sıfırlanır.
         </li>
         <li>
             Kendi isteğinizle PDF olarak dışa aktardığınız dosyalar cihazınızda seçtiğiniz klasörde saklanır ve bu
@@ -315,12 +319,13 @@
         <li>
             <strong>Yapay Zekâ Kullanmama Hakkı:</strong> Belge metninizin Google Gemini API'ye gönderilmesini
             istemiyorsanız yapay zekâ özelliklerini kullanmadan yalnızca cihaz içi OCR, <em>"Hızlı Özet Oluştur"</em>,
-            PDF kaydetme, kopyalama ve sesli okuma (TTS) özelliklerinden yararlanabilirsiniz.
+            PDF kaydetme ve kopyalama özelliklerinden yararlanabilir; sesli okuma (TTS) için cihazınızdaki sistem TTS
+            motorunu kullanabilirsiniz.
         </li>
         <li>
-            <strong>Yerel Temizlik:</strong> Uygulamayı kapatarak geçici bellek verilerini temizleyebilir, cihazınıza
-            kaydettiğiniz PDF dosyalarını dilediğiniz zaman silebilir veya uygulamayı cihazınızdan tamamen
-            kaldırabilirsiniz.
+            <strong>Yerel Kontrol:</strong> Uygulama oturumunu sonlandırarak veya yeni bir belge seçerek aktif
+            oturumdaki geçici verilere uygulama içi erişimi sıfırlayabilir, cihazınıza kaydettiğiniz PDF dosyalarını
+            dilediğiniz zaman silebilir veya uygulamayı cihazınızdan tamamen kaldırabilirsiniz.
         </li>
         <li>
             <strong>Bilgi Talebi:</strong> Uygulamanın gizlilik uygulamaları hakkında sorularınız veya bildirimleriniz
