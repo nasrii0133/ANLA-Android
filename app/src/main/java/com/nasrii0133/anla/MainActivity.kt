@@ -41,6 +41,10 @@ import com.nasrii0133.anla.analysis.AnalysisOutcome
 import com.nasrii0133.anla.analysis.DocumentAnalysisResult
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
+import com.nasrii0133.anla.compare.CompareDocumentSlot
+import com.nasrii0133.anla.compare.DocumentComparisonOutcome
+import com.nasrii0133.anla.compare.DocumentComparisonResult
+import com.nasrii0133.anla.compare.DocumentComparisonService
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.export.PdfExportResult
@@ -52,6 +56,7 @@ import com.nasrii0133.anla.tts.TtsPlaybackState
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
 import com.nasrii0133.anla.ui.DocumentChatScreen
+import com.nasrii0133.anla.ui.DocumentCompareScreen
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -80,7 +85,14 @@ class MainActivity : ComponentActivity() {
 
 private enum class AnlaScreen {
     HOME,
-    DOCUMENT_CHAT
+    DOCUMENT_CHAT,
+    DOCUMENT_COMPARE
+}
+
+private enum class CaptureTarget {
+    HOME,
+    COMPARE_DOC_1,
+    COMPARE_DOC_2
 }
 
 private data class PendingPdfExport(
@@ -94,6 +106,7 @@ fun ANLAHomeScreen() {
     val offlineAnalyzer = remember { OfflineRuleBasedAnalyzer() }
     val geminiAnalyzer = remember { GeminiDocumentAnalyzer() }
     val documentQaService = remember { DocumentQaService() }
+    val comparisonService = remember { DocumentComparisonService() }
     val ttsController = remember(context) { TurkishTtsController(context) }
     val ttsState by ttsController.uiState.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -106,6 +119,7 @@ fun ANLAHomeScreen() {
     }
 
     var currentScreen by remember { mutableStateOf(AnlaScreen.HOME) }
+    var activeCaptureTargetName by rememberSaveable { mutableStateOf(CaptureTarget.HOME.name) }
     var recognizedText by remember { mutableStateOf("") }
     var documentDisplayName by remember { mutableStateOf("Yüklenen Belge") }
     var summaryText by remember { mutableStateOf("") }
@@ -127,6 +141,16 @@ fun ANLAHomeScreen() {
     var chatJob by remember { mutableStateOf<Job?>(null) }
     var activeChatSessionId by remember { mutableLongStateOf(0L) }
     var nextChatMessageId by remember { mutableLongStateOf(1L) }
+
+    var compareDoc1 by remember { mutableStateOf(CompareDocumentSlot()) }
+    var compareDoc2 by remember { mutableStateOf(CompareDocumentSlot()) }
+    var activeCompareDoc1OcrId by remember { mutableLongStateOf(0L) }
+    var activeCompareDoc2OcrId by remember { mutableLongStateOf(0L) }
+    var comparisonResult by remember { mutableStateOf<DocumentComparisonResult?>(null) }
+    var comparisonError by remember { mutableStateOf<String?>(null) }
+    var isComparing by remember { mutableStateOf(false) }
+    var compareJob by remember { mutableStateOf<Job?>(null) }
+    var activeCompareRequestId by remember { mutableLongStateOf(0L) }
 
     fun showFeedback(message: String) {
         coroutineScope.launch {
@@ -274,11 +298,145 @@ fun ANLAHomeScreen() {
         }
     }
 
+    fun clearComparisonOutput() {
+        activeCompareRequestId += 1
+        compareJob?.cancel()
+        compareJob = null
+        isComparing = false
+        comparisonResult = null
+        comparisonError = null
+    }
+
+    fun processCompareDocumentUri(
+        slotIndex: Int,
+        uri: Uri,
+        sourceLabel: String? = null,
+        onFinished: (() -> Unit)? = null
+    ) {
+        clearComparisonOutput()
+        cameraNotice = null
+        val displayName = sourceLabel ?: resolveDocumentDisplayName(context, uri)
+
+        val requestId = if (slotIndex == 1) {
+            val nextId = activeCompareDoc1OcrId + 1
+            activeCompareDoc1OcrId = nextId
+            compareDoc1 = CompareDocumentSlot(
+                name = displayName,
+                text = "",
+                status = "Belge inceleniyor...",
+                isProcessingOcr = true
+            )
+            nextId
+        } else {
+            val nextId = activeCompareDoc2OcrId + 1
+            activeCompareDoc2OcrId = nextId
+            compareDoc2 = CompareDocumentSlot(
+                name = displayName,
+                text = "",
+                status = "Belge inceleniyor...",
+                isProcessingOcr = true
+            )
+            nextId
+        }
+
+        fun updateSlotIfCurrent(updated: CompareDocumentSlot) {
+            if (slotIndex == 1 && activeCompareDoc1OcrId == requestId) {
+                compareDoc1 = updated
+            } else if (slotIndex == 2 && activeCompareDoc2OcrId == requestId) {
+                compareDoc2 = updated
+            }
+        }
+
+        try {
+            val image = InputImage.fromFilePath(context, uri)
+            val recognizer = TextRecognition.getClient(
+                TextRecognizerOptions.DEFAULT_OPTIONS
+            )
+
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    val extracted = visionText.text
+                    if (extracted.isBlank()) {
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = "Görselde okunabilir bir yazı bulunamadı.",
+                                isProcessingOcr = false
+                            )
+                        )
+                    } else {
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = extracted,
+                                status = "Metin başarıyla çıkarıldı.",
+                                isProcessingOcr = false
+                            )
+                        )
+                    }
+                    recognizer.close()
+                    onFinished?.invoke()
+                }
+                .addOnFailureListener {
+                    updateSlotIfCurrent(
+                        CompareDocumentSlot(
+                            name = displayName,
+                            text = "",
+                            status = "Belge okunurken bir hata oluştu.",
+                            isProcessingOcr = false
+                        )
+                    )
+                    recognizer.close()
+                    onFinished?.invoke()
+                }
+                .addOnCanceledListener {
+                    updateSlotIfCurrent(
+                        CompareDocumentSlot(
+                            name = displayName,
+                            text = "",
+                            status = "Belge okuma iptal edildi.",
+                            isProcessingOcr = false
+                        )
+                    )
+                    recognizer.close()
+                    onFinished?.invoke()
+                }
+        } catch (e: Exception) {
+            updateSlotIfCurrent(
+                CompareDocumentSlot(
+                    name = displayName,
+                    text = "",
+                    status = "Görsel açılamadı: ${e.localizedMessage}",
+                    isProcessingOcr = false
+                )
+            )
+            onFinished?.invoke()
+        }
+    }
+
+    fun routeCapturedDocument(
+        uri: Uri,
+        sourceLabel: String? = null,
+        onFinished: (() -> Unit)? = null
+    ) {
+        val target = try {
+            CaptureTarget.valueOf(activeCaptureTargetName)
+        } catch (_: Exception) {
+            CaptureTarget.HOME
+        }
+        when (target) {
+            CaptureTarget.HOME -> processDocumentUri(uri, sourceLabel, onFinished)
+            CaptureTarget.COMPARE_DOC_1 -> processCompareDocumentUri(1, uri, sourceLabel, onFinished)
+            CaptureTarget.COMPARE_DOC_2 -> processCompareDocumentUri(2, uri, sourceLabel, onFinished)
+        }
+    }
+
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            processDocumentUri(uri)
+            routeCapturedDocument(uri)
         }
     }
 
@@ -291,7 +449,7 @@ fun ANLAHomeScreen() {
         pendingCameraUriString = null
 
         if (isSuccess && capturedUri != null && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
-            processDocumentUri(
+            routeCapturedDocument(
                 uri = capturedUri,
                 sourceLabel = "Kamerayla Taranan Belge"
             ) {
@@ -351,7 +509,8 @@ fun ANLAHomeScreen() {
         }
     }
 
-    fun startDocumentCameraScan() {
+    fun startDocumentCameraScan(target: CaptureTarget = CaptureTarget.HOME) {
+        activeCaptureTargetName = target.name
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
             cameraNotice = "Bu cihazda kamera donanımı bulunamadı. Belgenizi galeriden seçerek devam edebilirsiniz."
             return
@@ -366,6 +525,58 @@ fun ANLAHomeScreen() {
             launchCameraCapture()
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun startGalleryPick(target: CaptureTarget = CaptureTarget.HOME) {
+        activeCaptureTargetName = target.name
+        cameraNotice = null
+        imagePicker.launch("image/*")
+    }
+
+    fun runDocumentComparison() {
+        if (isComparing || compareDoc1.isProcessingOcr || compareDoc2.isProcessingOcr) return
+        if (compareDoc1.text.isBlank() || compareDoc2.text.isBlank()) {
+            comparisonError = "Karşılaştırma için her iki belgenin de seçilip okunmuş olması gerekir."
+            return
+        }
+
+        val requestId = activeCompareRequestId + 1
+        activeCompareRequestId = requestId
+        isComparing = true
+        comparisonError = null
+
+        val doc1Text = compareDoc1.text
+        val doc2Text = compareDoc2.text
+        val doc1Name = compareDoc1.name.ifBlank { "Belge 1" }
+        val doc2Name = compareDoc2.name.ifBlank { "Belge 2" }
+
+        compareJob = coroutineScope.launch {
+            try {
+                val outcome = comparisonService.compare(
+                    document1Text = doc1Text,
+                    document2Text = doc2Text,
+                    document1Name = doc1Name,
+                    document2Name = doc2Name
+                )
+                if (activeCompareRequestId != requestId) return@launch
+                when (outcome) {
+                    is DocumentComparisonOutcome.Success -> {
+                        comparisonResult = outcome.result
+                        comparisonError = null
+                    }
+
+                    is DocumentComparisonOutcome.Failure -> {
+                        comparisonResult = null
+                        comparisonError = outcome.message
+                    }
+                }
+            } finally {
+                if (activeCompareRequestId == requestId) {
+                    isComparing = false
+                    compareJob = null
+                }
+            }
         }
     }
 
@@ -449,6 +660,56 @@ fun ANLAHomeScreen() {
         return
     }
 
+    if (currentScreen == AnlaScreen.DOCUMENT_COMPARE) {
+        BackHandler {
+            currentScreen = AnlaScreen.HOME
+        }
+        DocumentCompareScreen(
+            doc1 = compareDoc1,
+            doc2 = compareDoc2,
+            cameraNotice = cameraNotice,
+            isComparing = isComparing,
+            comparisonError = comparisonError,
+            comparisonResult = comparisonResult,
+            isExportingPdf = isExportingPdf,
+            snackbarHostState = snackbarHostState,
+            onScanDoc1 = { startDocumentCameraScan(CaptureTarget.COMPARE_DOC_1) },
+            onPickDoc1 = { startGalleryPick(CaptureTarget.COMPARE_DOC_1) },
+            onScanDoc2 = { startDocumentCameraScan(CaptureTarget.COMPARE_DOC_2) },
+            onPickDoc2 = { startGalleryPick(CaptureTarget.COMPARE_DOC_2) },
+            onCompare = { runDocumentComparison() },
+            onSavePdf = { result ->
+                val exportText = result.toExportableText(
+                    document1Label = compareDoc1.name.ifBlank { "Belge 1" },
+                    document2Label = compareDoc2.name.ifBlank { "Belge 2" }
+                )
+                startPdfExport(
+                    filePrefix = "anla_karsilastirma",
+                    documentTitle = "İki Belge Karşılaştırma Raporu",
+                    content = exportText
+                )
+            },
+            onCopyAll = { result ->
+                val exportText = result.toExportableText(
+                    document1Label = compareDoc1.name.ifBlank { "Belge 1" },
+                    document2Label = compareDoc2.name.ifBlank { "Belge 2" }
+                )
+                val copied = ClipboardHelper.copyText(
+                    context = context,
+                    label = "ANLA Karşılaştırma Raporu",
+                    text = exportText
+                )
+                if (copied) {
+                    showFeedback("Karşılaştırma sonucu panoya kopyalandı.")
+                } else {
+                    showFeedback("Kopyalanacak karşılaştırma metni bulunamadı.")
+                }
+            },
+            onBack = { currentScreen = AnlaScreen.HOME }
+        )
+        return
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = colorScheme.background,
@@ -521,7 +782,7 @@ fun ANLAHomeScreen() {
             Spacer(modifier = Modifier.height(35.dp))
 
             Button(
-                onClick = { startDocumentCameraScan() },
+                onClick = { startDocumentCameraScan(CaptureTarget.HOME) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp),
@@ -542,10 +803,7 @@ fun ANLAHomeScreen() {
             Spacer(modifier = Modifier.height(14.dp))
 
             OutlinedButton(
-                onClick = {
-                    cameraNotice = null
-                    imagePicker.launch("image/*")
-                },
+                onClick = { startGalleryPick(CaptureTarget.HOME) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp),
@@ -561,6 +819,40 @@ fun ANLAHomeScreen() {
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colorScheme.onBackground
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedButton(
+                onClick = {
+                    ttsController.stop()
+                    cameraNotice = null
+                    if (recognizedText.isNotBlank() && compareDoc1.text.isBlank()) {
+                        compareDoc1 = CompareDocumentSlot(
+                            name = documentDisplayName,
+                            text = recognizedText,
+                            status = "Ana ekrandaki belge Belge 1 olarak aktarıldı.",
+                            isProcessingOcr = false
+                        )
+                    }
+                    currentScreen = AnlaScreen.DOCUMENT_COMPARE
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, colorScheme.tertiary),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colorScheme.surface,
+                    contentColor = colorScheme.tertiary
+                )
+            ) {
+                Text(
+                    text = "İki Belgeyi Karşılaştır",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.tertiary
                 )
             }
 
@@ -597,10 +889,7 @@ fun ANLAHomeScreen() {
                         Spacer(modifier = Modifier.height(10.dp))
 
                         TextButton(
-                            onClick = {
-                                cameraNotice = null
-                                imagePicker.launch("image/*")
-                            },
+                            onClick = { startGalleryPick(CaptureTarget.HOME) },
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             Text(
