@@ -1407,6 +1407,88 @@ fun ANLAHomeScreen() {
                                 lineHeight = 18.sp
                             )
                         }
+
+                        val hasExportableAnalysis = result.hasExportableContent()
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val exportText = result.toExportableText(
+                                        documentLabel = documentDisplayName
+                                    )
+                                    startPdfExport(
+                                        filePrefix = "anla_ai_analiz",
+                                        documentTitle = "Yapay Zekâ Belge Analizi",
+                                        content = exportText
+                                    )
+                                },
+                                enabled = hasExportableAnalysis && !isExportingPdf,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasExportableAnalysis) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colorScheme.surface,
+                                    contentColor = colorScheme.onBackground,
+                                    disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                )
+                            ) {
+                                Text(
+                                    text = if (isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val copyText = result.toExportableText()
+                                    val copied = ClipboardHelper.copyText(
+                                        context = context,
+                                        label = "ANLA AI Analiz Sonucu",
+                                        text = copyText
+                                    )
+                                    if (copied) {
+                                        showFeedback("AI analiz sonucu panoya kopyalandı.")
+                                    } else {
+                                        showFeedback("Kopyalanacak analiz sonucu bulunamadı.")
+                                    }
+                                },
+                                enabled = hasExportableAnalysis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasExportableAnalysis) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colorScheme.surface,
+                                    contentColor = colorScheme.onBackground,
+                                    disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                )
+                            ) {
+                                Text(
+                                    text = "Analizi Kopyala",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
             }

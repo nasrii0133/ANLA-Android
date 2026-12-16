@@ -19,7 +19,74 @@ data class DocumentAnalysisResult(
     val difficultTerms: List<DifficultTerm> = emptyList(),
     val criticalDetails: List<String> = emptyList(),
     val notice: String? = null
-)
+) {
+    fun hasExportableContent(): Boolean = toExportableText().isNotBlank()
+
+    fun toExportableText(documentLabel: String = ""): String {
+        val sections = mutableListOf<String>()
+
+        val cleanDocLabel = documentLabel.trim()
+        val cleanSummary = summary.trim()
+        val cleanType = documentType.trim()
+        val cleanLanguage = detectedLanguage.trim()
+        val cleanKeyPoints = keyPoints.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanTerms = difficultTerms
+            .map { DifficultTerm(it.term.trim(), it.explanation.trim()) }
+            .filter { it.term.isNotEmpty() && it.explanation.isNotEmpty() }
+        val cleanCritical = criticalDetails.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanNotice = notice?.trim().orEmpty()
+
+        val hasBodyContent = cleanSummary.isNotEmpty() ||
+            cleanType.isNotEmpty() ||
+            cleanKeyPoints.isNotEmpty() ||
+            cleanTerms.isNotEmpty() ||
+            cleanCritical.isNotEmpty()
+
+        if (!hasBodyContent) {
+            return ""
+        }
+
+        if (cleanDocLabel.isNotEmpty()) {
+            sections.add("Belge: $cleanDocLabel")
+        }
+
+        if (cleanSummary.isNotEmpty()) {
+            sections.add("Sade Türkçe Açıklama\n$cleanSummary")
+        }
+
+        if (cleanType.isNotEmpty()) {
+            val topicLine = if (cleanLanguage.isNotEmpty()) {
+                "$cleanType ($cleanLanguage)"
+            } else {
+                cleanType
+            }
+            sections.add("Genel Konu\n$topicLine")
+        } else if (cleanLanguage.isNotEmpty()) {
+            sections.add("Tespit Edilen Dil\n$cleanLanguage")
+        }
+
+        if (cleanKeyPoints.isNotEmpty()) {
+            val bulletLines = cleanKeyPoints.joinToString("\n") { "• $it" }
+            sections.add("Önemli Noktalar\n$bulletLines")
+        }
+
+        if (cleanTerms.isNotEmpty()) {
+            val termLines = cleanTerms.joinToString("\n") { "• ${it.term}: ${it.explanation}" }
+            sections.add("Zor Terimler ve Açıklamaları\n$termLines")
+        }
+
+        if (cleanCritical.isNotEmpty()) {
+            val criticalLines = cleanCritical.joinToString("\n") { "• $it" }
+            sections.add("Kritik Detaylar\n$criticalLines")
+        }
+
+        if (cleanNotice.isNotEmpty()) {
+            sections.add("Not\n$cleanNotice")
+        }
+
+        return sections.joinToString("\n\n").trim()
+    }
+}
 
 enum class AnalysisErrorType {
     NO_INTERNET,
