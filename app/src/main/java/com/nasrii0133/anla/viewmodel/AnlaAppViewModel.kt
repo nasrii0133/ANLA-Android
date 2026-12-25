@@ -49,6 +49,7 @@ import com.nasrii0133.anla.settings.ThemePreferenceRepository
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class CaptureTarget {
     PRIMARY,
@@ -223,6 +225,30 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private var compareDoc2Job: Job? = null
     private var activeCompareRequestId: Long = 0L
     private var compareJob: Job? = null
+
+    init {
+        cleanupStaleTempCacheFiles()
+    }
+
+    private fun cleanupStaleTempCacheFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cutoffMs = System.currentTimeMillis() - 60L * 60L * 1000L
+            listOf("pdf_input", "camera").forEach { subDirName ->
+                try {
+                    val dir = File(appContext.cacheDir, subDirName)
+                    if (dir.exists() && dir.isDirectory) {
+                        dir.listFiles()?.forEach { file ->
+                            if (file.isFile && file.lastModified() < cutoffMs) {
+                                file.delete()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Önbellek temizliği başarısız olursa açılışı etkileme.
+                }
+            }
+        }
+    }
 
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {

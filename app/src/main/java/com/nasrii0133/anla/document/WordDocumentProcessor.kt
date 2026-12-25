@@ -193,6 +193,12 @@ class WordDocumentProcessor(
                         }
 
                         if (isTargetDocument) {
+                            if (documentXmlBytes != null) {
+                                return DocumentProcessingResult.Failure(
+                                    reason = DocumentErrorReason.INVALID_OR_CORRUPTED,
+                                    message = "Word belgesinde mükerrer içerik girişi tespit edildi; dosya bozuk olabilir."
+                                )
+                            }
                             documentXmlBytes = out.toByteArray()
                         } else {
                             corePropsXmlBytes = out.toByteArray()

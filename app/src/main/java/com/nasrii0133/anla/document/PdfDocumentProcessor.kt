@@ -6,12 +6,16 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.core.graphics.createBitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +42,8 @@ class PdfDocumentProcessor(
     private val maxPageCount: Int = DocumentLimits.MAX_PDF_PAGES,
     private val maxOutputChars: Int = DocumentLimits.MAX_EXTRACTED_TEXT_CHARS,
     private val maxRenderDimensionPx: Int = 1600,
-    private val minNativeCharsPerPage: Int = 20
+    private val minNativeCharsPerPage: Int = 20,
+    private val sparseMixedPageMaxNativeChars: Int = 400
 ) : DocumentProcessor {
 
     override val supportedTypes: Set<DocumentType> = setOf(DocumentType.PDF)
@@ -106,7 +111,7 @@ class PdfDocumentProcessor(
         ocrFallbackEnabled: Boolean = true
     ): DocumentProcessingResult {
         val pdDocument: PDDocument = try {
-            PDDocument.load(pdfFile)
+            PDDocument.load(pdfFile, MemoryUsageSetting.setupTempFileOnly())
         } catch (_: InvalidPasswordException) {
             return DocumentProcessingResult.Failure(
                 reason = DocumentErrorReason.PASSWORD_PROTECTED,
@@ -143,6 +148,7 @@ class PdfDocumentProcessor(
 
             val pageTexts = arrayOfNulls<String>(totalPages)
             val pagesNeedingOcr = mutableListOf<Int>()
+            val pageHadNativeText = BooleanArray(totalPages)
             val stripper = PDFTextStripper().apply {
                 sortByPosition = true
             }
@@ -162,10 +168,17 @@ class PdfDocumentProcessor(
 
                 val cleaned = normalizePageText(rawPageText)
                 val meaningfulChars = cleaned.count { !it.isWhitespace() }
+                val hasLargeEmbeddedImage = pageContainsLargeImage(pdDocument.getPage(pageIndex))
+                pageTexts[pageIndex] = cleaned
+
                 if (meaningfulChars >= minNativeCharsPerPage) {
-                    pageTexts[pageIndex] = cleaned
-                } else {
-                    pageTexts[pageIndex] = cleaned
+                    pageHadNativeText[pageIndex] = true
+                }
+
+                val needsOcr = meaningfulChars < minNativeCharsPerPage ||
+                    (hasLargeEmbeddedImage && meaningfulChars < sparseMixedPageMaxNativeChars)
+
+                if (needsOcr) {
                     pagesNeedingOcr.add(pageIndex)
                 }
             }
@@ -186,7 +199,7 @@ class PdfDocumentProcessor(
                 for ((pageIdx, ocrText) in ocrResults) {
                     if (!ocrText.isNullOrBlank()) {
                         val existing = pageTexts[pageIdx].orEmpty()
-                        pageTexts[pageIdx] = if (ocrText.length > existing.length) ocrText else existing
+                        pageTexts[pageIdx] = mergeNativeAndOcrText(existing, ocrText)
                         ocrSuccessCount++
                     } else {
                         ocrFailureCount++
@@ -194,7 +207,7 @@ class PdfDocumentProcessor(
                 }
             }
 
-            val nativeCount = totalPages - pagesNeedingOcr.size
+            val nativeCount = pageHadNativeText.count { it }
             val assembled = StringBuilder()
             var nonEmptyPages = 0
 
@@ -290,7 +303,7 @@ class PdfDocumentProcessor(
                             height = page.height,
                             maxDimension = maxRenderDimensionPx
                         )
-                        bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        bitmap = createBitmap(targetW, targetH)
                         val canvas = Canvas(bitmap)
                         canvas.drawColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -388,6 +401,23 @@ class PdfDocumentProcessor(
         return File.createTempFile("anla_pdf_", ".pdf", dir)
     }
 
+    private fun pageContainsLargeImage(page: PDPage): Boolean {
+        return try {
+            val resources = page.resources ?: return false
+            for (name in resources.xObjectNames) {
+                if (resources.isImageXObject(name)) {
+                    val xObj = resources.getXObject(name)
+                    if (xObj is PDImageXObject && xObj.width >= 200 && xObj.height >= 150) {
+                        return true
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun normalizePageText(raw: String): String {
         return raw
             .replace("\r\n", "\n")
@@ -407,6 +437,37 @@ class PdfDocumentProcessor(
                 } catch (_: Exception) {
                     pdfBoxInitialized.set(false)
                 }
+            }
+        }
+
+        internal fun mergeNativeAndOcrText(nativeText: String, ocrText: String): String {
+            val cleanNative = nativeText.trim()
+            val cleanOcr = ocrText.trim()
+            if (cleanNative.isEmpty()) return cleanOcr
+            if (cleanOcr.isEmpty()) return cleanNative
+
+            fun normalizeForCompare(line: String): String =
+                line.lowercase().replace(Regex("[^a-z0-9çğıöşü]+"), " ").trim()
+
+            val nativeNormSet = cleanNative.lines()
+                .map { normalizeForCompare(it) }
+                .filter { it.length >= 4 }
+                .toSet()
+            val nativeFlatNorm = normalizeForCompare(cleanNative)
+
+            val extraOcrLines = cleanOcr.lines().map { it.trim() }.filter { line ->
+                if (line.isEmpty()) return@filter false
+                val norm = normalizeForCompare(line)
+                if (norm.isEmpty()) return@filter false
+                val alreadyInNative = norm in nativeNormSet ||
+                    (norm.length >= 6 && nativeFlatNorm.contains(norm))
+                !alreadyInNative
+            }
+
+            return if (extraOcrLines.isEmpty()) {
+                cleanNative
+            } else {
+                "$cleanNative\n${extraOcrLines.joinToString("\n")}".trim()
             }
         }
 

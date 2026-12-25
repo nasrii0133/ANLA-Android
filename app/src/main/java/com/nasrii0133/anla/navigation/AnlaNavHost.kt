@@ -3,9 +3,9 @@ package com.nasrii0133.anla.navigation
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.core.net.toUri
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -462,7 +462,7 @@ private fun openExternalPrivacyPolicy(
     onError: (String) -> Unit
 ) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ANLA_PRIVACY_POLICY_URL))
+        val intent = Intent(Intent.ACTION_VIEW, ANLA_PRIVACY_POLICY_URL.toUri())
         context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
         onError("Cihazda gizlilik politikasını açabilecek bir tarayıcı bulunamadı.")

@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -155,7 +156,7 @@ private fun AnlaApplicationHost(
         contract = ActivityResultContracts.TakePicture()
     ) { isSuccess ->
         val capturedFile = pendingCameraFilePath?.let { File(it) }
-        val capturedUri = pendingCameraUriString?.let { Uri.parse(it) }
+        val capturedUri = pendingCameraUriString?.toUri()
         pendingCameraFilePath = null
         pendingCameraUriString = null
 

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
@@ -164,10 +166,9 @@ object DocumentPdfExporter {
                         brandPaint
                     )
 
-                    canvas.save()
-                    canvas.translate(MARGIN_HORIZONTAL_PT, MARGIN_TOP_PT + 10f)
-                    titleLayout.draw(canvas)
-                    canvas.restore()
+                    canvas.withTranslation(MARGIN_HORIZONTAL_PT, MARGIN_TOP_PT + 10f) {
+                        titleLayout.draw(this)
+                    }
 
                     val dividerY = MARGIN_TOP_PT + 16f + titleLayout.height.toFloat() + 6f
                     canvas.drawLine(
@@ -186,16 +187,16 @@ object DocumentPdfExporter {
                     val sliceTop = bodyLayout.getLineTop(firstLine).toFloat()
                     val sliceBottom = bodyLayout.getLineBottom(lastLine).toFloat()
 
-                    canvas.save()
-                    canvas.clipRect(
+                    canvas.withClip(
                         MARGIN_HORIZONTAL_PT,
                         bodyStartY,
                         PAGE_WIDTH_PT - MARGIN_HORIZONTAL_PT,
                         bodyStartY + (sliceBottom - sliceTop)
-                    )
-                    canvas.translate(MARGIN_HORIZONTAL_PT, bodyStartY - sliceTop)
-                    bodyLayout.draw(canvas)
-                    canvas.restore()
+                    ) {
+                        withTranslation(MARGIN_HORIZONTAL_PT, bodyStartY - sliceTop) {
+                            bodyLayout.draw(this)
+                        }
+                    }
                 }
 
                 val footerY = PAGE_HEIGHT_PT - MARGIN_BOTTOM_PT + 10f

@@ -9,6 +9,8 @@ import com.nasrii0133.anla.quota.DataStoreDocumentQuotaRepository
 import com.nasrii0133.anla.quota.DocumentFingerprint
 import com.nasrii0133.anla.quota.DocumentQuotaManager
 import com.nasrii0133.anla.quota.QuotaCommitResult
+import com.nasrii0133.anla.rag.DocumentChunker
+import com.nasrii0133.anla.rag.LocalRagRetriever
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -370,5 +372,138 @@ class MultiFormatDocumentProcessorsTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    // ==================== EK GÜVENLİK, DOĞRULAMA, KARMA PDF VE RAG TESTLERİ ====================
+
+    @Test
+    fun wordProcessor_rejectsPathTraversalMissingAndDuplicateDocumentXmlAndExcessiveEntries() = runBlocking {
+        // 1. Path traversal girişi
+        val traversalBaos = ByteArrayOutputStream()
+        ZipOutputStream(traversalBaos).use { zos ->
+            zos.putNextEntry(ZipEntry("../evil.xml"))
+            zos.write("x".toByteArray())
+            zos.closeEntry()
+        }
+        val traversalRes = WordDocumentProcessor().extractFromBytes(traversalBaos.toByteArray())
+        assertTrue(traversalRes is DocumentProcessingResult.Failure)
+        assertEquals(DocumentErrorReason.INVALID_OR_CORRUPTED, (traversalRes as DocumentProcessingResult.Failure).reason)
+
+        // 2. word/document.xml eksik ZIP
+        val missingDocBaos = ByteArrayOutputStream()
+        ZipOutputStream(missingDocBaos).use { zos ->
+            zos.putNextEntry(ZipEntry("[Content_Types].xml"))
+            zos.write("<Types/>".toByteArray())
+            zos.closeEntry()
+        }
+        val missingRes = WordDocumentProcessor().extractFromBytes(missingDocBaos.toByteArray())
+        assertTrue(missingRes is DocumentProcessingResult.Failure)
+
+        // 3. Mükerrer word/document.xml (büyük/küçük harf varyasyonu ile)
+        val dupBaos = ByteArrayOutputStream()
+        ZipOutputStream(dupBaos).use { zos ->
+            val xml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Test</w:t></w:r></w:p></w:body></w:document>"
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(xml.toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("word/Document.xml"))
+            zos.write(xml.toByteArray())
+            zos.closeEntry()
+        }
+        val dupRes = WordDocumentProcessor().extractFromBytes(dupBaos.toByteArray())
+        assertTrue(dupRes is DocumentProcessingResult.Failure)
+        assertEquals(DocumentErrorReason.INVALID_OR_CORRUPTED, (dupRes as DocumentProcessingResult.Failure).reason)
+
+        // 4. Giriş sayısı limiti aşımı
+        val manyEntriesBaos = ByteArrayOutputStream()
+        ZipOutputStream(manyEntriesBaos).use { zos ->
+            for (i in 1..7) {
+                zos.putNextEntry(ZipEntry("entry_$i.txt"))
+                zos.write("a".toByteArray())
+                zos.closeEntry()
+            }
+        }
+        val limitRes = WordDocumentProcessor(maxEntryCount = 5).extractFromBytes(manyEntriesBaos.toByteArray())
+        assertTrue(limitRes is DocumentProcessingResult.Failure)
+        assertEquals(DocumentErrorReason.FILE_TOO_LARGE, (limitRes as DocumentProcessingResult.Failure).reason)
+    }
+
+    @Test
+    fun validator_handlesMismatchedExtensionsUnknownMimeAndUnknownSize() {
+        // PNG dosyası .pdf adıyla gelse bile gerçek PNG imzasıyla tespit edilir
+        val pngAsPdf = DocumentValidator.validateMetadataAndSignature(
+            displayName = "sahte.pdf",
+            reportedMimeType = DocumentType.MIME_PDF,
+            fileSizeBytes = null, // Bilinmeyen boyut
+            headerBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        )
+        assertTrue(pngAsPdf is DocumentValidationResult.Valid)
+        assertEquals(DocumentType.IMAGE_PNG, (pngAsPdf as DocumentValidationResult.Valid).resolvedType)
+
+        // Bilinmeyen MIME ancak geçerli PDF imzası
+        val unknownMimePdf = DocumentValidator.validateMetadataAndSignature(
+            displayName = "belge_isimsiz",
+            reportedMimeType = "application/octet-stream",
+            fileSizeBytes = null,
+            headerBytes = "%PDF-1.5\n".toByteArray()
+        )
+        assertTrue(unknownMimePdf is DocumentValidationResult.Valid)
+        assertEquals(DocumentType.PDF, (unknownMimePdf as DocumentValidationResult.Valid).resolvedType)
+
+        // TXT dosyası .docx olarak yeniden adlandırılmış -> reddedilir
+        val txtAsDocx = DocumentValidator.validateMetadataAndSignature(
+            displayName = "sahte.docx",
+            reportedMimeType = DocumentType.MIME_DOCX,
+            fileSizeBytes = 100,
+            headerBytes = "Merhaba bu duz metin".toByteArray()
+        )
+        assertTrue(txtAsDocx is DocumentValidationResult.Invalid)
+    }
+
+    @Test
+    fun txtProcessor_preservesExactTurkishTargetVocabulary() = runBlocking {
+        val sample = "çalışma öğrenci İSTANBUL ışık şifre güvenlik Türkiye"
+        val res = TextDocumentProcessor().extractFromBytes(sample.toByteArray(StandardCharsets.UTF_8))
+        assertTrue(res is DocumentProcessingResult.Extracted)
+        assertEquals(sample, (res as DocumentProcessingResult.Extracted).text)
+    }
+
+    @Test
+    fun pdfNativeAndOcrMerger_avoidsDuplicatingHeadingWhilePreservingOcrBody() {
+        val native = "Bölüm 2: Bilgisayar Ağları Başlığı"
+        val ocr = "Bölüm 2: Bilgisayar Ağları Başlığı\nTCP güvenilir veri iletimi sağlar.\nUDP bağlantısız çalışır."
+        val merged = PdfDocumentProcessor.mergeNativeAndOcrText(native, ocr)
+        assertEquals(1, Regex("Bilgisayar Ağları Başlığı").findAll(merged).count())
+        assertTrue(merged.contains("TCP güvenilir veri iletimi sağlar."))
+        assertTrue(merged.contains("UDP bağlantısız çalışır."))
+    }
+
+    @Test
+    fun localRagRetriever_isolatesDocumentsAndRetrievesLastPdfPage() {
+        val docA = "ANLA kırmızı bir test projesidir. Bu belgede yalnızca kırmızı kavramı bulunur."
+        val docB = "ANLA mavi bir test projesidir. Bu belgede yalnızca mavi kavramı bulunur."
+
+        val resA = LocalRagRetriever.retrieveRelevantChunks(DocumentChunker.chunkDocument(docA), "Hangi renk geçiyor?")
+        assertTrue(resA.any { it.chunk.text.contains("kırmızı") })
+        assertFalse(resA.any { it.chunk.text.contains("mavi") })
+
+        val resB = LocalRagRetriever.retrieveRelevantChunks(DocumentChunker.chunkDocument(docB), "Hangi renk geçiyor?")
+        assertTrue(resB.any { it.chunk.text.contains("mavi") })
+        assertFalse(resB.any { it.chunk.text.contains("kırmızı") })
+
+        val multiPage = buildString {
+            for (i in 1..4) {
+                appendLine("SAYFA $i")
+                appendLine("Genel ders açıklamaları ve standart tanıtım metinleri bölüm $i.")
+                appendLine()
+            }
+            appendLine("SAYFA 5")
+            appendLine("Final sınavı 28 Mayıs 2027 tarihinde B-204 dersliğinde yapılacaktır.")
+        }
+        val lastPageRes = LocalRagRetriever.retrieveRelevantChunks(
+            DocumentChunker.chunkDocument(multiPage),
+            "Final sınavı hangi tarihte ve hangi derslikte?"
+        )
+        assertTrue(lastPageRes.any { it.chunk.text.contains("28 Mayıs 2027") && it.chunk.text.contains("B-204") })
     }
 }
