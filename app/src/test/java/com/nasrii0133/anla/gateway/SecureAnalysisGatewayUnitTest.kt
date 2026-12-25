@@ -323,4 +323,124 @@ class SecureAnalysisGatewayUnitTest {
         }
         assertTrue(caughtCancel)
     }
+
+    @Test
+    fun unconfiguredServerGateway_failsClosedWithoutNetworkCall() = runBlocking {
+        val unconfigured = UnconfiguredServerAnalysisGateway()
+        val result = unconfigured.analyzeDocument(
+            SecureAnalysisRequest(
+                operationId = OperationId.generate(),
+                operationType = GatewayOperationType.DOCUMENT_ANALYSIS,
+                text = "Örnek belge"
+            )
+        )
+        assertTrue(result is SecureAnalysisResult.Failure)
+        assertEquals(
+            GatewayErrorCategory.KILL_SWITCH_ACTIVE,
+            (result as SecureAnalysisResult.Failure).error.category
+        )
+        val quota = unconfigured.getQuotaStatus()
+        assertFalse(quota.aiEnabled)
+        assertEquals(ServerQuotaStatus.UNAVAILABLE, quota.quotaStatus)
+    }
+
+    @Test
+    fun fakeGateway_supportsRagAndCompareAndEnforcesDailyLimits() = runBlocking {
+        val gateway = FakeSecureAnalysisGateway(
+            userId = "uid_rag_cmp",
+            freeLimit = 5,
+            dailyRequestLimit = 2,
+            dailyTokenLimit = 50_000
+        )
+
+        val rag = gateway.analyzeDocument(
+            SecureAnalysisRequest(
+                operationId = OperationId.generate("rag"),
+                operationType = GatewayOperationType.DOCUMENT_RAG,
+                text = "Madde 5: Cayma süresi 14 gündür.",
+                question = "Cayma süresi kaç gündür?"
+            )
+        )
+        assertTrue(rag is SecureAnalysisResult.Success)
+
+        val cmp = gateway.analyzeDocument(
+            SecureAnalysisRequest(
+                operationId = OperationId.generate("cmp"),
+                operationType = GatewayOperationType.DOCUMENT_COMPARE,
+                text = "Sözleşme 1: 12 ay",
+                secondaryText = "Sözleşme 2: 24 ay"
+            )
+        )
+        assertTrue(cmp is SecureAnalysisResult.Success)
+        assertEquals(CostLimitStatus.DAILY_REQUEST_LIMIT_REACHED, gateway.getQuotaStatus().costLimitStatus)
+
+        val third = gateway.analyzeDocument(
+            SecureAnalysisRequest(
+                operationId = OperationId.generate("rag"),
+                operationType = GatewayOperationType.DOCUMENT_RAG,
+                text = "Madde 5: Cayma süresi 14 gündür.",
+                question = "Tekrar soru?"
+            )
+        )
+        assertTrue(third is SecureAnalysisResult.Failure)
+        assertEquals(
+            GatewayErrorCategory.RATE_LIMITED,
+            (third as SecureAnalysisResult.Failure).error.category
+        )
+    }
+
+    @Test
+    fun fakeGateway_rejectsGuestAndBlankTextWithZeroProviderCalls() = runBlocking {
+        val guestGateway = FakeSecureAnalysisGateway(userId = null)
+        val guestRes = guestGateway.analyzeDocument(
+            SecureAnalysisRequest(
+                operationId = OperationId.generate(),
+                operationType = GatewayOperationType.DOCUMENT_ANALYSIS,
+                text = "Misafir belge denemesi"
+            )
+        )
+        assertTrue(guestRes is SecureAnalysisResult.Failure)
+        assertEquals(
+            GatewayErrorCategory.UNAUTHENTICATED,
+            (guestRes as SecureAnalysisResult.Failure).error.category
+        )
+        assertEquals(0, guestGateway.providerCallCount)
+
+        val authGateway = FakeSecureAnalysisGateway(userId = "uid_blank")
+        val blankRes = authGateway.analyzeDocument(
+            SecureAnalysisRequest(
+                operationId = OperationId.generate(),
+                operationType = GatewayOperationType.DOCUMENT_ANALYSIS,
+                text = "   \t\n  "
+            )
+        )
+        assertTrue(blankRes is SecureAnalysisResult.Failure)
+        assertEquals(
+            GatewayErrorCategory.INVALID_REQUEST,
+            (blankRes as SecureAnalysisResult.Failure).error.category
+        )
+        assertEquals(0, authGateway.providerCallCount)
+    }
+
+    @Test
+    fun migrationAdapter_exposesTurkishDecisionMessagesForKillSwitchAndCostLimits() {
+        val localQuota = DocumentQuotaState(maxFreeDocuments = 5, isLoaded = true)
+        val killSwitchSnapshot = RemoteQuotaSnapshot(
+            userId = "uid_ks",
+            aiEnabled = false,
+            quotaStatus = ServerQuotaStatus.KILL_SWITCH_ACTIVE,
+            costLimitStatus = CostLimitStatus.KILL_SWITCH_ACTIVE
+        )
+        val ksState = GatewayMigrationAdapter.resolveUiState(killSwitchSnapshot, localQuota)
+        assertTrue(ksState.lastDecisionMessage?.contains("duraklatılmıştır") == true)
+
+        val globalLimitSnapshot = RemoteQuotaSnapshot(
+            userId = "uid_gl",
+            aiEnabled = true,
+            quotaStatus = ServerQuotaStatus.GLOBAL_LIMIT_EXCEEDED,
+            costLimitStatus = CostLimitStatus.GLOBAL_LIMIT_REACHED
+        )
+        val glState = GatewayMigrationAdapter.resolveUiState(globalLimitSnapshot, localQuota)
+        assertTrue(glState.lastDecisionMessage?.contains("kapasitesine") == true)
+    }
 }
