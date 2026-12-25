@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -48,6 +51,8 @@ import com.nasrii0133.anla.compare.DocumentComparisonService
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.export.PdfExportResult
+import com.nasrii0133.anla.media.ImageFileValidator
+import com.nasrii0133.anla.media.ImageValidationResult
 import com.nasrii0133.anla.quota.DocumentFingerprint
 import com.nasrii0133.anla.quota.DocumentQuotaManager
 import com.nasrii0133.anla.quota.DocumentQuotaState
@@ -118,11 +123,19 @@ fun ANLAHomeScreen() {
     val quotaState by quotaManager.quotaStateFlow.collectAsState(initial = DocumentQuotaState())
     val ttsController = remember(context) { TurkishTtsController(context) }
     val ttsState by ttsController.uiState.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    DisposableEffect(ttsController) {
+    DisposableEffect(lifecycleOwner, ttsController) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                ttsController.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             ttsController.release()
         }
     }
@@ -259,6 +272,23 @@ fun ANLAHomeScreen() {
         activeOcrRequestId = ocrRequestId
 
         coroutineScope.launch {
+            when (val validation = ImageFileValidator.validateImageUri(context, uri)) {
+                is ImageValidationResult.Invalid -> {
+                    if (activeOcrRequestId == ocrRequestId) {
+                        status = validation.message
+                    }
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                is ImageValidationResult.Valid -> Unit
+            }
+
+            if (activeOcrRequestId != ocrRequestId) {
+                onFinished?.invoke()
+                return@launch
+            }
+
             val documentHash = DocumentFingerprint.sha256FromUri(context, uri)
             if (activeOcrRequestId != ocrRequestId) {
                 onFinished?.invoke()
@@ -430,6 +460,28 @@ fun ANLAHomeScreen() {
         }
 
         coroutineScope.launch {
+            when (val validation = ImageFileValidator.validateImageUri(context, uri)) {
+                is ImageValidationResult.Invalid -> {
+                    updateSlotIfCurrent(
+                        CompareDocumentSlot(
+                            name = sourceLabel ?: resolveDocumentDisplayName(context, uri),
+                            text = "",
+                            status = validation.message,
+                            isProcessingOcr = false
+                        )
+                    )
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                is ImageValidationResult.Valid -> Unit
+            }
+
+            if (!isCurrentRequest()) {
+                onFinished?.invoke()
+                return@launch
+            }
+
             val documentHash = DocumentFingerprint.sha256FromUri(context, uri)
             if (!isCurrentRequest()) {
                 onFinished?.invoke()
@@ -641,6 +693,15 @@ fun ANLAHomeScreen() {
         }
     }
 
+    val fileDocumentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            ImageFileValidator.tryTakePersistableReadPermission(context, uri)
+            routeCapturedDocument(uri)
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { isSuccess ->
@@ -742,7 +803,25 @@ fun ANLAHomeScreen() {
     fun startGalleryPick(target: CaptureTarget = CaptureTarget.HOME) {
         activeCaptureTargetName = target.name
         cameraNotice = null
-        imagePicker.launch("image/*")
+        try {
+            imagePicker.launch("image/*")
+        } catch (_: ActivityNotFoundException) {
+            showFeedback("Cihazda galeri seçici açılamadı. Dosyalardan Seç seçeneğini deneyebilirsiniz.")
+        } catch (_: Exception) {
+            showFeedback("Galeri seçici başlatılamadı.")
+        }
+    }
+
+    fun startFileDocumentPick(target: CaptureTarget = CaptureTarget.HOME) {
+        activeCaptureTargetName = target.name
+        cameraNotice = null
+        try {
+            fileDocumentPicker.launch(arrayOf("image/*"))
+        } catch (_: ActivityNotFoundException) {
+            showFeedback("Cihazda dosya seçici uygulaması bulunamadı.")
+        } catch (_: Exception) {
+            showFeedback("Dosya seçici başlatılamadı.")
+        }
     }
 
     fun runDocumentComparison() {
@@ -899,8 +978,10 @@ fun ANLAHomeScreen() {
             snackbarHostState = snackbarHostState,
             onScanDoc1 = { startDocumentCameraScan(CaptureTarget.COMPARE_DOC_1) },
             onPickDoc1 = { startGalleryPick(CaptureTarget.COMPARE_DOC_1) },
+            onPickFileDoc1 = { startFileDocumentPick(CaptureTarget.COMPARE_DOC_1) },
             onScanDoc2 = { startDocumentCameraScan(CaptureTarget.COMPARE_DOC_2) },
             onPickDoc2 = { startGalleryPick(CaptureTarget.COMPARE_DOC_2) },
+            onPickFileDoc2 = { startFileDocumentPick(CaptureTarget.COMPARE_DOC_2) },
             onCompare = { runDocumentComparison() },
             onSavePdf = { result ->
                 val exportText = result.toExportableText(
@@ -1079,24 +1160,53 @@ fun ANLAHomeScreen() {
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            OutlinedButton(
-                onClick = { startGalleryPick(CaptureTarget.HOME) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.5.dp, colorScheme.outline),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = colorScheme.surface,
-                    contentColor = colorScheme.onBackground
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Galeriden Seç",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onBackground
-                )
+                OutlinedButton(
+                    onClick = { startGalleryPick(CaptureTarget.HOME) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground
+                    )
+                ) {
+                    Text(
+                        text = "Galeriden Seç",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onBackground,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { startFileDocumentPick(CaptureTarget.HOME) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground
+                    )
+                ) {
+                    Text(
+                        text = "Dosyalardan Seç",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onBackground,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1211,16 +1321,32 @@ fun ANLAHomeScreen() {
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        TextButton(
-                            onClick = { startGalleryPick(CaptureTarget.HOME) },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "Galeriden Belge Seç",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
-                            )
+                            TextButton(
+                                onClick = { startGalleryPick(CaptureTarget.HOME) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Galeriden Seç",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.tertiary
+                                )
+                            }
+
+                            TextButton(
+                                onClick = { startFileDocumentPick(CaptureTarget.HOME) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Dosyalardan Seç",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.tertiary
+                                )
+                            }
                         }
                     }
                 }
@@ -1866,9 +1992,13 @@ private fun TtsControlSection(
                 )
 
                 val statusBadge = when {
+                    isPlayingThis && ttsState.progressPercent > 0 ->
+                        "Okunuyor (%${ttsState.progressPercent})"
                     isPlayingThis && ttsState.totalChunks > 1 ->
                         "Okunuyor (${ttsState.currentChunkNumber}/${ttsState.totalChunks})"
                     isPlayingThis -> "Okunuyor"
+                    isPausedThis && ttsState.progressPercent > 0 ->
+                        "Duraklatıldı (%${ttsState.progressPercent})"
                     isPausedThis && ttsState.totalChunks > 1 ->
                         "Duraklatıldı (${ttsState.currentChunkNumber}/${ttsState.totalChunks})"
                     isPausedThis -> "Duraklatıldı"

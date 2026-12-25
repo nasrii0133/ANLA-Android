@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -200,7 +202,7 @@ class DocumentQuotaManagerTest {
             manager1.processDocumentWithQuota(doc2) { true }
             assertEquals(3, manager1.getCurrentState().remainingDocuments)
         } finally {
-            scope1.cancel()
+            scope1.coroutineContext[Job]?.cancelAndJoin()
         }
 
         // Yeni DataStore ve Repository örneği ile yeniden başlatma simülasyonu
@@ -220,7 +222,7 @@ class DocumentQuotaManagerTest {
             assertTrue(repeatCommit is QuotaCommitResult.AlreadyCounted)
             assertEquals(3, manager2.getCurrentState().remainingDocuments)
         } finally {
-            scope2.cancel()
+            scope2.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 

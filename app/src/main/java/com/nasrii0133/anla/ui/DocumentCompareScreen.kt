@@ -55,8 +55,10 @@ fun DocumentCompareScreen(
     snackbarHostState: SnackbarHostState,
     onScanDoc1: () -> Unit,
     onPickDoc1: () -> Unit,
+    onPickFileDoc1: () -> Unit,
     onScanDoc2: () -> Unit,
     onPickDoc2: () -> Unit,
+    onPickFileDoc2: () -> Unit,
     onCompare: () -> Unit,
     onSavePdf: (DocumentComparisonResult) -> Unit,
     onCopyAll: (DocumentComparisonResult) -> Unit,
@@ -132,14 +134,16 @@ fun DocumentCompareScreen(
                 slotLabel = "Belge 1",
                 slot = doc1,
                 onScan = onScanDoc1,
-                onPick = onPickDoc1
+                onPickGallery = onPickDoc1,
+                onPickFile = onPickFileDoc1
             )
 
             CompareSlotCard(
                 slotLabel = "Belge 2",
                 slot = doc2,
                 onScan = onScanDoc2,
-                onPick = onPickDoc2
+                onPickGallery = onPickDoc2,
+                onPickFile = onPickFileDoc2
             )
 
             Surface(
@@ -433,7 +437,8 @@ private fun CompareSlotCard(
     slotLabel: String,
     slot: CompareDocumentSlot,
     onScan: () -> Unit,
-    onPick: () -> Unit
+    onPickGallery: () -> Unit,
+    onPickFile: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
@@ -502,7 +507,7 @@ private fun CompareSlotCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
                     onClick = onScan,
@@ -511,14 +516,14 @@ private fun CompareSlotCard(
                         .weight(1f)
                         .heightIn(min = 42.dp),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colorScheme.secondary,
                         contentColor = colorScheme.onSecondary
                     )
                 ) {
                     Text(
-                        text = "Kamerayla Tara",
+                        text = "Kamera",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
@@ -526,21 +531,43 @@ private fun CompareSlotCard(
                 }
 
                 OutlinedButton(
-                    onClick = onPick,
+                    onClick = onPickGallery,
                     enabled = !slot.isProcessingOcr,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 42.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = colorScheme.surface,
                         contentColor = colorScheme.onBackground
                     )
                 ) {
                     Text(
-                        text = "Galeriden Seç",
+                        text = "Galeri",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onPickFile,
+                    enabled = !slot.isProcessingOcr,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground
+                    )
+                ) {
+                    Text(
+                        text = "Dosyalar",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center

@@ -128,7 +128,7 @@
     <header>
         <h1 class="app-name">ANLA – Gizlilik Politikası</h1>
         <p class="subtitle">Akıllı Belge Açıklama Uygulaması (<code>com.nasrii0133.anla</code>)</p>
-        <p class="meta">Son güncelleme: 17 Aralık 2026</p>
+        <p class="meta">Son güncelleme: 25 Aralık 2026</p>
     </header>
 
     <p>
@@ -155,9 +155,10 @@
     <p>Uygulama yalnızca sizin başlattığınız işlemler kapsamında aşağıdaki verilere erişir:</p>
     <ul>
         <li>
-            <strong>Seçtiğiniz belge görselleri:</strong> Android sistem seçicisi üzerinden bizzat seçtiğiniz görsel
-            dosyasına yalnızca metin okuma (OCR) amacıyla erişilir. Uygulama galerinizdeki diğer görselleri arka
-            planda taramaz veya kopyalamaz.
+            <strong>Seçtiğiniz belge görselleri:</strong> Android galeri seçicisi veya Android Storage Access Framework
+            (<em>"Dosyalardan Seç"</em>) üzerinden bizzat seçtiğiniz görsel dosyasına yalnızca metin okuma (OCR) ve
+            yerel kota doğrulaması amacıyla erişilir. Uygulama galerinizdeki veya dosyalarınızdaki diğer içerikleri
+            arka planda taramaz veya kopyalamaz.
         </li>
         <li>
             <strong>Kamera izni ve geçici fotoğraflar:</strong> Kamera izni yalnızca siz <em>"Belge Tara"</em> veya
@@ -190,10 +191,17 @@
             yalnızca cihaz üzerinde basit kurallarla işlenir ve internet üzerinden herhangi bir servise gönderilmez.
         </li>
         <li>
-            <strong>PDF Kaydetme ve Metin Kopyalama:</strong> Çıkarılan OCR metnini, hızlı özeti veya karşılaştırma
-            sonucunu PDF olarak kaydetme ve panoya kopyalama işlemleri tamamen cihaz üzerinde gerçekleşir. PDF dosyası
-            yalnızca Android sistem dosya seçicisinde sizin belirlediğiniz konuma kaydedilir; geliştiriciye ait bir
-            sunucuya veya haricî bir servise gönderilmez.
+            <strong>PDF Kaydetme ve Metin Kopyalama:</strong> Çıkarılan OCR metnini, hızlı özeti, yapay zekâ analizini
+            veya karşılaştırma sonucunu PDF olarak kaydetme ve panoya kopyalama işlemleri tamamen cihaz üzerinde
+            gerçekleşir. PDF dosyası yalnızca Android sistem dosya seçicisinde sizin belirlediğiniz konuma kaydedilir;
+            geliştiriciye ait bir sunucuya veya haricî bir servise gönderilmez.
+        </li>
+        <li>
+            <strong>Ücretsiz Kullanım Kotası Takibi:</strong> Ücretsiz plandaki 5 farklı belge işleme kotasının
+            takibi ve aynı belgenin tekrar işlendiğinde yeniden kota düşmemesi için yalnızca seçilen görselin
+            <strong>SHA-256</strong> özet kimliği ve toplam kullanım sayısı cihaz üzerinde <strong>Android Jetpack
+            DataStore</strong> aracılığıyla işlenir. Belge içeriği veya kota bilgileri bu amaçla herhangi bir sunucuya
+            gönderilmez.
         </li>
         <li>
             <strong>Sesli Okuma (TTS):</strong> Sesli okuma, cihazda kurulu Android <strong>TextToSpeech (TTS)</strong>
@@ -298,6 +306,13 @@
             verilere uygulama içinden erişim sıfırlanır.
         </li>
         <li>
+            <strong>Ücretsiz Kota Kayıtları (Yerel DataStore):</strong> Ücretsiz kullanım kotası için işlenen
+            belgelerin <strong>SHA-256</strong> kimlikleri ve kullanım sayısı yalnızca cihaz üzerinde
+            <strong>Android Jetpack DataStore</strong> aracılığıyla yerel olarak saklanır; geliştiriciye ait bir
+            sunucuya aktarılmaz. Uygulama verileri cihaz ayarlarından temizlendiğinde veya uygulama kaldırıldığında bu
+            yerel kayıtlar silinir.
+        </li>
+        <li>
             Kendi isteğinizle PDF olarak dışa aktardığınız dosyalar cihazınızda seçtiğiniz klasörde saklanır ve bu
             dosyaların yönetimi tamamen size aittir.
         </li>
@@ -314,7 +329,7 @@
     <ul>
         <li>
             <strong>Seçimli Paylaşım ve İzin Kontrolü:</strong> Uygulamaya yalnızca kendi seçtiğiniz veya kamerayla
-            taradığınız belgeleri verirsiniz; kamera izni vermeden de galeriden belge seçebilirsiniz.
+            taradığınız belgeleri verirsiniz; kamera izni vermeden de galeriden veya dosyalardan görsel seçebilirsiniz.
         </li>
         <li>
             <strong>Yapay Zekâ Kullanmama Hakkı:</strong> Belge metninizin Google Gemini API'ye gönderilmesini

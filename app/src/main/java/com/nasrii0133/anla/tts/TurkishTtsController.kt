@@ -1,6 +1,7 @@
 package com.nasrii0133.anla.tts
 
 import android.content.Context
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ data class TtsUiState(
     val activeTargetId: String? = null,
     val currentChunkNumber: Int = 0,
     val totalChunks: Int = 0,
+    val progressPercent: Int = 0,
     val errorMessage: String? = null
 )
 
@@ -29,6 +31,7 @@ class TurkishTtsController(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
     private val turkishLocale = Locale.forLanguageTag("tr-TR")
+    private val tracker = TtsPlaybackTracker(speechRate = SPEECH_RATE)
 
     private val _uiState = MutableStateFlow(TtsUiState())
     val uiState: StateFlow<TtsUiState> = _uiState.asStateFlow()
@@ -37,8 +40,6 @@ class TurkishTtsController(context: Context) {
     private var isReleased = false
     private var isInitFailed = false
     private var playbackSessionId = 0L
-    private var chunks: List<String> = emptyList()
-    private var currentChunkIndex = 0
     private var pendingSpeakRequest: Pair<String, String>? = null
 
     init {
@@ -93,10 +94,14 @@ class TurkishTtsController(context: Context) {
                 return
             }
 
-            engine.setSpeechRate(0.98f)
+            engine.setSpeechRate(SPEECH_RATE)
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     handleUtteranceStart(utteranceId)
+                }
+
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    handleUtteranceRangeStart(utteranceId, start, end)
                 }
 
                 override fun onDone(utteranceId: String?) {
@@ -171,6 +176,7 @@ class TurkishTtsController(context: Context) {
             if (_uiState.value.playbackState != TtsPlaybackState.PLAYING) return
 
             playbackSessionId += 1
+            tracker.onPaused(SystemClock.elapsedRealtime())
             try {
                 tts?.stop()
             } catch (_: Exception) {
@@ -179,6 +185,9 @@ class TurkishTtsController(context: Context) {
 
             _uiState.value = _uiState.value.copy(
                 playbackState = TtsPlaybackState.PAUSED,
+                currentChunkNumber = (tracker.activeChunkIndex + 1).coerceAtMost(tracker.chunkCount),
+                totalChunks = tracker.chunkCount,
+                progressPercent = tracker.progressPercent(),
                 errorMessage = null
             )
         }
@@ -189,21 +198,26 @@ class TurkishTtsController(context: Context) {
             if (isReleased) return
             val currentState = _uiState.value
             if (currentState.playbackState != TtsPlaybackState.PAUSED) return
-            if (!currentState.isTurkishSupported || chunks.isEmpty()) return
+            if (!currentState.isTurkishSupported || tracker.isEmpty()) return
 
-            val safeIndex = currentChunkIndex.coerceIn(0, chunks.lastIndex)
-            currentChunkIndex = safeIndex
+            val slice = tracker.currentSpeakSlice()
+            if (slice == null) {
+                resetToIdleLocked()
+                return
+            }
+
             playbackSessionId += 1
             val sessionId = playbackSessionId
 
             _uiState.value = currentState.copy(
                 playbackState = TtsPlaybackState.PLAYING,
-                currentChunkNumber = safeIndex + 1,
-                totalChunks = chunks.size,
+                currentChunkNumber = slice.chunkIndex + 1,
+                totalChunks = tracker.chunkCount,
+                progressPercent = tracker.progressPercent(),
                 errorMessage = null
             )
 
-            speakChunkLocked(sessionId, safeIndex)
+            speakSliceLocked(sessionId, slice)
         }
     }
 
@@ -211,8 +225,7 @@ class TurkishTtsController(context: Context) {
         synchronized(lock) {
             pendingSpeakRequest = null
             playbackSessionId += 1
-            chunks = emptyList()
-            currentChunkIndex = 0
+            tracker.reset()
             try {
                 tts?.stop()
             } catch (_: Exception) {
@@ -223,7 +236,8 @@ class TurkishTtsController(context: Context) {
                 playbackState = TtsPlaybackState.IDLE,
                 activeTargetId = null,
                 currentChunkNumber = 0,
-                totalChunks = 0
+                totalChunks = 0,
+                progressPercent = 0
             )
         }
     }
@@ -234,8 +248,7 @@ class TurkishTtsController(context: Context) {
             isReleased = true
             pendingSpeakRequest = null
             playbackSessionId += 1
-            chunks = emptyList()
-            currentChunkIndex = 0
+            tracker.reset()
             try {
                 tts?.stop()
                 tts?.shutdown()
@@ -247,14 +260,14 @@ class TurkishTtsController(context: Context) {
                 playbackState = TtsPlaybackState.IDLE,
                 activeTargetId = null,
                 currentChunkNumber = 0,
-                totalChunks = 0
+                totalChunks = 0,
+                progressPercent = 0
             )
         }
     }
 
     private fun startSpeakingLocked(targetId: String, text: String) {
-        val preparedChunks = TtsTextChunker.splitForSpeech(text)
-        if (preparedChunks.isEmpty()) {
+        if (!tracker.startNew(text)) {
             _uiState.value = _uiState.value.copy(
                 errorMessage = "Sesli okunacak metin bulunamadı."
             )
@@ -270,42 +283,46 @@ class TurkishTtsController(context: Context) {
             // Ignore previous stop errors.
         }
 
-        chunks = preparedChunks
-        currentChunkIndex = 0
-
-        _uiState.value = _uiState.value.copy(
-            playbackState = TtsPlaybackState.PLAYING,
-            activeTargetId = targetId,
-            currentChunkNumber = 1,
-            totalChunks = preparedChunks.size,
-            errorMessage = null
-        )
-
-        speakChunkLocked(sessionId, 0)
-    }
-
-    private fun speakChunkLocked(sessionId: Long, index: Int) {
-        val engine = tts
-        if (engine == null || index !in chunks.indices) {
+        val firstSlice = tracker.currentSpeakSlice()
+        if (firstSlice == null) {
             resetToIdleLocked()
             return
         }
 
-        val utteranceId = buildUtteranceId(sessionId, index)
+        _uiState.value = _uiState.value.copy(
+            playbackState = TtsPlaybackState.PLAYING,
+            activeTargetId = targetId,
+            currentChunkNumber = firstSlice.chunkIndex + 1,
+            totalChunks = tracker.chunkCount,
+            progressPercent = 0,
+            errorMessage = null
+        )
+
+        speakSliceLocked(sessionId, firstSlice)
+    }
+
+    private fun speakSliceLocked(sessionId: Long, slice: TtsSpeakSlice) {
+        val engine = tts
+        if (engine == null) {
+            resetToIdleLocked()
+            return
+        }
+
+        val utteranceId = buildUtteranceId(sessionId, slice.chunkIndex, slice.baseOffsetInChunk)
         val result = try {
-            engine.speak(chunks[index], TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            engine.speak(slice.text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         } catch (_: Exception) {
             TextToSpeech.ERROR
         }
 
         if (result == TextToSpeech.ERROR) {
-            chunks = emptyList()
-            currentChunkIndex = 0
+            tracker.reset()
             _uiState.value = _uiState.value.copy(
                 playbackState = TtsPlaybackState.IDLE,
                 activeTargetId = null,
                 currentChunkNumber = 0,
                 totalChunks = 0,
+                progressPercent = 0,
                 errorMessage = "Sesli okuma başlatılamadı. Cihazın TTS ayarlarını kontrol edin."
             )
         }
@@ -314,12 +331,32 @@ class TurkishTtsController(context: Context) {
     private fun handleUtteranceStart(utteranceId: String?) {
         val parsed = parseUtteranceId(utteranceId) ?: return
         synchronized(lock) {
-            if (isReleased || parsed.first != playbackSessionId) return
-            currentChunkIndex = parsed.second
+            if (isReleased || parsed.sessionId != playbackSessionId) return
+            tracker.onUtteranceStarted(
+                chunkIndex = parsed.chunkIndex,
+                baseOffsetInChunk = parsed.baseOffsetInChunk,
+                nowMs = SystemClock.elapsedRealtime()
+            )
             _uiState.value = _uiState.value.copy(
                 playbackState = TtsPlaybackState.PLAYING,
-                currentChunkNumber = parsed.second + 1,
-                totalChunks = chunks.size
+                currentChunkNumber = parsed.chunkIndex + 1,
+                totalChunks = tracker.chunkCount,
+                progressPercent = tracker.progressPercent()
+            )
+        }
+    }
+
+    private fun handleUtteranceRangeStart(utteranceId: String?, start: Int, end: Int) {
+        val parsed = parseUtteranceId(utteranceId) ?: return
+        synchronized(lock) {
+            if (isReleased || parsed.sessionId != playbackSessionId) return
+            tracker.onRangeStart(
+                chunkIndex = parsed.chunkIndex,
+                relativeStart = start,
+                relativeEnd = end
+            )
+            _uiState.value = _uiState.value.copy(
+                progressPercent = tracker.progressPercent()
             )
         }
     }
@@ -327,15 +364,20 @@ class TurkishTtsController(context: Context) {
     private fun handleUtteranceDone(utteranceId: String?) {
         val parsed = parseUtteranceId(utteranceId) ?: return
         synchronized(lock) {
-            if (isReleased || parsed.first != playbackSessionId) return
-            val nextIndex = parsed.second + 1
-            if (nextIndex < chunks.size) {
-                currentChunkIndex = nextIndex
-                _uiState.value = _uiState.value.copy(
-                    currentChunkNumber = nextIndex + 1,
-                    totalChunks = chunks.size
-                )
-                speakChunkLocked(parsed.first, nextIndex)
+            if (isReleased || parsed.sessionId != playbackSessionId) return
+            val hasMore = tracker.onUtteranceDone(parsed.chunkIndex)
+            if (hasMore) {
+                val nextSlice = tracker.currentSpeakSlice()
+                if (nextSlice != null) {
+                    _uiState.value = _uiState.value.copy(
+                        currentChunkNumber = nextSlice.chunkIndex + 1,
+                        totalChunks = tracker.chunkCount,
+                        progressPercent = tracker.progressPercent()
+                    )
+                    speakSliceLocked(parsed.sessionId, nextSlice)
+                } else {
+                    resetToIdleLocked()
+                }
             } else {
                 resetToIdleLocked()
             }
@@ -345,44 +387,52 @@ class TurkishTtsController(context: Context) {
     private fun handleUtteranceError(utteranceId: String?) {
         val parsed = parseUtteranceId(utteranceId) ?: return
         synchronized(lock) {
-            if (isReleased || parsed.first != playbackSessionId) return
-            chunks = emptyList()
-            currentChunkIndex = 0
+            if (isReleased || parsed.sessionId != playbackSessionId) return
+            tracker.reset()
             _uiState.value = _uiState.value.copy(
                 playbackState = TtsPlaybackState.IDLE,
                 activeTargetId = null,
                 currentChunkNumber = 0,
                 totalChunks = 0,
+                progressPercent = 0,
                 errorMessage = "Sesli okuma sırasında bir hata oluştu."
             )
         }
     }
 
     private fun resetToIdleLocked() {
-        chunks = emptyList()
-        currentChunkIndex = 0
+        tracker.reset()
         _uiState.value = _uiState.value.copy(
             playbackState = TtsPlaybackState.IDLE,
             activeTargetId = null,
             currentChunkNumber = 0,
-            totalChunks = 0
+            totalChunks = 0,
+            progressPercent = 0
         )
     }
 
-    private fun buildUtteranceId(sessionId: Long, chunkIndex: Int): String {
-        return "anla_tts_${sessionId}_$chunkIndex"
+    private data class ParsedUtteranceId(
+        val sessionId: Long,
+        val chunkIndex: Int,
+        val baseOffsetInChunk: Int
+    )
+
+    private fun buildUtteranceId(sessionId: Long, chunkIndex: Int, baseOffsetInChunk: Int): String {
+        return "anla_tts_${sessionId}_${chunkIndex}_$baseOffsetInChunk"
     }
 
-    private fun parseUtteranceId(utteranceId: String?): Pair<Long, Int>? {
+    private fun parseUtteranceId(utteranceId: String?): ParsedUtteranceId? {
         if (utteranceId.isNullOrBlank() || !utteranceId.startsWith("anla_tts_")) return null
         val parts = utteranceId.removePrefix("anla_tts_").split('_')
-        if (parts.size != 2) return null
+        if (parts.size != 3) return null
         val sessionId = parts[0].toLongOrNull() ?: return null
         val chunkIndex = parts[1].toIntOrNull() ?: return null
-        return sessionId to chunkIndex
+        val baseOffset = parts[2].toIntOrNull() ?: return null
+        return ParsedUtteranceId(sessionId, chunkIndex, baseOffset)
     }
 
     companion object {
+        private const val SPEECH_RATE = 0.98f
         const val TARGET_AI_SUMMARY = "ai_summary"
         const val TARGET_QUICK_SUMMARY = "quick_summary"
     }

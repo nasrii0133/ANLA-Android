@@ -5,8 +5,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,7 +41,7 @@ class DocumentQuotaDataStoreInstrumentedTest {
             val sixthCheck = manager1.checkBeforeProcessing(hashes[5])
             assertTrue(sixthCheck is QuotaCheckResult.LimitReached)
         } finally {
-            scope1.cancel()
+            scope1.coroutineContext[Job]?.cancelAndJoin()
         }
 
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,7 +56,7 @@ class DocumentQuotaDataStoreInstrumentedTest {
             assertTrue(manager2.checkBeforeProcessing(hashes[0]) is QuotaCheckResult.Allowed)
             assertTrue(manager2.checkBeforeProcessing(hashes[5]) is QuotaCheckResult.LimitReached)
         } finally {
-            scope2.cancel()
+            scope2.coroutineContext[Job]?.cancelAndJoin()
             testFile.delete()
         }
     }
