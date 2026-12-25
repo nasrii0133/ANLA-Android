@@ -1,0 +1,196 @@
+package com.nasrii0133.anla.gateway
+
+import com.nasrii0133.anla.subscription.EntitlementSource
+import com.nasrii0133.anla.subscription.PlanTier
+import com.nasrii0133.anla.subscription.SubscriptionCatalog
+import com.nasrii0133.anla.subscription.SubscriptionStatus
+import java.util.UUID
+
+/**
+ * Sunucu tarafı idempotency ve çift Gemini çağrısını önleme anahtarı.
+ * Her kullanıcı tetiklemesi için benzersiz üretilir; güvenli tekrarlarda korunur.
+ */
+data class OperationId(val value: String) {
+    init {
+        require(isValid(value)) {
+            "Geçersiz OperationId biçimi: en az 12, en fazla 128 alfanümerik/_/- karakter olmalıdır."
+        }
+    }
+
+    companion object {
+        private val VALID_REGEX = Regex("^[A-Za-z0-9_-]{12,128}$")
+
+        fun isValid(raw: String?): Boolean {
+            if (raw.isNullOrBlank()) return false
+            return VALID_REGEX.matches(raw.trim())
+        }
+
+        fun generate(prefix: String = "anla"): OperationId {
+            val cleanPrefix = prefix.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifEmpty { "anla" }
+            val token = UUID.randomUUID().toString().replace("-", "")
+            return OperationId("${cleanPrefix}_$token")
+        }
+    }
+}
+
+enum class GatewayOperationType {
+    DOCUMENT_ANALYSIS,
+    DOCUMENT_RAG,
+    DOCUMENT_COMPARE
+}
+
+enum class ServerQuotaStatus {
+    ACTIVE,
+    EXHAUSTED,
+    RATE_LIMITED,
+    TOKEN_BUDGET_EXCEEDED,
+    GLOBAL_LIMIT_EXCEEDED,
+    KILL_SWITCH_ACTIVE,
+    UNAVAILABLE
+}
+
+enum class CostLimitStatus {
+    WITHIN_BUDGET,
+    NEAR_DAILY_LIMIT,
+    DAILY_REQUEST_LIMIT_REACHED,
+    DAILY_TOKEN_LIMIT_REACHED,
+    GLOBAL_LIMIT_REACHED,
+    KILL_SWITCH_ACTIVE
+}
+
+enum class GatewayErrorCategory {
+    UNAUTHENTICATED,
+    APP_CHECK_FAILED,
+    INVALID_REQUEST,
+    QUOTA_EXHAUSTED,
+    RATE_LIMITED,
+    TOKEN_BUDGET_EXCEEDED,
+    GLOBAL_LIMIT_EXCEEDED,
+    KILL_SWITCH_ACTIVE,
+    IDEMPOTENCY_CONFLICT,
+    OPERATION_IN_PROGRESS,
+    PROVIDER_UNAVAILABLE,
+    TIMEOUT,
+    NETWORK_OFFLINE,
+    SAFETY_BLOCKED,
+    CANCELLED,
+    UNKNOWN
+}
+
+data class GatewayError(
+    val category: GatewayErrorCategory,
+    val userMessage: String,
+    val retryable: Boolean = false,
+    val retryAfterSeconds: Int? = null,
+    val isAmbiguousTimeout: Boolean = category == GatewayErrorCategory.TIMEOUT
+)
+
+data class GatewayTokenUsage(
+    val promptTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val thinkingTokens: Int = 0,
+    val totalTokens: Int = promptTokens + outputTokens + thinkingTokens
+)
+
+data class RemoteEntitlementSnapshot(
+    val userId: String?,
+    val plan: PlanTier = PlanTier.FREE,
+    val status: SubscriptionStatus = SubscriptionStatus.NONE,
+    val source: EntitlementSource = EntitlementSource.UNKNOWN,
+    val verifiedAtMillis: Long? = null,
+    val validUntilMillis: Long? = null,
+    val plusCycleUsedDocuments: Int = 0,
+    val currentCycleId: String? = null,
+    val revision: Long = 0L
+) {
+    val isAuthoritative: Boolean
+        get() = source == EntitlementSource.SERVER_VERIFIED && !userId.isNullOrBlank()
+}
+
+data class RemoteQuotaSnapshot(
+    val userId: String?,
+    val plan: PlanTier = PlanTier.FREE,
+    val freeUniqueDocumentLimit: Int = SubscriptionCatalog.FREE_DOCUMENT_LIMIT,
+    val consumedUniqueDocuments: Int = 0,
+    val remainingUniqueDocuments: Int = (freeUniqueDocumentLimit - consumedUniqueDocuments).coerceAtLeast(0),
+    val dailyRequestCount: Int = 0,
+    val dailyRequestLimit: Int = 20,
+    val dailyTokenCount: Int = 0,
+    val dailyTokenLimit: Int = 100_000,
+    val quotaStatus: ServerQuotaStatus = ServerQuotaStatus.ACTIVE,
+    val costLimitStatus: CostLimitStatus = CostLimitStatus.WITHIN_BUDGET,
+    val aiEnabled: Boolean = true,
+    val verifiedAtMillis: Long? = null,
+    val entitlement: RemoteEntitlementSnapshot = RemoteEntitlementSnapshot(
+        userId = userId,
+        plan = plan,
+        status = SubscriptionStatus.NONE,
+        source = if (userId.isNullOrBlank()) EntitlementSource.LOCAL_FREE else EntitlementSource.SERVER_VERIFIED,
+        verifiedAtMillis = verifiedAtMillis
+    )
+) {
+    val safeRemainingDocuments: Int
+        get() = remainingUniqueDocuments.coerceIn(0, freeUniqueDocumentLimit.coerceAtLeast(0))
+}
+
+data class SecureAnalysisRequest(
+    val operationId: OperationId,
+    val operationType: GatewayOperationType,
+    val text: String,
+    val secondaryText: String? = null,
+    val question: String? = null,
+    val clientDocumentHash: String? = null,
+    val locale: String = "tr-TR"
+)
+
+sealed interface SecureAnalysisResult {
+    data class Success(
+        val operationId: OperationId,
+        val structuredJson: String,
+        val documentFingerprint: String,
+        val provider: String,
+        val model: String,
+        val reusedExistingResult: Boolean = false,
+        val usage: GatewayTokenUsage = GatewayTokenUsage(),
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : SecureAnalysisResult
+
+    data class Failure(
+        val operationId: OperationId,
+        val error: GatewayError
+    ) : SecureAnalysisResult
+}
+
+/**
+ * Çift Gemini çağrısı ve beklenmeyen fatura oluşumunu önleyen güvenli tekrar politikası.
+ * Belirsiz zaman aşımı (TIMEOUT), kota dolumu, kill switch ve idempotency çakışmasında
+ * otomatik tekrar ASLA yapılmaz.
+ */
+object GatewayRetryPolicy {
+    const val MAX_TRANSIENT_ATTEMPTS: Int = 2
+
+    fun shouldAutoRetry(error: GatewayError, attemptNumber: Int): Boolean {
+        if (attemptNumber >= MAX_TRANSIENT_ATTEMPTS) return false
+        if (error.isAmbiguousTimeout) return false
+        if (!error.retryable) return false
+
+        return when (error.category) {
+            GatewayErrorCategory.PROVIDER_UNAVAILABLE -> true
+            GatewayErrorCategory.TIMEOUT,
+            GatewayErrorCategory.QUOTA_EXHAUSTED,
+            GatewayErrorCategory.RATE_LIMITED,
+            GatewayErrorCategory.TOKEN_BUDGET_EXCEEDED,
+            GatewayErrorCategory.GLOBAL_LIMIT_EXCEEDED,
+            GatewayErrorCategory.KILL_SWITCH_ACTIVE,
+            GatewayErrorCategory.IDEMPOTENCY_CONFLICT,
+            GatewayErrorCategory.OPERATION_IN_PROGRESS,
+            GatewayErrorCategory.UNAUTHENTICATED,
+            GatewayErrorCategory.APP_CHECK_FAILED,
+            GatewayErrorCategory.INVALID_REQUEST,
+            GatewayErrorCategory.NETWORK_OFFLINE,
+            GatewayErrorCategory.SAFETY_BLOCKED,
+            GatewayErrorCategory.CANCELLED,
+            GatewayErrorCategory.UNKNOWN -> false
+        }
+    }
+}

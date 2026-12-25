@@ -1,0 +1,270 @@
+package com.nasrii0133.anla.gateway
+
+import com.nasrii0133.anla.analysis.AnalysisErrorType
+import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementLoadState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiStateMapper
+import com.nasrii0133.anla.subscription.EntitlementRepository
+import com.nasrii0133.anla.subscription.EntitlementSource
+import com.nasrii0133.anla.subscription.PlanTier
+import com.nasrii0133.anla.subscription.SubscriptionCatalog
+import com.nasrii0133.anla.subscription.SubscriptionStatus
+import com.nasrii0133.anla.subscription.UserEntitlement
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Sunucu yetkili [RemoteQuotaSnapshot] / [RemoteEntitlementSnapshot] modelleri ile
+ * Faz 5.2 [EntitlementQuotaUiState] / [UserEntitlement] / [AnalysisErrorType] katmanı
+ * arasındaki saf Kotlin dönüşüm ve kaynak önceliği adaptörü.
+ *
+ * Hedef kaynak önceliği:
+ * 1. SERVER_VERIFIED uzak anlık görüntü
+ * 2. CACHED_DISPLAY_ONLY önbellek (yalnızca UI gösterimi; ücretli yetki üretmez)
+ * 3. LOCAL_FREE çevrimdışı durum
+ * 4. UNKNOWN / hata durumu
+ */
+object GatewayMigrationAdapter {
+
+    fun toUserEntitlement(
+        remoteQuota: RemoteQuotaSnapshot,
+        isOfflineCacheOnly: Boolean = false
+    ): UserEntitlement {
+        val remoteEnt = remoteQuota.entitlement
+        val cleanUid = (remoteEnt.userId ?: remoteQuota.userId)?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (cleanUid == null) {
+            return UserEntitlement.guestFree(
+                freeUsedDocuments = remoteQuota.consumedUniqueDocuments.coerceAtLeast(0)
+            )
+        }
+
+        val resolvedSource = when {
+            isOfflineCacheOnly -> EntitlementSource.CACHED_DISPLAY_ONLY
+            remoteEnt.source == EntitlementSource.SERVER_VERIFIED -> EntitlementSource.SERVER_VERIFIED
+            remoteEnt.source == EntitlementSource.LOCAL_FREE -> EntitlementSource.LOCAL_FREE
+            else -> EntitlementSource.UNKNOWN
+        }
+
+        // Güvenlik kuralı: SERVER_VERIFIED olmayan hiçbir kaynak Plus/Pro yetkisi aktif edemez.
+        val resolvedPlan = if (
+            resolvedSource == EntitlementSource.SERVER_VERIFIED &&
+            remoteEnt.plan.isPaidTier
+        ) {
+            remoteEnt.plan
+        } else {
+            PlanTier.FREE
+        }
+
+        val resolvedStatus = if (resolvedPlan.isPaidTier) {
+            remoteEnt.status
+        } else {
+            SubscriptionStatus.NONE
+        }
+
+        return UserEntitlement(
+            plan = resolvedPlan,
+            subscriptionStatus = resolvedStatus,
+            userId = cleanUid,
+            productId = resolvedPlan.googlePlayProductId,
+            periodEndMillis = remoteEnt.validUntilMillis,
+            verifiedAtMillis = remoteEnt.verifiedAtMillis ?: remoteQuota.verifiedAtMillis,
+            source = resolvedSource,
+            freeUsedDocuments = remoteQuota.consumedUniqueDocuments.coerceAtLeast(0),
+            plusCycleUsedDocuments = remoteEnt.plusCycleUsedDocuments.coerceAtLeast(0),
+            currentCycleId = remoteEnt.currentCycleId
+        )
+    }
+
+    /**
+     * Sunucu anlık görüntüsü ile yerel DataStore durumunu güvenli öncelik sırasıyla
+     * mevcut Faz 5.2 [EntitlementQuotaUiState] modeline eşler.
+     */
+    fun resolveUiState(
+        remoteSnapshot: RemoteQuotaSnapshot?,
+        localFallbackQuota: DocumentQuotaState,
+        isOfflineDisplayOnly: Boolean = false,
+        isOperationInProgress: Boolean = false
+    ): EntitlementQuotaUiState {
+        if (remoteSnapshot == null) {
+            return EntitlementQuotaUiStateMapper.map(
+                entitlementLoadState = EntitlementLoadState.Ready(
+                    UserEntitlement.guestFree(freeUsedDocuments = localFallbackQuota.usedDocuments)
+                ),
+                quotaState = localFallbackQuota,
+                isOperationInProgress = isOperationInProgress
+            )
+        }
+
+        val mappedEntitlement = toUserEntitlement(
+            remoteQuota = remoteSnapshot,
+            isOfflineCacheOnly = isOfflineDisplayOnly
+        )
+
+        val maxLimit = remoteSnapshot.freeUniqueDocumentLimit.coerceAtLeast(1)
+        val clampedUsed = remoteSnapshot.consumedUniqueDocuments.coerceIn(0, maxLimit)
+        val syntheticQuotaHashes = (1..clampedUsed).map { idx -> "server_doc_slot_$idx" }.toSet()
+
+        val authoritativeQuotaState = DocumentQuotaState(
+            maxFreeDocuments = maxLimit,
+            processedDocumentHashes = syntheticQuotaHashes,
+            isLoaded = true
+        )
+
+        val decisionMessage = when {
+            !remoteSnapshot.aiEnabled || remoteSnapshot.quotaStatus == ServerQuotaStatus.KILL_SWITCH_ACTIVE ->
+                "Yapay zekâ servisi şu anda geçici olarak duraklatılmıştır."
+            remoteSnapshot.quotaStatus == ServerQuotaStatus.GLOBAL_LIMIT_EXCEEDED ->
+                "Sistem günlük yapay zekâ kapasitesine ulaştı. Lütfen daha sonra tekrar deneyin."
+            remoteSnapshot.quotaStatus == ServerQuotaStatus.TOKEN_BUDGET_EXCEEDED ->
+                "Günlük yapay zekâ token bütçenize ulaştınız."
+            remoteSnapshot.quotaStatus == ServerQuotaStatus.RATE_LIMITED ->
+                "Kısa sürede çok fazla istek gönderildi. Lütfen bekleyip tekrar deneyin."
+            else -> null
+        }
+
+        return EntitlementQuotaUiStateMapper.map(
+            entitlementLoadState = EntitlementLoadState.Ready(mappedEntitlement),
+            quotaState = authoritativeQuotaState,
+            isOperationInProgress = isOperationInProgress,
+            lastDecisionMessage = decisionMessage
+        )
+    }
+
+    fun toAnalysisErrorType(error: GatewayError): AnalysisErrorType {
+        return when (error.category) {
+            GatewayErrorCategory.UNAUTHENTICATED,
+            GatewayErrorCategory.APP_CHECK_FAILED -> AnalysisErrorType.APP_CHECK_FAILED
+            GatewayErrorCategory.INVALID_REQUEST,
+            GatewayErrorCategory.IDEMPOTENCY_CONFLICT -> AnalysisErrorType.UNKNOWN
+            GatewayErrorCategory.QUOTA_EXHAUSTED,
+            GatewayErrorCategory.RATE_LIMITED,
+            GatewayErrorCategory.TOKEN_BUDGET_EXCEEDED,
+            GatewayErrorCategory.GLOBAL_LIMIT_EXCEEDED -> AnalysisErrorType.RATE_LIMITED
+            GatewayErrorCategory.KILL_SWITCH_ACTIVE -> AnalysisErrorType.CONFIGURATION_ERROR
+            GatewayErrorCategory.OPERATION_IN_PROGRESS,
+            GatewayErrorCategory.PROVIDER_UNAVAILABLE -> AnalysisErrorType.SERVER_ERROR
+            GatewayErrorCategory.TIMEOUT -> AnalysisErrorType.TIMEOUT
+            GatewayErrorCategory.NETWORK_OFFLINE -> AnalysisErrorType.NO_INTERNET
+            GatewayErrorCategory.SAFETY_BLOCKED -> AnalysisErrorType.SAFETY_BLOCKED
+            GatewayErrorCategory.CANCELLED,
+            GatewayErrorCategory.UNKNOWN -> AnalysisErrorType.UNKNOWN
+        }
+    }
+}
+
+/**
+ * Faz 5.4+ sunucu doğrulamalı [EntitlementRepository] geçiş uygulaması.
+ *
+ * - Kimliği doğrulanmış kullanıcı için [SecureAnalysisGateway.getQuotaStatus] sonucunu kullanır.
+ * - Çevrimdışı/hata durumunda varsa önbelleği yalnızca [EntitlementSource.CACHED_DISPLAY_ONLY]
+ *   ve FREE plan sınırında sunar; asla sahte Plus/Pro yetkisi vermez.
+ * - Kullanıcı değişiminde önceki kullanıcının önbelleğini temizler.
+ */
+class FutureServerEntitlementRepository(
+    private val gatewayProvider: (String) -> SecureAnalysisGateway,
+    private val localFreeUsedProvider: suspend () -> Int = { 0 }
+) : EntitlementRepository {
+
+    private val mutex = Mutex()
+    private val scopedCache = MutableStateFlow<Map<String, EntitlementLoadState>>(emptyMap())
+
+    override fun observeEntitlement(userId: String?): Flow<EntitlementLoadState> {
+        val key = scopeKey(userId)
+        return scopedCache.map { map ->
+            map[key] ?: defaultInitialState(userId)
+        }
+    }
+
+    override suspend fun getCurrentEntitlement(userId: String?): UserEntitlement {
+        val cleanUid = userId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanUid == null) {
+            val localUsed = localFreeUsedProvider().coerceAtLeast(0)
+            return UserEntitlement.guestFree(freeUsedDocuments = localUsed)
+        }
+
+        val state = refreshEntitlement(cleanUid)
+        return when (state) {
+            is EntitlementLoadState.Ready -> state.entitlement
+            is EntitlementLoadState.Error -> state.cachedEntitlement
+                ?: UserEntitlement.signedInFree(
+                    userId = cleanUid,
+                    freeUsedDocuments = localFreeUsedProvider().coerceAtLeast(0),
+                    source = EntitlementSource.CACHED_DISPLAY_ONLY
+                )
+            EntitlementLoadState.Loading -> UserEntitlement.signedInFree(
+                userId = cleanUid,
+                freeUsedDocuments = localFreeUsedProvider().coerceAtLeast(0),
+                source = EntitlementSource.LOCAL_FREE
+            )
+        }
+    }
+
+    override suspend fun refreshEntitlement(userId: String?): EntitlementLoadState {
+        val cleanUid = userId?.trim()?.takeIf { it.isNotEmpty() }
+        val key = scopeKey(cleanUid)
+
+        if (cleanUid == null) {
+            val guest = UserEntitlement.guestFree(freeUsedDocuments = localFreeUsedProvider().coerceAtLeast(0))
+            val ready = EntitlementLoadState.Ready(guest)
+            mutex.withLock { scopedCache.value = scopedCache.value + (key to ready) }
+            return ready
+        }
+
+        return try {
+            val snapshot = gatewayProvider(cleanUid).getQuotaStatus()
+            val mapped = GatewayMigrationAdapter.toUserEntitlement(
+                remoteQuota = snapshot,
+                isOfflineCacheOnly = false
+            )
+            val ready = EntitlementLoadState.Ready(mapped)
+            mutex.withLock { scopedCache.value = scopedCache.value + (key to ready) }
+            ready
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            val previous = (scopedCache.value[key] as? EntitlementLoadState.Ready)?.entitlement
+            val displayOnlyCache = previous?.copy(
+                plan = PlanTier.FREE,
+                subscriptionStatus = SubscriptionStatus.NONE,
+                source = EntitlementSource.CACHED_DISPLAY_ONLY
+            ) ?: UserEntitlement.signedInFree(
+                userId = cleanUid,
+                freeUsedDocuments = localFreeUsedProvider().coerceAtLeast(0),
+                source = EntitlementSource.CACHED_DISPLAY_ONLY
+            )
+            val errState = EntitlementLoadState.Error(
+                message = "Sunucu üyelik bilgisi alınamadı; çevrimdışı gösterim modu kullanılıyor.",
+                cachedEntitlement = displayOnlyCache
+            )
+            mutex.withLock { scopedCache.value = scopedCache.value + (key to errState) }
+            errState
+        }
+    }
+
+    override suspend fun clearCachedEntitlementForUserSwitch(previousUserId: String?) {
+        val prevKey = scopeKey(previousUserId)
+        mutex.withLock {
+            scopedCache.value = scopedCache.value - prevKey
+        }
+    }
+
+    private fun defaultInitialState(userId: String?): EntitlementLoadState {
+        val cleanUid = userId?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanUid == null) {
+            EntitlementLoadState.Ready(UserEntitlement.guestFree())
+        } else {
+            EntitlementLoadState.Loading
+        }
+    }
+
+    private fun scopeKey(userId: String?): String {
+        val clean = userId?.trim().orEmpty()
+        return if (clean.isEmpty()) "guest" else "user:$clean"
+    }
+}
