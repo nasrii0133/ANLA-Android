@@ -1,0 +1,185 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "b017440e279a836fc553963a1b294fe4",
+    "entities": [
+      {
+        "tableName": "document_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `owner_scope` TEXT NOT NULL, `document_hash` TEXT NOT NULL, `display_name` TEXT NOT NULL, `display_name_normalized` TEXT NOT NULL, `mime_type` TEXT, `document_type` TEXT NOT NULL, `extraction_method` TEXT, `page_count` INTEGER, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, `analysis_source` TEXT NOT NULL, `analysis_status` TEXT NOT NULL, `document_topic` TEXT NOT NULL, `detected_language` TEXT NOT NULL, `summary` TEXT NOT NULL, `quick_summary` TEXT NOT NULL, `key_points_json` TEXT NOT NULL, `difficult_terms_json` TEXT NOT NULL, `critical_details_json` TEXT NOT NULL, `analysis_notice` TEXT, `schema_version` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerScope",
+            "columnName": "owner_scope",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "documentHash",
+            "columnName": "document_hash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayNameNormalized",
+            "columnName": "display_name_normalized",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mime_type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "documentType",
+            "columnName": "document_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "extractionMethod",
+            "columnName": "extraction_method",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pageCount",
+            "columnName": "page_count",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "analysisSource",
+            "columnName": "analysis_source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "analysisStatus",
+            "columnName": "analysis_status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "documentTopic",
+            "columnName": "document_topic",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "detectedLanguage",
+            "columnName": "detected_language",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "summary",
+            "columnName": "summary",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quickSummary",
+            "columnName": "quick_summary",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyPoints",
+            "columnName": "key_points_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "difficultTerms",
+            "columnName": "difficult_terms_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "criticalDetails",
+            "columnName": "critical_details_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "analysisNotice",
+            "columnName": "analysis_notice",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "columnName": "schema_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_document_history_owner_scope_document_hash",
+            "unique": true,
+            "columnNames": [
+              "owner_scope",
+              "document_hash"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_document_history_owner_scope_document_hash` ON `${TABLE_NAME}` (`owner_scope`, `document_hash`)"
+          },
+          {
+            "name": "index_document_history_owner_scope_updated_at",
+            "unique": false,
+            "columnNames": [
+              "owner_scope",
+              "updated_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_document_history_owner_scope_updated_at` ON `${TABLE_NAME}` (`owner_scope`, `updated_at`)"
+          },
+          {
+            "name": "index_document_history_owner_scope_document_type",
+            "unique": false,
+            "columnNames": [
+              "owner_scope",
+              "document_type"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_document_history_owner_scope_document_type` ON `${TABLE_NAME}` (`owner_scope`, `document_type`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b017440e279a836fc553963a1b294fe4')"
+    ]
+  }
+}
