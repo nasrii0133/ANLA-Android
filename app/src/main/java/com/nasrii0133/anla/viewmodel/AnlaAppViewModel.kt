@@ -50,8 +50,14 @@ import com.nasrii0133.anla.media.ImageValidationResult
 import com.nasrii0133.anla.quota.DocumentFingerprint
 import com.nasrii0133.anla.quota.DocumentQuotaManager
 import com.nasrii0133.anla.quota.DocumentQuotaState
-import com.nasrii0133.anla.quota.QuotaCheckResult
 import com.nasrii0133.anla.quota.QuotaCommitResult
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
+import com.nasrii0133.anla.subscription.EntitlementRepository
+import com.nasrii0133.anla.subscription.LocalFreeEntitlementRepository
+import com.nasrii0133.anla.subscription.ProcessingCompletionOutcome
+import com.nasrii0133.anla.subscription.QuotaDecision
+import com.nasrii0133.anla.subscription.QuotaEntitlementCoordinator
+import com.nasrii0133.anla.subscription.QuotaPolicyEvaluator
 import com.nasrii0133.anla.rag.DocumentChatMessage
 import com.nasrii0133.anla.rag.DocumentChunker
 import com.nasrii0133.anla.rag.DocumentQaService
@@ -179,17 +185,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val comparisonService = DocumentComparisonService(aiGenerator = aiTextGenerator)
     private val processorRegistry = DocumentProcessorRegistry()
     private val quotaManager = DocumentQuotaManager.create(appContext)
+    private val entitlementRepository: EntitlementRepository = LocalFreeEntitlementRepository(
+        freeUsedCountProvider = { quotaManager.getCurrentState().usedDocuments }
+    )
+    private val quotaPolicyEvaluator = QuotaPolicyEvaluator()
     private val historyRepository: DocumentHistoryRepository = RoomDocumentHistoryRepository.create(appContext)
     private val authRepository = FirebaseAuthRepository.create()
     private val themeRepository = ThemePreferenceRepository.create(appContext)
     private val ttsController = TurkishTtsController(appContext)
-
-    val quotaState: StateFlow<DocumentQuotaState> = quotaManager.quotaStateFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = DocumentQuotaState()
-        )
 
     val themeMode: StateFlow<AppThemeMode> = themeRepository.themeModeFlow
         .stateIn(
@@ -223,6 +226,18 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = authRepository.getCurrentUser()
     )
+
+    private val quotaEntitlementCoordinator = QuotaEntitlementCoordinator(
+        quotaManager = quotaManager,
+        entitlementRepository = entitlementRepository,
+        authUserIdFlow = currentAuthUser.map { it?.uid },
+        scope = viewModelScope,
+        policyEvaluator = quotaPolicyEvaluator
+    )
+
+    val quotaState: StateFlow<DocumentQuotaState> = quotaEntitlementCoordinator.quotaState
+
+    val entitlementQuotaState: StateFlow<EntitlementQuotaUiState> = quotaEntitlementCoordinator.uiState
 
     val activeOwnerScope: StateFlow<String> = currentAuthUser
         .map { HistoryOwnerScope.fromUid(it?.uid) }
@@ -412,18 +427,22 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearQuotaNotice() {
+        quotaEntitlementCoordinator.clearDecisionMessage()
         _analysisState.update { it.copy(quotaNotice = null) }
     }
 
+    fun refreshEntitlementAndQuota() {
+        quotaEntitlementCoordinator.refresh()
+    }
+
     suspend fun canStartCameraCapture(): Boolean {
-        val latestQuota = quotaManager.getCurrentState()
-        if (latestQuota.isQuotaExhausted) {
-            _analysisState.update {
-                it.copy(
-                    quotaNotice = "Ücretsiz plandaki ${latestQuota.maxFreeDocuments} farklı belge işleme hakkınız doldu. " +
-                        "Yeni kamera taraması yerine daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
-                )
-            }
+        val allowed = quotaEntitlementCoordinator.canStartCameraCapture()
+        if (!allowed) {
+            val latestQuota = quotaManager.getCurrentState()
+            val message = quotaEntitlementCoordinator.uiState.value.lastDecisionMessage
+                ?: ("Ücretsiz plandaki ${latestQuota.maxFreeDocuments} farklı belge işleme hakkınız doldu. " +
+                    "Yeni kamera taraması yerine daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz.")
+            _analysisState.update { it.copy(quotaNotice = message) }
             return false
         }
         _analysisState.update { it.copy(quotaNotice = null) }
@@ -594,25 +613,50 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                when (val quotaCheck = quotaManager.checkBeforeProcessing(documentHash)) {
-                    is QuotaCheckResult.LimitReached -> {
+                when (val quotaDecision = quotaEntitlementCoordinator.evaluateDocumentAccess(documentHash)) {
+                    is QuotaDecision.LimitReached -> {
                         _analysisState.update {
                             it.copy(
-                                quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                quotaNotice = "Ücretsiz plandaki ${quotaDecision.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz."
                             )
                         }
                         onFinished?.invoke()
                         return@launch
                     }
 
-                    is QuotaCheckResult.InvalidDocument -> {
-                        _analysisState.update { it.copy(status = quotaCheck.reason) }
+                    is QuotaDecision.InvalidRequest -> {
+                        _analysisState.update { it.copy(status = quotaDecision.reason) }
                         onFinished?.invoke()
                         return@launch
                     }
 
-                    is QuotaCheckResult.Allowed -> {
+                    is QuotaDecision.TemporarilyUnavailable -> {
+                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.AccountRequired -> {
+                        _analysisState.update { it.copy(quotaNotice = "Bu plan için ANLA hesabınızla giriş yapmanız gerekir.") }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.EntitlementExpired -> {
+                        _analysisState.update { it.copy(quotaNotice = "Üyelik süreniz dolduğu için ücretsiz plan sınırları geçerlidir.") }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.RateLimited -> {
+                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.Allowed,
+                    is QuotaDecision.AlreadyCounted -> {
                         _analysisState.update { it.copy(quotaNotice = null) }
                     }
                 }
@@ -687,13 +731,21 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 onFinished?.invoke()
 
                 if (activeOcrRequestId != ocrRequestId) {
-                    quotaManager.skipOnFailureOrCancel("Daha yeni bir belge seçildiği için kota düşülmedi.")
+                    quotaEntitlementCoordinator.finishDocumentProcessing(
+                        documentHash = documentHash,
+                        outcome = ProcessingCompletionOutcome.CANCELLED,
+                        skipReason = "Daha yeni bir belge seçildiği için kota düşülmedi."
+                    )
                     return@launch
                 }
 
                 when (result) {
                     is DocumentProcessingResult.Failure -> {
-                        quotaManager.skipOnFailureOrCancel("Belge işleme başarısız olduğu için kota düşülmedi (${result.reason}).")
+                        quotaEntitlementCoordinator.finishDocumentProcessing(
+                            documentHash = documentHash,
+                            outcome = ProcessingCompletionOutcome.FAILED,
+                            skipReason = "Belge işleme başarısız olduğu için kota düşülmedi (${result.reason})."
+                        )
                         _analysisState.update {
                             it.copy(
                                 isProcessingOcr = false,
@@ -705,8 +757,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is DocumentProcessingResult.Extracted -> {
-                        val maxDocs = quotaState.value.maxFreeDocuments
-                        when (val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)) {
+                        val maxDocs = entitlementQuotaState.value.totalDocuments.coerceAtLeast(1)
+                        when (
+                            val commitResult = quotaEntitlementCoordinator.finishDocumentProcessing(
+                                documentHash = documentHash,
+                                outcome = ProcessingCompletionOutcome.SUCCEEDED
+                            )
+                        ) {
                             is QuotaCommitResult.Consumed -> {
                                 _analysisState.update {
                                     it.copy(
@@ -1196,24 +1253,24 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                when (val quotaCheck = quotaManager.checkBeforeProcessing(documentHash)) {
-                    is QuotaCheckResult.LimitReached -> {
+                when (val quotaDecision = quotaEntitlementCoordinator.evaluateDocumentAccess(documentHash)) {
+                    is QuotaDecision.LimitReached -> {
                         _analysisState.update {
                             it.copy(
-                                quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                quotaNotice = "Ücretsiz plandaki ${quotaDecision.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz."
                             )
                         }
                         onFinished?.invoke()
                         return@launch
                     }
 
-                    is QuotaCheckResult.InvalidDocument -> {
+                    is QuotaDecision.InvalidRequest -> {
                         updateSlotIfCurrent(
                             CompareDocumentSlot(
                                 name = displayName,
                                 text = "",
-                                status = quotaCheck.reason,
+                                status = quotaDecision.reason,
                                 isProcessingOcr = false
                             )
                         )
@@ -1221,7 +1278,32 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
 
-                    is QuotaCheckResult.Allowed -> {
+                    is QuotaDecision.TemporarilyUnavailable -> {
+                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.AccountRequired -> {
+                        _analysisState.update { it.copy(quotaNotice = "Bu plan için ANLA hesabınızla giriş yapmanız gerekir.") }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.EntitlementExpired -> {
+                        _analysisState.update { it.copy(quotaNotice = "Üyelik süreniz dolduğu için ücretsiz plan sınırları geçerlidir.") }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.RateLimited -> {
+                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaDecision.Allowed,
+                    is QuotaDecision.AlreadyCounted -> {
                         _analysisState.update { it.copy(quotaNotice = null) }
                     }
                 }
@@ -1267,13 +1349,21 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 onFinished?.invoke()
 
                 if (!isCurrentRequest()) {
-                    quotaManager.skipOnFailureOrCancel("Daha yeni belge seçildiği için kota düşülmedi.")
+                    quotaEntitlementCoordinator.finishDocumentProcessing(
+                        documentHash = documentHash,
+                        outcome = ProcessingCompletionOutcome.CANCELLED,
+                        skipReason = "Daha yeni belge seçildiği için kota düşülmedi."
+                    )
                     return@launch
                 }
 
                 when (result) {
                     is DocumentProcessingResult.Failure -> {
-                        quotaManager.skipOnFailureOrCancel("Karşılaştırma belge işleme başarısız olduğu için kota düşülmedi.")
+                        quotaEntitlementCoordinator.finishDocumentProcessing(
+                            documentHash = documentHash,
+                            outcome = ProcessingCompletionOutcome.FAILED,
+                            skipReason = "Karşılaştırma belge işleme başarısız olduğu için kota düşülmedi."
+                        )
                         updateSlotIfCurrent(
                             CompareDocumentSlot(
                                 name = displayName,
@@ -1285,8 +1375,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is DocumentProcessingResult.Extracted -> {
-                        val maxDocs = quotaState.value.maxFreeDocuments
-                        when (val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)) {
+                        val maxDocs = entitlementQuotaState.value.totalDocuments.coerceAtLeast(1)
+                        when (
+                            val commitResult = quotaEntitlementCoordinator.finishDocumentProcessing(
+                                documentHash = documentHash,
+                                outcome = ProcessingCompletionOutcome.SUCCEEDED
+                            )
+                        ) {
                             is QuotaCommitResult.Consumed -> {
                                 updateSlotIfCurrent(
                                     CompareDocumentSlot(
