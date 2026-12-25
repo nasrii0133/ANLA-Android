@@ -1,0 +1,98 @@
+package com.nasrii0133.anla.auth
+
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+
+object AuthErrorMapper {
+
+    fun mapExceptionToMessage(
+        throwable: Throwable,
+        fallbackMessage: String = "Kimlik doğrulama sırasında bir hata oluştu. Lütfen tekrar deneyin."
+    ): String {
+        return when (throwable) {
+            is FirebaseNetworkException -> {
+                "İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin."
+            }
+
+            is FirebaseTooManyRequestsException -> {
+                "Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin."
+            }
+
+            is FirebaseAuthWeakPasswordException -> {
+                "Şifreniz çok zayıf. Lütfen en az 6 karakterli daha güçlü bir şifre belirleyin."
+            }
+
+            is FirebaseAuthUserCollisionException -> {
+                "Bu e-posta adresiyle kayıtlı bir hesap zaten bulunuyor. Giriş yapmayı deneyin."
+            }
+
+            is FirebaseAuthInvalidUserException -> {
+                mapErrorCode(throwable.errorCode)
+                    ?: "Bu e-posta adresiyle eşleşen aktif bir hesap bulunamadı."
+            }
+
+            is FirebaseAuthInvalidCredentialsException -> {
+                mapErrorCode(throwable.errorCode)
+                    ?: "E-posta adresi veya şifre hatalı. Bilgilerinizi kontrol edip tekrar deneyin."
+            }
+
+            is FirebaseAuthException -> {
+                mapErrorCode(throwable.errorCode) ?: fallbackMessage
+            }
+
+            else -> {
+                val msg = throwable.message.orEmpty().lowercase()
+                when {
+                    msg.contains("network") || msg.contains("unable to resolve host") || msg.contains("timeout") ->
+                        "İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin."
+
+                    msg.contains("too-many-requests") || msg.contains("too many requests") ->
+                        "Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin."
+
+                    else -> fallbackMessage
+                }
+            }
+        }
+    }
+
+    internal fun mapErrorCode(errorCode: String?): String? {
+        return when (errorCode?.trim()?.uppercase()) {
+            "ERROR_INVALID_EMAIL" ->
+                "Geçersiz bir e-posta adresi girdiniz."
+
+            "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
+                "E-posta adresi veya şifre hatalı. Bilgilerinizi kontrol edip tekrar deneyin."
+
+            "ERROR_USER_NOT_FOUND" ->
+                "Bu e-posta adresiyle kayıtlı bir hesap bulunamadı."
+
+            "ERROR_USER_DISABLED" ->
+                "Bu kullanıcı hesabı devre dışı bırakılmış."
+
+            "ERROR_EMAIL_ALREADY_IN_USE", "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                "Bu e-posta adresiyle kayıtlı bir hesap zaten bulunuyor. Farklı yöntemle giriş yapmayı deneyin."
+
+            "ERROR_WEAK_PASSWORD" ->
+                "Şifreniz çok zayıf. Lütfen en az 6 karakterli bir şifre belirleyin."
+
+            "ERROR_TOO_MANY_REQUESTS" ->
+                "Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin."
+
+            "ERROR_OPERATION_NOT_ALLOWED" ->
+                "Bu giriş yöntemi şu anda etkin değil."
+
+            "ERROR_NETWORK_REQUEST_FAILED" ->
+                "İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin."
+
+            "ERROR_REQUIRES_RECENT_LOGIN" ->
+                "Güvenlik nedeniyle bu işlem için yeniden giriş yapmanız gerekiyor."
+
+            else -> null
+        }
+    }
+}

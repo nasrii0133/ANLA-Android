@@ -138,22 +138,31 @@
     </p>
 
     <div class="notice">
-        <strong>Kısa Özet:</strong> ANLA'da kullanıcı hesabı ve reklam bulunmaz. Belge görselleri yalnızca sizin
-        seçiminizle veya başlattığınız kamera taramasıyla açılır; çekilen geçici fotoğraflar işlem sonrasında silinir.
-        Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme ve metin kopyalama cihaz üzerinde gerçekleştirilir;
-        sesli okuma (TTS) ise cihazda kurulu Android TextToSpeech motoru üzerinden çalışır. Yalnızca siz
-        <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong> veya
-        <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda ilgili belge metinleri (veya cihazda
-        seçilen ilgili metin parçaları ve sorunuz) <strong>Google Gemini API</strong>'ye gönderilir.
+        <strong>Kısa Özet:</strong> ANLA'da reklam bulunmaz ve uygulamayı hesap oluşturmadan misafir olarak
+        kullanabilirsiniz. İsteğe bağlı olarak <strong>Google</strong> veya <strong>e-posta/şifre</strong> ile giriş
+        yaptığınızda kimlik doğrulama işlemi <strong>Firebase Authentication</strong> üzerinden yürütülür. Belge
+        görselleri yalnızca sizin seçiminizle veya başlattığınız kamera taramasıyla açılır; çekilen geçici fotoğraflar
+        işlem sonrasında silinir. Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme, metin kopyalama ve ücretsiz
+        belge kotası takibi cihaz üzerinde gerçekleştirilir; sesli okuma (TTS) cihazda kurulu Android TextToSpeech
+        motoru üzerinden çalışır. Yalnızca siz <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong>
+        veya <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda ilgili belge metinleri (veya
+        cihazda seçilen ilgili metin parçaları ve sorunuz) <strong>Google Gemini API</strong>'ye gönderilir.
     </div>
 
     <h2>1. Veri Toplama</h2>
     <p>
-        ANLA, kimliğinizi doğrudan tanımlayan hesap bilgileri (ad, soyad, e-posta, telefon numarası, şifre) toplamaz;
-        uygulamada kayıt, giriş sistemi veya reklam servisi bulunmaz.
+        ANLA'yı hesap oluşturmadan <strong>misafir olarak</strong> kullanabilirsiniz; bu durumda uygulama ad, e-posta
+        veya şifre gibi hesap bilgilerini toplamaz. Uygulamada reklam servisi bulunmaz.
     </p>
-    <p>Uygulama yalnızca sizin başlattığınız işlemler kapsamında aşağıdaki verilere erişir:</p>
+    <p>Uygulama yalnızca sizin tercihiniz ve başlattığınız işlemler kapsamında aşağıdaki verilere erişir:</p>
     <ul>
+        <li>
+            <strong>İsteğe bağlı hesap ve kimlik doğrulama bilgileri (Firebase Authentication):</strong> Kendi
+            tercihinizle Google hesabınızla veya e-posta ve şifre ile kayıt/giriş yaptığınızda; e-posta adresiniz,
+            benzersiz <strong>Firebase kullanıcı kimliği (UID)</strong>, e-posta doğrulama durumunuz ve varsa görünen
+            adınız <strong>Google Firebase Authentication</strong> hizmeti kapsamında işlenir. Google ile girişte
+            Android Credential Manager ve Google kimlik doğrulama hizmeti kullanılır.
+        </li>
         <li>
             <strong>Seçtiğiniz belge görselleri:</strong> Android galeri seçicisi veya Android Storage Access Framework
             (<em>"Dosyalardan Seç"</em>) üzerinden bizzat seçtiğiniz görsel dosyasına yalnızca metin okuma (OCR) ve
@@ -199,9 +208,16 @@
         <li>
             <strong>Ücretsiz Kullanım Kotası Takibi:</strong> Ücretsiz plandaki 5 farklı belge işleme kotasının
             takibi ve aynı belgenin tekrar işlendiğinde yeniden kota düşmemesi için yalnızca seçilen görselin
-            <strong>SHA-256</strong> özet kimliği ve toplam kullanım sayısı cihaz üzerinde <strong>Android Jetpack
-            DataStore</strong> aracılığıyla işlenir. Belge içeriği veya kota bilgileri bu amaçla herhangi bir sunucuya
-            gönderilmez.
+            <strong>SHA-256</strong> özet kimliği ve toplam kullanım sayısı mevcut aşamada yalnızca cihaz üzerinde
+            <strong>Android Jetpack DataStore</strong> aracılığıyla işlenir. Giriş yapmak veya çıkış yapmak bu yerel
+            kotayı sıfırlamaz; belge içeriği veya kota bilgileri bu amaçla herhangi bir sunucuya gönderilmez.
+        </li>
+        <li>
+            <strong>İsteğe Bağlı Kimlik Doğrulama (Firebase Authentication):</strong> Hesap oluşturma, giriş yapma,
+            e-posta doğrulama ve şifre sıfırlama işlemleri <strong>Firebase Authentication</strong> üzerinden
+            yürütülür. Google ile giriş seçildiğinde kimlik doğrulama akışı Google kimlik doğrulama hizmeti (Android
+            Credential Manager) aracılığıyla gerçekleştirilir. Misafir olarak kullanımda herhangi bir kimlik doğrulama
+            isteği gönderilmez.
         </li>
         <li>
             <strong>Sesli Okuma (TTS):</strong> Sesli okuma, cihazda kurulu Android <strong>TextToSpeech (TTS)</strong>
@@ -235,6 +251,12 @@
     <p>ANLA, temel işlevlerini yerine getirmek için aşağıdaki üçüncü taraf Google hizmetlerinden yararlanır:</p>
     <ul>
         <li>
+            <strong>Google Firebase Authentication ve Google Kimlik Doğrulama Hizmeti:</strong> Kullanıcı isteğe bağlı
+            olarak Google hesabı veya e-posta/şifre ile kayıt/giriş yaptığında e-posta adresi, Firebase UID, varsa
+            görünen ad ve e-posta doğrulama durumu gibi hesap verilerinin yönetimi için kullanılır. Bu veriler Google
+            ve Firebase'in kendi hizmet şartları ve gizlilik politikasına tabidir.
+        </li>
+        <li>
             <strong>Google ML Kit (Text Recognition):</strong> Görsellerden metin tanıma (OCR) işlemi için kullanılır.
             Google ML Kit'in teknik veri işleme detayları Google'ın kendi koşullarına ve gizlilik politikasına tabidir.
         </li>
@@ -264,6 +286,11 @@
         <li>
             <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">
                 Gemini API Hizmet Şartları
+            </a>
+        </li>
+        <li>
+            <a href="https://firebase.google.com/support/privacy" target="_blank" rel="noopener noreferrer">
+                Firebase Gizlilik ve Güvenlik Bilgileri
             </a>
         </li>
     </ul>
@@ -307,10 +334,18 @@
         </li>
         <li>
             <strong>Ücretsiz Kota Kayıtları (Yerel DataStore):</strong> Ücretsiz kullanım kotası için işlenen
-            belgelerin <strong>SHA-256</strong> kimlikleri ve kullanım sayısı yalnızca cihaz üzerinde
+            belgelerin <strong>SHA-256</strong> kimlikleri ve kullanım sayısı mevcut aşamada yalnızca cihaz üzerinde
             <strong>Android Jetpack DataStore</strong> aracılığıyla yerel olarak saklanır; geliştiriciye ait bir
             sunucuya aktarılmaz. Uygulama verileri cihaz ayarlarından temizlendiğinde veya uygulama kaldırıldığında bu
             yerel kayıtlar silinir.
+        </li>
+        <li>
+            <strong>Hesap Kayıtları (Firebase Authentication):</strong> İsteğe bağlı olarak oluşturduğunuz hesap
+            bilgileri (e-posta adresi, Firebase UID, varsa görünen ad ve e-posta doğrulama durumu) Google Firebase
+            Authentication altyapısında saklanır. Mevcut sürümde uygulama içi otomatik hesap silme özelliği henüz
+            eklenmemiştir; hesap silme veya verilerinize ilişkin talepleriniz için aşağıdaki geliştirici e-posta adresi
+            üzerinden iletişime geçebilirsiniz (uygulama içi hesap silme akışı üretime çıkış öncesi ayrı bir aşamada
+            eklenecektir).
         </li>
         <li>
             Kendi isteğinizle PDF olarak dışa aktardığınız dosyalar cihazınızda seçtiğiniz klasörde saklanır ve bu
@@ -327,6 +362,11 @@
     <h2>6. Kullanıcı Hakları ve Kontrolleri</h2>
     <p>Kullanıcı olarak verileriniz üzerinde şu doğrudan kontrollere sahipsiniz:</p>
     <ul>
+        <li>
+            <strong>Misafir Kullanımı ve Oturum Kontrolü:</strong> Uygulamayı hiç hesap oluşturmadan misafir olarak
+            kullanmaya devam edebilir, giriş yaptıysanız <em>"Hesabım"</em> ekranından dilediğiniz zaman çıkış
+            yapabilirsiniz.
+        </li>
         <li>
             <strong>Seçimli Paylaşım ve İzin Kontrolü:</strong> Uygulamaya yalnızca kendi seçtiğiniz veya kamerayla
             taradığınız belgeleri verirsiniz; kamera izni vermeden de galeriden veya dosyalardan görsel seçebilirsiniz.

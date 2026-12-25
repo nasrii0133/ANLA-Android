@@ -28,6 +28,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,6 +46,13 @@ import com.nasrii0133.anla.analysis.AnalysisOutcome
 import com.nasrii0133.anla.analysis.DocumentAnalysisResult
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
+import com.nasrii0133.anla.auth.AuthActionResult
+import com.nasrii0133.anla.auth.AuthState
+import com.nasrii0133.anla.auth.AuthUser
+import com.nasrii0133.anla.auth.AuthUserActionResult
+import com.nasrii0133.anla.auth.FirebaseAuthRepository
+import com.nasrii0133.anla.auth.GoogleSignInCredentialResult
+import com.nasrii0133.anla.auth.GoogleSignInHelper
 import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonOutcome
 import com.nasrii0133.anla.compare.DocumentComparisonResult
@@ -65,6 +74,11 @@ import com.nasrii0133.anla.rag.RagAnswerOutcome
 import com.nasrii0133.anla.tts.TtsPlaybackState
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
+import com.nasrii0133.anla.ui.AccountProfileScreen
+import com.nasrii0133.anla.ui.AuthEmailVerificationScreen
+import com.nasrii0133.anla.ui.AuthForgotPasswordScreen
+import com.nasrii0133.anla.ui.AuthSignInScreen
+import com.nasrii0133.anla.ui.AuthSignUpScreen
 import com.nasrii0133.anla.ui.DocumentChatScreen
 import com.nasrii0133.anla.ui.DocumentCompareScreen
 import com.nasrii0133.anla.ui.PremiumPlanScreen
@@ -98,7 +112,12 @@ private enum class AnlaScreen {
     HOME,
     DOCUMENT_CHAT,
     DOCUMENT_COMPARE,
-    PREMIUM
+    PREMIUM,
+    AUTH_SIGN_IN,
+    AUTH_SIGN_UP,
+    AUTH_EMAIL_VERIFICATION,
+    AUTH_FORGOT_PASSWORD,
+    ACCOUNT_PROFILE
 }
 
 private enum class CaptureTarget {
@@ -121,6 +140,20 @@ fun ANLAHomeScreen() {
     val comparisonService = remember { DocumentComparisonService() }
     val quotaManager = remember(context) { DocumentQuotaManager.create(context) }
     val quotaState by quotaManager.quotaStateFlow.collectAsState(initial = DocumentQuotaState())
+    val authRepository = remember { FirebaseAuthRepository.create() }
+    val authState by authRepository.authState.collectAsState(initial = AuthState.SignedOut)
+    val observedAuthUser = (authState as? AuthState.Authenticated)?.user
+    var refreshedAuthUser by remember { mutableStateOf<AuthUser?>(null) }
+    LaunchedEffect(observedAuthUser?.uid) {
+        if (observedAuthUser == null || refreshedAuthUser?.uid != observedAuthUser.uid) {
+            refreshedAuthUser = null
+        }
+    }
+    val currentAuthUser = when {
+        observedAuthUser == null -> null
+        refreshedAuthUser?.uid == observedAuthUser.uid -> refreshedAuthUser
+        else -> observedAuthUser
+    }
     val ttsController = remember(context) { TurkishTtsController(context) }
     val ttsState by ttsController.uiState.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -142,6 +175,11 @@ fun ANLAHomeScreen() {
 
     var currentScreen by remember { mutableStateOf(AnlaScreen.HOME) }
     var previousScreenBeforePremium by remember { mutableStateOf(AnlaScreen.HOME) }
+    var previousScreenBeforeAuth by remember { mutableStateOf(AnlaScreen.HOME) }
+    var authLoading by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+    var authInfo by remember { mutableStateOf<String?>(null) }
+    var forgotPasswordPrefillEmail by rememberSaveable { mutableStateOf("") }
     var activeCaptureTargetName by rememberSaveable { mutableStateOf(CaptureTarget.HOME.name) }
     var recognizedText by remember { mutableStateOf("") }
     var documentDisplayName by remember { mutableStateOf("Yüklenen Belge") }
@@ -261,6 +299,223 @@ fun ANLAHomeScreen() {
             previousScreenBeforePremium = currentScreen
         }
         currentScreen = AnlaScreen.PREMIUM
+    }
+
+    fun isAuthScreen(screen: AnlaScreen): Boolean {
+        return screen == AnlaScreen.AUTH_SIGN_IN ||
+            screen == AnlaScreen.AUTH_SIGN_UP ||
+            screen == AnlaScreen.AUTH_EMAIL_VERIFICATION ||
+            screen == AnlaScreen.AUTH_FORGOT_PASSWORD ||
+            screen == AnlaScreen.ACCOUNT_PROFILE
+    }
+
+    fun openAccountEntry() {
+        ttsController.stop()
+        if (!isAuthScreen(currentScreen)) {
+            previousScreenBeforeAuth = currentScreen
+        }
+        authError = null
+        authInfo = null
+        currentScreen = if (currentAuthUser != null) {
+            AnlaScreen.ACCOUNT_PROFILE
+        } else {
+            AnlaScreen.AUTH_SIGN_IN
+        }
+    }
+
+    fun closeAuthAndReturn() {
+        authError = null
+        authInfo = null
+        currentScreen = if (isAuthScreen(previousScreenBeforeAuth)) {
+            AnlaScreen.HOME
+        } else {
+            previousScreenBeforeAuth
+        }
+    }
+
+    fun handleGoogleSignIn() {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val credResult = GoogleSignInHelper.requestGoogleIdToken(context)) {
+                    is GoogleSignInCredentialResult.Success -> {
+                        when (val authResult = authRepository.signInWithGoogleIdToken(credResult.idToken)) {
+                            is AuthUserActionResult.Success -> {
+                                refreshedAuthUser = authResult.user
+                                closeAuthAndReturn()
+                                showFeedback("Google hesabıyla giriş yapıldı.")
+                            }
+
+                            is AuthUserActionResult.Failure -> {
+                                authError = authResult.message
+                            }
+                        }
+                    }
+
+                    GoogleSignInCredentialResult.Cancelled -> {
+                        // Kullanıcı Google seçim ekranını iptal etti; hata göstermeden kal.
+                    }
+
+                    is GoogleSignInCredentialResult.Failure -> {
+                        authError = credResult.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun handleEmailSignIn(email: String, password: String) {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val result = authRepository.signInWithEmail(email, password)) {
+                    is AuthUserActionResult.Success -> {
+                        refreshedAuthUser = result.user
+                        closeAuthAndReturn()
+                        showFeedback("Giriş yapıldı.")
+                    }
+
+                    is AuthUserActionResult.Failure -> {
+                        authError = result.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun handleEmailSignUp(email: String, password: String, displayName: String) {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val result = authRepository.signUpWithEmail(email, password, displayName)) {
+                    is AuthUserActionResult.Success -> {
+                        refreshedAuthUser = result.user
+                        authError = null
+                        authInfo = if (result.verificationEmailSent) {
+                            "Doğrulama e-postası gönderildi. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                        } else {
+                            "Hesabınız oluşturuldu ancak doğrulama e-postası gönderilemedi. Aşağıdaki butondan tekrar gönderebilirsiniz."
+                        }
+                        currentScreen = AnlaScreen.AUTH_EMAIL_VERIFICATION
+                    }
+
+                    is AuthUserActionResult.Failure -> {
+                        authError = result.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun handleRefreshEmailVerification() {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val result = authRepository.reloadCurrentUser()) {
+                    is AuthUserActionResult.Success -> {
+                        refreshedAuthUser = result.user
+                        authInfo = if (result.user.isEmailVerified) {
+                            "E-posta adresiniz başarıyla doğrulandı."
+                        } else {
+                            "E-posta henüz doğrulanmamış görünüyor. Bağlantıya tıkladıktan sonra tekrar yenileyin."
+                        }
+                    }
+
+                    is AuthUserActionResult.Failure -> {
+                        authError = result.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun handleResendEmailVerification() {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val result = authRepository.sendEmailVerification()) {
+                    AuthActionResult.Success -> {
+                        authInfo = "Doğrulama e-postası tekrar gönderildi. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        authError = result.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun handlePasswordReset(email: String) {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val result = authRepository.sendPasswordResetEmail(email)) {
+                    AuthActionResult.Success -> {
+                        authInfo = "Bu e-posta adresi sistemde kayıtlıysa şifre sıfırlama bağlantısı gönderilmiştir. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        authError = result.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun handleSignOut() {
+        if (authLoading) return
+        authLoading = true
+        authError = null
+        authInfo = null
+        coroutineScope.launch {
+            try {
+                when (val result = authRepository.signOut()) {
+                    AuthActionResult.Success -> {
+                        GoogleSignInHelper.clearCredentialStateSafely(context)
+                        refreshedAuthUser = null
+                        currentScreen = AnlaScreen.HOME
+                        showFeedback("Oturum kapatıldı. Misafir olarak devam edebilirsiniz.")
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        authError = result.message
+                    }
+                }
+            } finally {
+                authLoading = false
+            }
+        }
     }
 
     fun processDocumentUri(
@@ -961,6 +1216,142 @@ fun ANLAHomeScreen() {
         return
     }
 
+    if (currentScreen == AnlaScreen.AUTH_SIGN_IN) {
+        BackHandler {
+            if (!authLoading) closeAuthAndReturn()
+        }
+        AuthSignInScreen(
+            isLoading = authLoading,
+            errorMessage = authError,
+            infoMessage = authInfo,
+            onGoogleSignIn = { handleGoogleSignIn() },
+            onEmailSignIn = { email, password -> handleEmailSignIn(email, password) },
+            onNavigateToSignUp = {
+                authError = null
+                authInfo = null
+                currentScreen = AnlaScreen.AUTH_SIGN_UP
+            },
+            onNavigateToForgotPassword = { prefill ->
+                authError = null
+                authInfo = null
+                forgotPasswordPrefillEmail = prefill
+                currentScreen = AnlaScreen.AUTH_FORGOT_PASSWORD
+            },
+            onContinueAsGuest = { closeAuthAndReturn() },
+            onBack = { if (!authLoading) closeAuthAndReturn() }
+        )
+        return
+    }
+
+    if (currentScreen == AnlaScreen.AUTH_SIGN_UP) {
+        BackHandler {
+            if (!authLoading) {
+                authError = null
+                authInfo = null
+                currentScreen = AnlaScreen.AUTH_SIGN_IN
+            }
+        }
+        AuthSignUpScreen(
+            isLoading = authLoading,
+            errorMessage = authError,
+            onSignUp = { email, password, displayName ->
+                handleEmailSignUp(email, password, displayName)
+            },
+            onNavigateToSignIn = {
+                authError = null
+                authInfo = null
+                currentScreen = AnlaScreen.AUTH_SIGN_IN
+            },
+            onBack = {
+                if (!authLoading) {
+                    authError = null
+                    authInfo = null
+                    currentScreen = AnlaScreen.AUTH_SIGN_IN
+                }
+            }
+        )
+        return
+    }
+
+    if (currentScreen == AnlaScreen.AUTH_FORGOT_PASSWORD) {
+        BackHandler {
+            if (!authLoading) {
+                authError = null
+                authInfo = null
+                currentScreen = AnlaScreen.AUTH_SIGN_IN
+            }
+        }
+        AuthForgotPasswordScreen(
+            initialEmail = forgotPasswordPrefillEmail,
+            isLoading = authLoading,
+            errorMessage = authError,
+            successMessage = authInfo,
+            onSendResetEmail = { email -> handlePasswordReset(email) },
+            onBackToSignIn = {
+                if (!authLoading) {
+                    authError = null
+                    authInfo = null
+                    currentScreen = AnlaScreen.AUTH_SIGN_IN
+                }
+            }
+        )
+        return
+    }
+
+    if (currentScreen == AnlaScreen.AUTH_EMAIL_VERIFICATION) {
+        val activeUser = currentAuthUser
+        if (activeUser == null) {
+            LaunchedEffect(Unit) {
+                currentScreen = AnlaScreen.AUTH_SIGN_IN
+            }
+        } else {
+            BackHandler {
+                if (!authLoading) closeAuthAndReturn()
+            }
+            AuthEmailVerificationScreen(
+                user = activeUser,
+                isLoading = authLoading,
+                errorMessage = authError,
+                infoMessage = authInfo,
+                onRefreshStatus = { handleRefreshEmailVerification() },
+                onResendVerification = { handleResendEmailVerification() },
+                onContinueToApp = { closeAuthAndReturn() },
+                onBack = { if (!authLoading) closeAuthAndReturn() }
+            )
+        }
+        return
+    }
+
+    if (currentScreen == AnlaScreen.ACCOUNT_PROFILE) {
+        val activeUser = currentAuthUser
+        if (activeUser == null) {
+            LaunchedEffect(Unit) {
+                currentScreen = AnlaScreen.AUTH_SIGN_IN
+            }
+        } else {
+            BackHandler {
+                if (!authLoading) closeAuthAndReturn()
+            }
+            AccountProfileScreen(
+                user = activeUser,
+                quotaState = quotaState,
+                isLoading = authLoading,
+                errorMessage = authError,
+                infoMessage = authInfo,
+                onOpenEmailVerification = {
+                    authError = null
+                    authInfo = null
+                    currentScreen = AnlaScreen.AUTH_EMAIL_VERIFICATION
+                },
+                onRefreshVerification = { handleRefreshEmailVerification() },
+                onOpenPremium = { openPremiumScreen() },
+                onSignOut = { handleSignOut() },
+                onBack = { if (!authLoading) closeAuthAndReturn() }
+            )
+        }
+        return
+    }
+
     if (currentScreen == AnlaScreen.DOCUMENT_COMPARE) {
         BackHandler {
             currentScreen = AnlaScreen.HOME
@@ -1031,7 +1422,43 @@ fun ANLAHomeScreen() {
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { openAccountEntry() },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics {
+                            contentDescription = if (currentAuthUser != null) {
+                                "Hesap ve profil bilgilerini aç"
+                            } else {
+                                "Giriş yap veya hesap oluştur"
+                            }
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (currentAuthUser != null) colorScheme.tertiary else colorScheme.outline
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground
+                    )
+                ) {
+                    Text(
+                        text = if (currentAuthUser != null) "Hesabım" else "Giriş Yap",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (currentAuthUser != null) colorScheme.tertiary else colorScheme.onBackground
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = "ANLA",

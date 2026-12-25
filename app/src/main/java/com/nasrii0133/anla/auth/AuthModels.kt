@@ -25,3 +25,15 @@ sealed interface AuthActionResult {
         val cause: Throwable? = null
     ) : AuthActionResult
 }
+
+sealed interface AuthUserActionResult {
+    data class Success(
+        val user: AuthUser,
+        val verificationEmailSent: Boolean = false
+    ) : AuthUserActionResult
+
+    data class Failure(
+        val message: String,
+        val cause: Throwable? = null
+    ) : AuthUserActionResult
+}
