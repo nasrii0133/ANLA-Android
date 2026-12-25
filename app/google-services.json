@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "466400795086",
+    "project_id": "anla-f9e70",
+    "storage_bucket": "anla-f9e70.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:466400795086:android:0c2ec55ad9124d7767339f",
+        "android_client_info": {
+          "package_name": "com.nasrii0133.anla"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "466400795086-est2sue61ualdvcr79em9se54jt2v064.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.nasrii0133.anla",
+            "certificate_hash": "cd10d724baf5ea7a42c4fc3a3b912738849a8459"
+          }
+        },
+        {
+          "client_id": "466400795086-vvgrg2qi5dcbd1pb7qev9gjcgn9ffjcn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyApzttZKJLJAQdjZqGp0BEUaCBlMW8ingU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "466400795086-vvgrg2qi5dcbd1pb7qev9gjcgn9ffjcn.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
