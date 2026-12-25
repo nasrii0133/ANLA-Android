@@ -142,13 +142,14 @@
         kullanabilirsiniz. İsteğe bağlı olarak <strong>Google</strong> veya <strong>e-posta/şifre</strong> ile giriş
         yaptığınızda kimlik doğrulama işlemi <strong>Firebase Authentication</strong> üzerinden yürütülür. Belge
         görselleri yalnızca sizin seçiminizle veya başlattığınız kamera taramasıyla açılır; çekilen geçici fotoğraflar
-        işlem sonrasında silinir. Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme, metin kopyalama ve ücretsiz
-        belge kotası takibi cihaz üzerinde gerçekleştirilir; sesli okuma (TTS) cihazda kurulu Android TextToSpeech
-        motoru üzerinden çalışır. Yalnızca siz <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong>
-        veya <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda ilgili belge metinleri (veya
-        cihazda seçilen ilgili metin parçaları ve sorunuz) <strong>Firebase AI Logic</strong> aracılığıyla
-        <strong>Google Gemini Developer API</strong> hizmetine gönderilir; bu istekler kötüye kullanıma karşı
-        <strong>Firebase App Check (Google Play Integrity)</strong> doğrulaması ile korunur.
+        işlem sonrasında silinir. Metin tanıma (OCR), çevrimdışı hızlı özet, PDF kaydetme, metin kopyalama, ücretsiz
+        belge kotası takibi ve <strong>yerel belge geçmişi (Room)</strong> yalnızca cihaz üzerinde gerçekleştirilir;
+        ham belge dosyaları ve tam OCR metinleri kalıcı veritabanına kaydedilmez. Sesli okuma (TTS) cihazda kurulu
+        Android TextToSpeech motoru üzerinden çalışır. Yalnızca siz <strong>"AI ile Analiz Et"</strong>,
+        <strong>"Belgeye Soru Sor"</strong> veya <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda
+        ilgili belge metinleri (veya cihazda seçilen ilgili metin parçaları ve sorunuz) <strong>Firebase AI Logic</strong>
+        aracılığıyla <strong>Google Gemini Developer API</strong> hizmetine gönderilir; bu istekler kötüye kullanıma
+        karşı <strong>Firebase App Check (Google Play Integrity)</strong> doğrulaması ile korunur.
     </div>
 
     <h2>1. Veri Toplama</h2>
@@ -348,16 +349,34 @@
             tutulur ve işlem tamamlandığında veya iptal edildiğinde uygulama tarafından silinir.
         </li>
         <li>
-            Çıkarılan metinler, sohbet mesajları, analiz ve karşılaştırma sonuçları uygulamanın aktif oturumu boyunca
-            geçici olarak bellekte tutulur. Yeni bir belge seçildiğinde veya uygulama oturumu sona erdiğinde bu
-            verilere uygulama içinden erişim sıfırlanır.
+            <strong>Kalıcı Yerel Belge Geçmişi (AndroidX Room / SQLite):</strong> Başarıyla tamamlanan yapay zekâ
+            analizi ve hızlı özet sonuçları; <em>"Belgelerim"</em> sekmesinden çevrimdışı olarak tekrar
+            görüntülenebilmesi için yalnızca cihazınızdaki yerel <strong>Room (SQLite)</strong> veritabanında saklanır.
+            Bu veritabanına yalnızca belge adı, belge türü, analiz tarihi, SHA-256 belge özeti ve üretilen analiz
+            özeti / önemli noktalar / zor terimler kaydedilir; <strong>ham belge dosyası, taranmış fotoğraf, dosya
+            URI'si veya tam OCR metni kalıcı olarak kaydedilmez</strong>. Kayıtlar misafir oturum (<code>guest</code>)
+            ile giriş yapılan Firebase hesabı (<code>user:&lt;uid&gt;</code>) arasında ayrı tutulur ve kullanıcılar
+            arasında otomatik taşınmaz.
+        </li>
+        <li>
+            <strong>Android Yedekleme (Auto Backup ve Cihaz Aktarımı):</strong> Belge adları ve analiz özetlerinin
+            kullanıcı kontrolü dışında bulut yedeğine veya başka bir cihaza kopyalanmaması için yerel Room veritabanı
+            (<code>anla_document_history.db</code>) Android Auto Backup ve Cihaz Aktarımı kapsamının dışında
+            bırakılmıştır.
+        </li>
+        <li>
+            <strong>Aktif Oturum Geçici Verileri:</strong> Çıkarılan ham OCR metinleri, RAG sohbet mesajları ve iki
+            belge karşılaştırma sonuçları yalnızca uygulamanın aktif oturumu boyunca geçici olarak bellekte tutulur.
+            Yeni bir belge seçildiğinde veya uygulama oturumu sona erdiğinde bu verilere uygulama içinden erişim
+            sıfırlanır.
         </li>
         <li>
             <strong>Ücretsiz Kota Kayıtları (Yerel DataStore):</strong> Ücretsiz kullanım kotası için işlenen
             belgelerin <strong>SHA-256</strong> kimlikleri ve kullanım sayısı mevcut aşamada yalnızca cihaz üzerinde
             <strong>Android Jetpack DataStore</strong> aracılığıyla yerel olarak saklanır; geliştiriciye ait bir
-            sunucuya aktarılmaz. Uygulama verileri cihaz ayarlarından temizlendiğinde veya uygulama kaldırıldığında bu
-            yerel kayıtlar silinir.
+            sunucuya aktarılmaz. Yerel geçmişten belge silmek ücretsiz kullanım kotasını sıfırlamaz veya geri
+            kazandırmaz. Uygulama verileri cihaz ayarlarından temizlendiğinde veya uygulama kaldırıldığında bu yerel
+            kayıtlar ve yerel geçmiş veritabanı cihazdan silinir.
         </li>
         <li>
             <strong>Hesap Kayıtları (Firebase Authentication) ve Hesap Silme:</strong> İsteğe bağlı olarak
@@ -365,9 +384,9 @@
             e-posta doğrulama durumu) Google Firebase Authentication altyapısında saklanır. Dilediğiniz zaman
             uygulamadaki <em>"Profil"</em> sekmesinden <em>"Hesabı Sil"</em> seçeneğini kullanarak (güvenlik gereği
             gerekirse yeniden kimlik doğrulaması yaptıktan sonra) Firebase Authentication hesabınızı kalıcı olarak
-            silebilirsiniz. Uygulamada bulut belge depolaması bulunmadığından hesap silme işlemi yalnızca Firebase
-            kimlik doğrulama kaydını siler; cihazdaki yerel kota kayıtları ve kaydettiğiniz PDF dosyaları otomatik
-            olarak silinmez ve cihazınız üzerinden sizin kontrolünüzde kalır.
+            silebilirsiniz. Hesabınızı uygulama içinden sildiğinizde Firebase kimlik doğrulama kaydınızla birlikte o
+            hesap kapsamındaki yerel belge geçmişi kayıtları da cihazdan silinir; misafir geçmişi, yerel kota
+            kayıtları ve kendi kaydettiğiniz PDF dosyaları otomatik silinmez.
         </li>
         <li>
             Kendi isteğinizle PDF olarak dışa aktardığınız dosyalar cihazınızda seçtiğiniz klasörde saklanır ve bu
@@ -402,9 +421,12 @@
             motorunu kullanabilirsiniz.
         </li>
         <li>
-            <strong>Yerel Kontrol:</strong> Uygulama oturumunu sonlandırarak veya yeni bir belge seçerek aktif
-            oturumdaki geçici verilere uygulama içi erişimi sıfırlayabilir, cihazınıza kaydettiğiniz PDF dosyalarını
-            dilediğiniz zaman silebilir veya uygulamayı cihazınızdan tamamen kaldırabilirsiniz.
+            <strong>Yerel Kontrol ve Geçmiş Yönetimi:</strong> <em>"Belgelerim"</em> sekmesinden tek bir geçmiş kaydını
+            silebilir veya <em>"Tüm Geçmişi Temizle"</em> seçeneğiyle aktif oturum kapsamındaki tüm yerel geçmiş
+            kayıtlarını kalıcı olarak kaldırabilirsiniz. Bu işlem yalnızca ANLA'nın yerel geçmiş kaydını siler;
+            cihazınızdaki orijinal dosyaları veya galeri fotoğraflarını silmez ve ücretsiz belge kotasını sıfırlamaz.
+            Ayrıca cihazınıza kaydettiğiniz PDF dosyalarını dilediğiniz zaman silebilir veya uygulamayı cihazınızdan
+            tamamen kaldırabilirsiniz.
         </li>
         <li>
             <strong>Bilgi Talebi:</strong> Uygulamanın gizlilik uygulamaları hakkında sorularınız veya bildirimleriniz

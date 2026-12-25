@@ -169,20 +169,23 @@
     <h2>2. Hangi Veriler Silinir, Hangileri Cihazda Kalır?</h2>
     <ul>
         <li>
-            <strong>Kalıcı olarak silinen veriler (Firebase Authentication):</strong> Hesabınıza ait Firebase kullanıcı
-            kaydı, e-posta adresi, benzersiz kullanıcı kimliği (UID), varsa görünen ad, giriş sağlayıcısı kaydı ve
-            e-posta doğrulama durumu silinir.
+            <strong>Kalıcı olarak silinen veriler (Firebase Authentication ve hesap kapsamındaki yerel geçmiş):</strong>
+            Hesabınıza ait Firebase kullanıcı kaydı, e-posta adresi, benzersiz kullanıcı kimliği (UID), varsa görünen
+            ad, giriş sağlayıcısı kaydı ve e-posta doğrulama durumu silinir. Uygulama içinden yapılan hesap silme
+            işleminde, yalnızca ilgili hesap kapsamına (<code>user:&lt;uid&gt;</code>) ait cihaz içi yerel belge
+            geçmişi (Room) kayıtları da temizlenir.
         </li>
         <li>
             <strong>Bulut belge depolaması bulunmaz:</strong> ANLA, kullanıcı belgelerini, görsellerini, OCR metinlerini
-            veya analiz sonuçlarını geliştiriciye ait bir bulut veritabanında saklamaz.
+            veya analiz sonuçlarını geliştiriciye ait bir bulut veritabanında saklamaz. Yerel belge geçmişi yalnızca
+            cihazda tutulur ve Android Auto Backup kapsamı dışında bırakılmıştır.
         </li>
         <li>
-            <strong>Otomatik silinmeyen yerel cihaz verileri:</strong> Cihazınızda yerel olarak saklanan ücretsiz
-            belge kota kayıtları (DataStore), uygulama tema tercihi ve kendi isteğinizle cihazınıza kaydettiğiniz PDF
-            dosyaları hesap silme işlemiyle otomatik silinmez. Bu yerel verileri dilediğiniz zaman cihazınızdaki dosya
-            yöneticisinden veya Android <em>Ayarlar → Uygulamalar → ANLA → Depolama → Verileri Temizle</em> adımından
-            kaldırabilirsiniz.
+            <strong>Otomatik silinmeyen yerel cihaz verileri:</strong> Misafir oturumundaki yerel geçmiş kayıtları,
+            cihazınızda yerel olarak saklanan ücretsiz belge kota kayıtları (DataStore), uygulama tema tercihi ve kendi
+            isteğinizle cihazınıza kaydettiğiniz PDF dosyaları hesap silme işlemiyle otomatik silinmez. Bu yerel
+            verileri dilediğiniz zaman uygulama içindeki <em>Belgelerim / Ayarlar</em> ekranlarından, dosya yöneticisinden
+            veya Android <em>Ayarlar → Uygulamalar → ANLA → Depolama → Verileri Temizle</em> adımından kaldırabilirsiniz.
         </li>
     </ul>
 
