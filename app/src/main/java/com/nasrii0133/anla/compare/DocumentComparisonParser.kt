@@ -6,6 +6,83 @@ import org.json.JSONObject
 
 class DocumentComparisonParser {
 
+    fun parseModelText(
+        extractedText: String,
+        finishReason: String? = null,
+        promptBlockReason: String? = null
+    ): DocumentComparisonOutcome {
+        val cleanBlockReason = promptBlockReason?.trim().orEmpty()
+        if (cleanBlockReason.isNotEmpty() && extractedText.isBlank()) {
+            return DocumentComparisonOutcome.Failure(
+                type = AnalysisErrorType.SAFETY_BLOCKED,
+                message = "Belgeler güvenlik politikaları nedeniyle karşılaştırılamadı."
+            )
+        }
+
+        val normalizedFinish = finishReason?.trim().orEmpty().uppercase()
+        mapBlockingFinishReason(normalizedFinish)?.let { return it }
+
+        if (extractedText.isBlank()) {
+            return DocumentComparisonOutcome.Failure(
+                type = AnalysisErrorType.INVALID_RESPONSE,
+                message = "Karşılaştırma yanıtında okunabilir metin bulunamadı."
+            )
+        }
+
+        val cleanedText = stripCodeFences(extractedText)
+        val payloadJson = tryParseJsonObject(cleanedText)
+        if (payloadJson != null) {
+            val generalSummary = payloadJson.optCleanString("generalSummary")
+            val commonPoints = parseStringList(payloadJson.optJSONArray("commonPoints"))
+            val differences = parseStringList(payloadJson.optJSONArray("differences"))
+            val changedDates = parseStringList(payloadJson.optJSONArray("changedDates"))
+            val changedAmounts = parseStringList(payloadJson.optJSONArray("changedAmounts"))
+            val differentObligations = parseStringList(payloadJson.optJSONArray("differentObligations"))
+            val attentionPoints = parseStringList(payloadJson.optJSONArray("attentionPoints"))
+
+            val resolvedSummary = when {
+                generalSummary.isNotBlank() -> generalSummary
+                differences.isNotEmpty() -> differences.first()
+                commonPoints.isNotEmpty() -> commonPoints.first()
+                else -> ""
+            }
+
+            if (resolvedSummary.isBlank()) {
+                return DocumentComparisonOutcome.Failure(
+                    type = AnalysisErrorType.INVALID_RESPONSE,
+                    message = "Karşılaştırma yanıtında özet bilgisi bulunamadı."
+                )
+            }
+
+            return DocumentComparisonOutcome.Success(
+                DocumentComparisonResult(
+                    generalSummary = resolvedSummary,
+                    commonPoints = commonPoints,
+                    differences = differences,
+                    changedDates = changedDates,
+                    changedAmounts = changedAmounts,
+                    differentObligations = differentObligations,
+                    attentionPoints = attentionPoints
+                )
+            )
+        }
+
+        val looksLikeBrokenJson = cleanedText.startsWith("{") || cleanedText.startsWith("[")
+        if (!looksLikeBrokenJson && cleanedText.length >= 10) {
+            return DocumentComparisonOutcome.Success(
+                DocumentComparisonResult(
+                    generalSummary = cleanedText,
+                    notice = "Yanıt beklenen yapılandırılmış biçimde gelmedi; karşılaştırma düz metin olarak gösteriliyor."
+                )
+            )
+        }
+
+        return DocumentComparisonOutcome.Failure(
+            type = AnalysisErrorType.INVALID_RESPONSE,
+            message = "Karşılaştırma yanıtı beklenen formatta değil. Lütfen tekrar deneyin."
+        )
+    }
+
     fun parse(rawResponseBody: String): DocumentComparisonOutcome {
         if (rawResponseBody.isBlank()) {
             return DocumentComparisonOutcome.Failure(
@@ -155,21 +232,21 @@ class DocumentComparisonParser {
     }
 
     private fun tryParseJsonObject(text: String): JSONObject? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) {
+            return null
+        }
         try {
             return JSONObject(text)
         } catch (_: Exception) {
             // Try slicing first '{' to last '}'
         }
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-            return try {
-                JSONObject(text.substring(start, end + 1))
-            } catch (_: Exception) {
-                null
-            }
+        return try {
+            JSONObject(text.substring(start, end + 1))
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
     private fun parseStringList(array: JSONArray?): List<String> {

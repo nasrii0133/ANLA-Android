@@ -1,17 +1,20 @@
 package com.nasrii0133.anla.compare
 
+import com.google.firebase.ai.type.Schema
+import com.nasrii0133.anla.analysis.AiGenerationRequest
+import com.nasrii0133.anla.analysis.AiGenerationResult
+import com.nasrii0133.anla.analysis.AiTextGenerator
 import com.nasrii0133.anla.analysis.AnalysisErrorType
-import com.nasrii0133.anla.analysis.GeminiApiClient
-import com.nasrii0133.anla.analysis.GeminiRawCallResult
+import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
+import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.rag.DocumentChunk
 import com.nasrii0133.anla.rag.DocumentChunker
 import com.nasrii0133.anla.rag.LocalRagRetriever
-import org.json.JSONArray
-import org.json.JSONObject
 
 class DocumentComparisonService(
-    private val apiClient: GeminiApiClient = GeminiApiClient(),
-    private val responseParser: DocumentComparisonParser = DocumentComparisonParser()
+    private val aiGenerator: AiTextGenerator = FirebaseAiTextGenerator(),
+    private val responseParser: DocumentComparisonParser = DocumentComparisonParser(),
+    private val model: String = GeminiDocumentAnalyzer.DEFAULT_MODEL
 ) {
 
     suspend fun compare(
@@ -46,16 +49,29 @@ class DocumentComparisonService(
 
         val wasTrimmed = selectedDoc1.size < doc1Chunks.size || selectedDoc2.size < doc2Chunks.size
 
-        val requestJson = buildRequestJson(
+        val userPrompt = buildUserPrompt(
             doc1Name = document1Name.ifBlank { "Belge 1" },
             doc1Chunks = selectedDoc1,
             doc2Name = document2Name.ifBlank { "Belge 2" },
             doc2Chunks = selectedDoc2
-        ).toString()
+        )
 
-        return when (val rawResult = apiClient.generateContent(requestJson, operationName = "DocumentCompare")) {
-            is GeminiRawCallResult.Success -> {
-                val parsed = responseParser.parse(rawResult.responseBody)
+        val request = AiGenerationRequest(
+            operationName = OPERATION_NAME,
+            systemInstruction = SYSTEM_PROMPT,
+            userPrompt = userPrompt,
+            responseSchema = RESPONSE_SCHEMA,
+            responseMimeType = "application/json",
+            modelName = model
+        )
+
+        return when (val rawResult = aiGenerator.generate(request)) {
+            is AiGenerationResult.Success -> {
+                val parsed = responseParser.parseModelText(
+                    extractedText = rawResult.text,
+                    finishReason = rawResult.finishReason,
+                    promptBlockReason = rawResult.promptBlockReason
+                )
                 if (parsed is DocumentComparisonOutcome.Success && wasTrimmed) {
                     val trimNote = "Belgeler uzun olduğu için tarih, ücret, yükümlülük ve ana hükümleri içeren öncelikli bölümler karşılaştırıldı."
                     val combinedNotice = listOfNotNull(parsed.result.notice, trimNote).joinToString(" ")
@@ -67,7 +83,7 @@ class DocumentComparisonService(
                 }
             }
 
-            is GeminiRawCallResult.Failure -> {
+            is AiGenerationResult.Failure -> {
                 DocumentComparisonOutcome.Failure(
                     type = rawResult.type,
                     message = rawResult.message
@@ -76,19 +92,12 @@ class DocumentComparisonService(
         }
     }
 
-    private fun buildRequestJson(
+    internal fun buildUserPrompt(
         doc1Name: String,
         doc1Chunks: List<DocumentChunk>,
         doc2Name: String,
         doc2Chunks: List<DocumentChunk>
-    ): JSONObject {
-        val systemInstruction = JSONObject().put(
-            "parts",
-            JSONArray().put(
-                JSONObject().put("text", SYSTEM_PROMPT)
-            )
-        )
-
+    ): String {
         val promptBuilder = StringBuilder()
         promptBuilder.append("Aşağıdaki iki belgeyi karşılaştır ve yalnızca istenen JSON şemasına uygun sade Türkçe sonuç üret.\n\n")
 
@@ -106,60 +115,27 @@ class DocumentComparisonService(
         }
         promptBuilder.append("</BELGE_2>")
 
-        val userContent = JSONObject()
-            .put("role", "user")
-            .put(
-                "parts",
-                JSONArray().put(
-                    JSONObject().put("text", promptBuilder.toString())
-                )
-            )
-
-        val generationConfig = JSONObject()
-            .put("responseMimeType", "application/json")
-            .put("responseSchema", buildResponseSchema())
-
-        return JSONObject()
-            .put("systemInstruction", systemInstruction)
-            .put("contents", JSONArray().put(userContent))
-            .put("generationConfig", generationConfig)
-    }
-
-    private fun buildResponseSchema(): JSONObject {
-        fun stringArraySchema(): JSONObject = JSONObject()
-            .put("type", "ARRAY")
-            .put("items", JSONObject().put("type", "STRING"))
-
-        val properties = JSONObject()
-            .put("generalSummary", JSONObject().put("type", "STRING"))
-            .put("commonPoints", stringArraySchema())
-            .put("differences", stringArraySchema())
-            .put("changedDates", stringArraySchema())
-            .put("changedAmounts", stringArraySchema())
-            .put("differentObligations", stringArraySchema())
-            .put("attentionPoints", stringArraySchema())
-
-        return JSONObject()
-            .put("type", "OBJECT")
-            .put("properties", properties)
-            .put(
-                "required",
-                JSONArray()
-                    .put("generalSummary")
-                    .put("commonPoints")
-                    .put("differences")
-                    .put("changedDates")
-                    .put("changedAmounts")
-                    .put("differentObligations")
-                    .put("attentionPoints")
-            )
+        return promptBuilder.toString()
     }
 
     companion object {
+        private const val OPERATION_NAME = "DocumentCompare"
         private const val MAX_CHUNKS_PER_DOCUMENT = 6
         private const val MAX_CHARS_PER_DOCUMENT = 3600
 
-        private const val SYSTEM_PROMPT = """
+        val RESPONSE_SCHEMA: Schema = Schema.obj(
+            properties = mapOf(
+                "generalSummary" to Schema.string("İki belgenin 2-4 cümlelik genel karşılaştırma özeti."),
+                "commonPoints" to Schema.array(Schema.string("Her iki belgede ortak olan nokta.")),
+                "differences" to Schema.array(Schema.string("İki belge arasındaki temel fark.")),
+                "changedDates" to Schema.array(Schema.string("Değişen tarih, vade veya süre.")),
+                "changedAmounts" to Schema.array(Schema.string("Değişen ücret, tutar, oran veya ceza.")),
+                "differentObligations" to Schema.array(Schema.string("Değişen yükümlülük veya sorumluluk.")),
+                "attentionPoints" to Schema.array(Schema.string("Karar vermeden önce dikkat edilmesi gereken nokta."))
+            )
+        )
+
+        internal const val SYSTEM_PROMPT = """
 Sen ANLA uygulamasının iki belge karşılaştırma asistanısın.
 Görevin, <BELGE_1> ve <BELGE_2> etiketleri içinde verilen iki OCR belge metnini dikkatle karşılaştırıp sade, anlaşılır ve tarafsız Türkçe ile raporlamaktır.
 

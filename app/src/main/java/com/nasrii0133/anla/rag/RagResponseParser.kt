@@ -6,6 +6,73 @@ import org.json.JSONObject
 
 class RagResponseParser {
 
+    fun parseModelText(
+        extractedText: String,
+        finishReason: String? = null,
+        promptBlockReason: String? = null,
+        retrievedSections: List<String> = emptyList()
+    ): RagAnswerOutcome {
+        val cleanBlockReason = promptBlockReason?.trim().orEmpty()
+        if (cleanBlockReason.isNotEmpty() && extractedText.isBlank()) {
+            return RagAnswerOutcome.Failure(
+                type = AnalysisErrorType.SAFETY_BLOCKED,
+                message = "Soru veya belge içeriği güvenlik politikaları nedeniyle yanıtlanamadı."
+            )
+        }
+
+        val normalizedFinish = finishReason?.trim().orEmpty().uppercase()
+        mapBlockingFinishReason(normalizedFinish)?.let { return it }
+
+        if (extractedText.isBlank()) {
+            return RagAnswerOutcome.Failure(
+                type = AnalysisErrorType.INVALID_RESPONSE,
+                message = "Yapay zekâ yanıtında okunabilir bir cevap bulunamadı."
+            )
+        }
+
+        val cleanedText = stripCodeFences(extractedText)
+        val payloadJson = tryParseJsonObject(cleanedText)
+        if (payloadJson != null) {
+            val answer = payloadJson.optCleanString("answer")
+            if (answer.isBlank()) {
+                return RagAnswerOutcome.Failure(
+                    type = AnalysisErrorType.INVALID_RESPONSE,
+                    message = "Yapay zekâ cevabı boş döndü. Lütfen tekrar deneyin."
+                )
+            }
+
+            val foundInDocument = payloadJson.optBoolean("foundInDocument", true)
+            val citedSections = parseStringList(payloadJson.optJSONArray("citedSections"))
+            val generalInfoNote = payloadJson.optCleanString("generalInfoNote").ifBlank { null }
+
+            return RagAnswerOutcome.Success(
+                RagAnswer(
+                    answerText = answer,
+                    foundInDocument = foundInDocument,
+                    citedSections = citedSections,
+                    generalInfoNote = generalInfoNote,
+                    retrievedSections = retrievedSections
+                )
+            )
+        }
+
+        val looksLikeBrokenJson = cleanedText.startsWith("{") || cleanedText.startsWith("[")
+        if (!looksLikeBrokenJson && cleanedText.length >= 6) {
+            return RagAnswerOutcome.Success(
+                RagAnswer(
+                    answerText = cleanedText,
+                    foundInDocument = true,
+                    retrievedSections = retrievedSections
+                )
+            )
+        }
+
+        return RagAnswerOutcome.Failure(
+            type = AnalysisErrorType.INVALID_RESPONSE,
+            message = "Yapay zekâ cevabı beklenen formatta değil. Lütfen tekrar deneyin."
+        )
+    }
+
     fun parse(
         rawResponseBody: String,
         retrievedSections: List<String> = emptyList()
@@ -147,21 +214,21 @@ class RagResponseParser {
     }
 
     private fun tryParseJsonObject(text: String): JSONObject? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) {
+            return null
+        }
         try {
             return JSONObject(text)
         } catch (_: Exception) {
             // Try slicing first '{' to last '}'
         }
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-            return try {
-                JSONObject(text.substring(start, end + 1))
-            } catch (_: Exception) {
-                null
-            }
+        return try {
+            JSONObject(text.substring(start, end + 1))
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
     private fun parseStringList(array: JSONArray?): List<String> {

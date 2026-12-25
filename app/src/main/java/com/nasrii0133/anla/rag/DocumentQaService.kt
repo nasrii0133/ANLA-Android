@@ -1,14 +1,17 @@
 package com.nasrii0133.anla.rag
 
+import com.google.firebase.ai.type.Schema
+import com.nasrii0133.anla.analysis.AiGenerationRequest
+import com.nasrii0133.anla.analysis.AiGenerationResult
+import com.nasrii0133.anla.analysis.AiTextGenerator
 import com.nasrii0133.anla.analysis.AnalysisErrorType
-import com.nasrii0133.anla.analysis.GeminiApiClient
-import com.nasrii0133.anla.analysis.GeminiRawCallResult
-import org.json.JSONArray
-import org.json.JSONObject
+import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
+import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 
 class DocumentQaService(
-    private val apiClient: GeminiApiClient = GeminiApiClient(),
-    private val responseParser: RagResponseParser = RagResponseParser()
+    private val aiGenerator: AiTextGenerator = FirebaseAiTextGenerator(),
+    private val responseParser: RagResponseParser = RagResponseParser(),
+    private val model: String = GeminiDocumentAnalyzer.DEFAULT_MODEL
 ) {
 
     suspend fun askQuestion(
@@ -47,22 +50,33 @@ class DocumentQaService(
             )
         }
 
-        val requestJson = buildRequestJson(
+        val userPrompt = buildUserPrompt(
             retrievedChunks = retrieved,
             totalChunkCount = allChunks.size,
             question = cleanedQuestion,
             recentHistory = recentHistory
-        ).toString()
+        )
 
-        return when (val callResult = apiClient.generateContent(requestJson, operationName = "DocumentRAG")) {
-            is GeminiRawCallResult.Success -> {
-                responseParser.parse(
-                    rawResponseBody = callResult.responseBody,
+        val request = AiGenerationRequest(
+            operationName = OPERATION_NAME,
+            systemInstruction = SYSTEM_PROMPT,
+            userPrompt = userPrompt,
+            responseSchema = RESPONSE_SCHEMA,
+            responseMimeType = "application/json",
+            modelName = model
+        )
+
+        return when (val callResult = aiGenerator.generate(request)) {
+            is AiGenerationResult.Success -> {
+                responseParser.parseModelText(
+                    extractedText = callResult.text,
+                    finishReason = callResult.finishReason,
+                    promptBlockReason = callResult.promptBlockReason,
                     retrievedSections = retrieved.map { it.chunk.sectionLabel }.distinct()
                 )
             }
 
-            is GeminiRawCallResult.Failure -> {
+            is AiGenerationResult.Failure -> {
                 RagAnswerOutcome.Failure(
                     type = callResult.type,
                     message = callResult.message
@@ -71,19 +85,12 @@ class DocumentQaService(
         }
     }
 
-    private fun buildRequestJson(
+    internal fun buildUserPrompt(
         retrievedChunks: List<RetrievedChunk>,
         totalChunkCount: Int,
         question: String,
         recentHistory: List<DocumentChatMessage>
-    ): JSONObject {
-        val systemInstruction = JSONObject().put(
-            "parts",
-            JSONArray().put(
-                JSONObject().put("text", SYSTEM_PROMPT)
-            )
-        )
-
+    ): String {
         val contextBuilder = StringBuilder()
         contextBuilder.append("Toplam belge parçası: ").append(totalChunkCount)
             .append(", seçilen en alakalı parça sayısı: ").append(retrievedChunks.size)
@@ -118,52 +125,22 @@ class DocumentQaService(
             .append(question)
             .append("\n</KULLANICI_SORUSU>")
 
-        val userContent = JSONObject()
-            .put("role", "user")
-            .put(
-                "parts",
-                JSONArray().put(
-                    JSONObject().put("text", contextBuilder.toString())
-                )
-            )
-
-        val generationConfig = JSONObject()
-            .put("responseMimeType", "application/json")
-            .put("responseSchema", buildResponseSchema())
-
-        return JSONObject()
-            .put("systemInstruction", systemInstruction)
-            .put("contents", JSONArray().put(userContent))
-            .put("generationConfig", generationConfig)
-    }
-
-    private fun buildResponseSchema(): JSONObject {
-        val properties = JSONObject()
-            .put("foundInDocument", JSONObject().put("type", "BOOLEAN"))
-            .put("answer", JSONObject().put("type", "STRING"))
-            .put(
-                "citedSections",
-                JSONObject()
-                    .put("type", "ARRAY")
-                    .put("items", JSONObject().put("type", "STRING"))
-            )
-            .put("generalInfoNote", JSONObject().put("type", "STRING"))
-
-        return JSONObject()
-            .put("type", "OBJECT")
-            .put("properties", properties)
-            .put(
-                "required",
-                JSONArray()
-                    .put("foundInDocument")
-                    .put("answer")
-                    .put("citedSections")
-                    .put("generalInfoNote")
-            )
+        return contextBuilder.toString()
     }
 
     companion object {
-        private const val SYSTEM_PROMPT = """
+        private const val OPERATION_NAME = "DocumentRAG"
+
+        val RESPONSE_SCHEMA: Schema = Schema.obj(
+            properties = mapOf(
+                "foundInDocument" to Schema.boolean("Cevabın verilen belge parçalarında bulunup bulunmadığı."),
+                "answer" to Schema.string("Sade ve doğru Türkçe cevap."),
+                "citedSections" to Schema.array(Schema.string("Belgede geçen ilgili bölüm veya madde adı.")),
+                "generalInfoNote" to Schema.string("Varsa belge dışındaki kısa genel bilgi notu, yoksa boş metin.")
+            )
+        )
+
+        internal const val SYSTEM_PROMPT = """
 Sen ANLA uygulamasının belge tabanlı soru-cevap asistanısın.
 Görevin, yalnızca <BELGE_PARCALARI> etiketleri içinde verilen OCR metin parçalarına dayanarak kullanıcının <KULLANICI_SORUSU> içindeki sorusunu sade ve doğru Türkçe ile cevaplamaktır.
 

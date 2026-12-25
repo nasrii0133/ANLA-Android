@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nasrii0133.anla.analysis.AnalysisOutcome
 import com.nasrii0133.anla.analysis.DocumentAnalysisResult
+import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.auth.AuthActionResult
@@ -150,9 +151,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val appContext: Context = application.applicationContext
 
     private val offlineAnalyzer = OfflineRuleBasedAnalyzer()
-    private val geminiAnalyzer = GeminiDocumentAnalyzer()
-    private val documentQaService = DocumentQaService()
-    private val comparisonService = DocumentComparisonService()
+    private val aiTextGenerator = FirebaseAiTextGenerator()
+    private val geminiAnalyzer = GeminiDocumentAnalyzer(aiGenerator = aiTextGenerator)
+    private val documentQaService = DocumentQaService(aiGenerator = aiTextGenerator)
+    private val comparisonService = DocumentComparisonService(aiGenerator = aiTextGenerator)
     private val processorRegistry = DocumentProcessorRegistry()
     private val quotaManager = DocumentQuotaManager.create(appContext)
     private val authRepository = FirebaseAuthRepository.create()

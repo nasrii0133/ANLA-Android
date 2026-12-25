@@ -44,6 +44,7 @@ import com.nasrii0133.anla.viewmodel.CaptureTarget
 import kotlinx.coroutines.flow.collectLatest
 
 const val ANLA_PRIVACY_POLICY_URL = "https://nasrii0133.github.io/ANLA-Android/privacy-policy.html"
+const val ANLA_ACCOUNT_DELETION_URL = "https://nasrii0133.github.io/ANLA-Android/account-deletion.html"
 
 @Composable
 fun AnlaAppNavRoot(

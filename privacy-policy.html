@@ -146,7 +146,9 @@
         belge kotası takibi cihaz üzerinde gerçekleştirilir; sesli okuma (TTS) cihazda kurulu Android TextToSpeech
         motoru üzerinden çalışır. Yalnızca siz <strong>"AI ile Analiz Et"</strong>, <strong>"Belgeye Soru Sor"</strong>
         veya <strong>"Belgeleri Karşılaştır"</strong> özelliklerini başlattığınızda ilgili belge metinleri (veya
-        cihazda seçilen ilgili metin parçaları ve sorunuz) <strong>Google Gemini API</strong>'ye gönderilir.
+        cihazda seçilen ilgili metin parçaları ve sorunuz) <strong>Firebase AI Logic</strong> aracılığıyla
+        <strong>Google Gemini Developer API</strong> hizmetine gönderilir; bu istekler kötüye kullanıma karşı
+        <strong>Firebase App Check (Google Play Integrity)</strong> doğrulaması ile korunur.
     </div>
 
     <h2>1. Veri Toplama</h2>
@@ -230,23 +232,32 @@
         </li>
         <li>
             <strong>Yapay Zekâ (AI) Analizi:</strong> <em>"AI ile Analiz Et"</em> seçeneğini kendi isteğinizle
-            başlattığınızda, OCR ile çıkarılan belge metni; sade Türkçe açıklama, genel konu, önemli noktalar ve zor
-            terimler üretilmesi amacıyla <strong>Google Gemini API</strong>'ye gönderilir. Görselin kendisi değil,
-            yalnızca çıkarılan metin gönderilir.
+            başlattığınızda, cihaz üzerinde çıkarılan belge metni; sade Türkçe açıklama, genel konu, önemli noktalar ve
+            zor terimler üretilmesi amacıyla <strong>Firebase AI Logic</strong> üzerinden
+            <strong>Google Gemini Developer API</strong>'ye gönderilir. Ham görsel, PDF veya Word dosyasının kendisi
+            değil, yalnızca çıkarılan metin gönderilir.
         </li>
         <li>
             <strong>Belgeye Soru Sor (RAG Soru-Cevap):</strong> <em>"Belgeye Soru Sor"</em> ekranında kendi
-            isteğinizle bir soru gönderdiğinizde, OCR metni cihaz üzerinde bölümlere ayrılır ve sorunuzla en alakalı
+            isteğinizle bir soru gönderdiğinizde, metin cihaz üzerinde bölümlere ayrılır ve sorunuzla en alakalı
             belge parçaları yerel olarak seçilir. Yalnızca kullanıcının sorusu, cihazda seçilen bu ilgili belge
             parçaları (ve takip soruları için aynı oturumdaki kısa sohbet bağlamı) yanıt üretilmesi amacıyla
-            <strong>Google Gemini API</strong>'ye gönderilir.
+            <strong>Firebase AI Logic</strong> aracılığıyla <strong>Google Gemini Developer API</strong>'ye gönderilir.
         </li>
         <li>
             <strong>İki Belge Karşılaştırma:</strong> <em>"Belgeleri Karşılaştır"</em> işlemini kendi isteğinizle
-            başlattığınızda, seçtiğiniz iki belgenin OCR metinleri — belgeler uzun olduğunda ise cihaz üzerinde
+            başlattığınızda, seçtiğiniz iki belgenin çıkarılan metinleri — belgeler uzun olduğunda ise cihaz üzerinde
             seçilen ilgili öncelikli bölümleri — ortak noktalar, farklılıklar, değişen tarihler, ücretler ve
-            yükümlülüklerin belirlenmesi amacıyla <strong>Google Gemini API</strong>'ye gönderilir. Görsellerin kendisi
-            değil, yalnızca çıkarılan metinler gönderilir.
+            yükümlülüklerin belirlenmesi amacıyla <strong>Firebase AI Logic</strong> aracılığıyla
+            <strong>Google Gemini Developer API</strong>'ye gönderilir. Ham belge dosyaları değil, yalnızca çıkarılan
+            metinler gönderilir.
+        </li>
+        <li>
+            <strong>Uygulama Bütünlüğü Doğrulaması (Firebase App Check ve Play Integrity):</strong> Yapay zekâ
+            isteklerinin yalnızca gerçek ANLA uygulamasından geldiğini doğrulamak ve yetkisiz kullanım/kötüye
+            kullanımı azaltmak amacıyla üretim sürümlerinde <strong>Firebase App Check</strong> ve
+            <strong>Google Play Integrity API</strong> kullanılır. Bu kapsamda uygulama bütünlüğü ve cihaz doğrulama
+            sinyalleri Google Play ve Firebase tarafından işlenir.
         </li>
     </ul>
 
@@ -264,11 +275,17 @@
             Google ML Kit'in teknik veri işleme detayları Google'ın kendi koşullarına ve gizlilik politikasına tabidir.
         </li>
         <li>
-            <strong>Google Gemini API:</strong> Kullanıcı <em>"AI ile Analiz Et"</em>, <em>"Belgeye Soru Sor"</em> veya
-            <em>"Belgeleri Karşılaştır"</em> özelliklerini başlattığında ilgili belge metinlerinin, cihazda seçilen
-            belge parçalarının ve kullanıcı sorularının işlenerek Türkçe yanıt üretilmesi için kullanılır. Bu aşamada
-            gönderilen metinler ve teknik istek kayıtları Google'ın API koşulları ve gizlilik politikası kapsamında
-            işlenir.
+            <strong>Google Firebase AI Logic ve Gemini Developer API:</strong> Kullanıcı <em>"AI ile Analiz Et"</em>,
+            <em>"Belgeye Soru Sor"</em> veya <em>"Belgeleri Karşılaştır"</em> özelliklerini başlattığında ilgili belge
+            metinlerinin, cihazda seçilen belge parçalarının ve kullanıcı sorularının işlenerek Türkçe yanıt üretilmesi
+            için kullanılır. Gönderilen metinlerin Google tarafından geçici işlenmesi, saklanması veya model
+            iyileştirmelerinde kullanılıp kullanılmaması Google Gemini Developer API'nin aktif kullanım katmanına
+            (ücretsiz / ücretli katman) ve Google'ın güncel hizmet şartlarına bağlıdır.
+        </li>
+        <li>
+            <strong>Firebase App Check ve Google Play Integrity API:</strong> Üretim sürümlerinde yapay zekâ
+            isteklerinin yetkili ANLA uygulamasından geldiğini doğrulamak için kullanılır. Doğrulama verileri Google
+            Play ve Firebase koşullarına tabidir.
         </li>
         <li>
             <strong>Cihaz Metin Okuma (Android TTS) Motoru:</strong> Sesli okuma özelliği cihazda kurulu olan sistem
@@ -370,7 +387,9 @@
         <li>
             <strong>Misafir Kullanımı, Oturum ve Hesap Kontrolü:</strong> Uygulamayı hiç hesap oluşturmadan misafir
             olarak kullanmaya devam edebilir, giriş yaptıysanız <em>"Profil"</em> sekmesinden dilediğiniz zaman çıkış
-            yapabilir veya <em>"Hesabı Sil"</em> seçeneğiyle Firebase hesabınızı kalıcı olarak silebilirsiniz.
+            yapabilir veya <em>"Hesabı Sil"</em> seçeneğiyle Firebase hesabınızı kalıcı olarak silebilirsiniz. Uygulama
+            dışından hesap silme süreci hakkında ayrıntılar için
+            <a href="account-deletion.html">Hesap Silme Bilgilendirme Sayfası</a>'nı inceleyebilirsiniz.
         </li>
         <li>
             <strong>Seçimli Paylaşım ve İzin Kontrolü:</strong> Uygulamaya yalnızca kendi seçtiğiniz veya kamerayla

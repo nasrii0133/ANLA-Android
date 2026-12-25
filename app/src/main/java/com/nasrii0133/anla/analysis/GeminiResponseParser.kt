@@ -5,6 +5,56 @@ import org.json.JSONObject
 
 class GeminiResponseParser {
 
+    fun parseModelText(
+        extractedText: String,
+        finishReason: String? = null,
+        promptBlockReason: String? = null
+    ): AnalysisOutcome {
+        val cleanBlockReason = promptBlockReason?.trim().orEmpty()
+        if (cleanBlockReason.isNotEmpty() && extractedText.isBlank()) {
+            return AnalysisOutcome.Failure(
+                type = AnalysisErrorType.SAFETY_BLOCKED,
+                message = "Belge güvenlik politikaları nedeniyle analiz edilemedi."
+            )
+        }
+
+        val normalizedFinish = finishReason?.trim().orEmpty().uppercase()
+        mapBlockingFinishReason(normalizedFinish)?.let { failure ->
+            return failure
+        }
+
+        if (extractedText.isBlank()) {
+            return AnalysisOutcome.Failure(
+                type = AnalysisErrorType.INVALID_RESPONSE,
+                message = "Yapay zekâ yanıtında okunabilir analiz metni bulunamadı."
+            )
+        }
+
+        val cleanedText = stripMarkdownCodeFences(extractedText)
+        val payloadJson = tryParseJsonObject(cleanedText)
+
+        if (payloadJson != null) {
+            return buildStructuredOutcome(payloadJson)
+        }
+
+        // JSON ayrıştırılamazsa ama düz metin okunabilirse uygulamayı çökertmeden göster.
+        val looksLikeBrokenJson = cleanedText.startsWith("{") || cleanedText.startsWith("[")
+        if (!looksLikeBrokenJson && cleanedText.length >= 10) {
+            return AnalysisOutcome.Success(
+                DocumentAnalysisResult(
+                    summary = cleanedText,
+                    source = AnalysisSource.GEMINI_AI,
+                    notice = "Yanıt beklenen yapılandırılmış biçimde gelmedi; açıklama düz metin olarak gösteriliyor."
+                )
+            )
+        }
+
+        return AnalysisOutcome.Failure(
+            type = AnalysisErrorType.INVALID_RESPONSE,
+            message = "Yapay zekâ yanıtı beklenen formatta değil. Lütfen tekrar deneyin."
+        )
+    }
+
     fun parse(rawResponseBody: String): AnalysisOutcome {
         if (rawResponseBody.isBlank()) {
             return AnalysisOutcome.Failure(
@@ -136,23 +186,23 @@ class GeminiResponseParser {
     }
 
     private fun tryParseJsonObject(text: String): JSONObject? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) {
+            return null
+        }
+
         try {
             return JSONObject(text)
         } catch (_: Exception) {
             // Metin etrafında ekstra açıklama varsa ilk '{' ile son '}' arasını dene.
         }
 
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-            return try {
-                JSONObject(text.substring(start, end + 1))
-            } catch (_: Exception) {
-                null
-            }
+        return try {
+            JSONObject(text.substring(start, end + 1))
+        } catch (_: Exception) {
+            null
         }
-
-        return null
     }
 
     private fun buildStructuredOutcome(json: JSONObject): AnalysisOutcome {
