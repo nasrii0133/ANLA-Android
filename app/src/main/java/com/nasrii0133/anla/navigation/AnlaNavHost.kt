@@ -20,10 +20,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.nasrii0133.anla.ui.AuthEmailVerificationScreen
 import com.nasrii0133.anla.ui.AuthForgotPasswordScreen
 import com.nasrii0133.anla.ui.AuthSignInScreen
@@ -34,6 +36,7 @@ import com.nasrii0133.anla.ui.PremiumPlanScreen
 import com.nasrii0133.anla.ui.components.AnlaBottomBar
 import com.nasrii0133.anla.ui.screens.analysis.AnalysisResultScreen
 import com.nasrii0133.anla.ui.screens.documents.DocumentsScreen
+import com.nasrii0133.anla.ui.screens.documents.HistoryDetailScreen
 import com.nasrii0133.anla.ui.screens.home.HomeScreen
 import com.nasrii0133.anla.ui.screens.profile.ProfileScreen
 import com.nasrii0133.anla.ui.screens.scan.ScanScreen
@@ -62,6 +65,8 @@ fun AnlaAppNavRoot(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentAuthUser.collectAsStateWithLifecycle()
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
+    val historyState by viewModel.historyState.collectAsStateWithLifecycle()
+    val recentHistoryItems by viewModel.recentHistoryItems.collectAsStateWithLifecycle()
     val chatState by viewModel.chatState.collectAsStateWithLifecycle()
     val comparisonState by viewModel.comparisonState.collectAsStateWithLifecycle()
     val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
@@ -87,6 +92,12 @@ fun AnlaAppNavRoot(
                         navController.navigate(AnlaRoutes.ANALYSIS) {
                             launchSingleTop = true
                         }
+                    }
+                }
+
+                AnlaUiEvent.NavigateBackFromHistoryDetail -> {
+                    if (navController.currentDestination?.route == AnlaRoutes.HISTORY_DETAIL) {
+                        navController.popBackStack()
                     }
                 }
 
@@ -179,6 +190,7 @@ fun AnlaAppNavRoot(
                     currentUser = currentUser,
                     quotaState = quotaState,
                     analysisState = analysisState,
+                    recentHistoryItems = recentHistoryItems,
                     onScanWithCamera = { onStartCameraScan(CaptureTarget.PRIMARY) },
                     onPickFromGallery = { onStartGalleryPick(CaptureTarget.PRIMARY) },
                     onPickFromFiles = { onStartFilePick(CaptureTarget.PRIMARY) },
@@ -187,6 +199,13 @@ fun AnlaAppNavRoot(
                         navigateToSingleTop(AnlaRoutes.COMPARISON)
                     },
                     onOpenAnalysisResult = { navigateToSingleTop(AnlaRoutes.ANALYSIS) },
+                    onOpenHistoryItem = { historyId ->
+                        navigateToSingleTop(AnlaRoutes.historyDetail(historyId))
+                    },
+                    onOpenAllDocuments = {
+                        viewModel.stopTts()
+                        navController.navigateSingleTopTab(AnlaRoutes.DOCUMENTS)
+                    },
                     onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
                     onOpenSettings = { navigateToSingleTop(AnlaRoutes.SETTINGS) }
                 )
@@ -206,9 +225,60 @@ fun AnlaAppNavRoot(
 
             composable(AnlaRoutes.DOCUMENTS) {
                 DocumentsScreen(
+                    historyState = historyState,
                     analysisState = analysisState,
+                    onSearchQueryChange = { viewModel.updateHistorySearchQuery(it) },
+                    onSelectFilter = { viewModel.selectHistoryFilter(it) },
+                    onClearFilters = { viewModel.clearHistoryFilters() },
+                    onOpenHistoryItem = { historyId ->
+                        navigateToSingleTop(AnlaRoutes.historyDetail(historyId))
+                    },
+                    onRequestDeleteItem = { viewModel.requestDeleteHistoryItem(it) },
+                    onDismissDeleteDialog = { viewModel.dismissDeleteHistoryDialog() },
+                    onConfirmDeleteItem = { viewModel.confirmDeleteHistoryItem() },
+                    onRequestClearAll = { viewModel.requestClearAllHistory() },
+                    onDismissClearAllDialog = { viewModel.dismissClearAllHistoryDialog() },
+                    onConfirmClearAll = { viewModel.confirmClearAllHistory() },
+                    onRetryLoad = { viewModel.retryLoadHistory() },
                     onNavigateToScan = { navController.navigateSingleTopTab(AnlaRoutes.SCAN) },
                     onOpenActiveAnalysis = { navigateToSingleTop(AnlaRoutes.ANALYSIS) }
+                )
+            }
+
+            composable(
+                route = AnlaRoutes.HISTORY_DETAIL,
+                arguments = listOf(
+                    navArgument(AnlaRoutes.HISTORY_DETAIL_ARG) {
+                        type = NavType.LongType
+                    }
+                )
+            ) { backStackEntry ->
+                val historyId = backStackEntry.arguments?.getLong(AnlaRoutes.HISTORY_DETAIL_ARG) ?: -1L
+                val itemFlow = remember(historyId) { viewModel.observeHistoryDetail(historyId) }
+                val detailItem by itemFlow.collectAsStateWithLifecycle(initialValue = null)
+
+                HistoryDetailScreen(
+                    item = detailItem,
+                    isLoading = false,
+                    isExportingPdf = analysisState.isExportingPdf,
+                    isDeleting = historyState.isDeleting,
+                    ttsState = ttsState,
+                    snackbarHostState = snackbarHostState,
+                    onBack = {
+                        viewModel.stopTts()
+                        navController.popBackStack()
+                    },
+                    onDeleteItem = { viewModel.deleteHistoryItemFromDetail(it) },
+                    onExportPdf = { prefix, title, content ->
+                        onStartPdfExport(prefix, title, content)
+                    },
+                    onCopyText = { label, text, successMsg, emptyMsg ->
+                        viewModel.copyToClipboard(label, text, successMsg, emptyMsg)
+                    },
+                    onSpeakTts = { targetId, text -> viewModel.speakText(targetId, text) },
+                    onPauseTts = { viewModel.pauseTts() },
+                    onResumeTts = { viewModel.resumeTts() },
+                    onStopTts = { viewModel.stopTts() }
                 )
             }
 
@@ -350,7 +420,11 @@ fun AnlaAppNavRoot(
             composable(AnlaRoutes.SETTINGS) {
                 SettingsScreen(
                     themeMode = themeMode,
+                    historyCount = historyState.totalCountForOwner,
+                    isClearingHistory = historyState.isDeleting,
+                    snackbarHostState = snackbarHostState,
                     onSelectThemeMode = { viewModel.setThemeMode(it) },
+                    onClearAllHistory = { viewModel.confirmClearAllHistory() },
                     onOpenPrivacyPolicy = { openPrivacyPolicyExternal() },
                     onBack = { navController.popBackStack() }
                 )

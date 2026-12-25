@@ -14,14 +14,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -41,15 +50,66 @@ import com.nasrii0133.anla.ui.components.AnlaTopBar
 @Composable
 fun SettingsScreen(
     themeMode: AppThemeMode,
+    historyCount: Int = 0,
+    isClearingHistory: Boolean = false,
+    snackbarHostState: SnackbarHostState? = null,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onClearAllHistory: () -> Unit = {},
     onOpenPrivacyPolicy: () -> Unit,
     onBack: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    var showClearDialog by remember { mutableStateOf(false) }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isClearingHistory) showClearDialog = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.documents_clear_all_dialog_title),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.documents_clear_all_dialog_message),
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isClearingHistory,
+                    onClick = {
+                        showClearDialog = false
+                        onClearAllHistory()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colorScheme.error)
+                ) {
+                    Text(
+                        text = stringResource(R.string.documents_clear_all_confirm),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isClearingHistory,
+                    onClick = { showClearDialog = false }
+                ) {
+                    Text(text = stringResource(R.string.auth_cancel))
+                }
+            }
+        )
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = colorScheme.background,
+        snackbarHost = {
+            if (snackbarHostState != null) {
+                SnackbarHost(hostState = snackbarHostState)
+            }
+        },
         topBar = {
             AnlaTopBar(
                 title = stringResource(R.string.settings_title),
@@ -114,6 +174,64 @@ fun SettingsScreen(
                         selected = themeMode == AppThemeMode.DARK,
                         onSelect = { onSelectThemeMode(AppThemeMode.DARK) }
                     )
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(AnlaCorners.Md),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(AnlaSpacing.Lg),
+                    verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_history_title),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onBackground,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_history_desc),
+                        fontSize = 13.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        lineHeight = 19.sp
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_history_count, historyCount),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onBackground
+                    )
+                    if (historyCount > 0) {
+                        OutlinedButton(
+                            onClick = { showClearDialog = true },
+                            enabled = !isClearingHistory,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(AnlaCorners.Sm),
+                            border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.75f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.error)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_history_clear_cta),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.settings_history_empty_note),
+                            fontSize = 12.sp,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 

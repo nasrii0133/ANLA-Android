@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthUser
+import com.nasrii0133.anla.history.DocumentHistoryItem
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.ui.components.AnlaActionCard
 import com.nasrii0133.anla.ui.components.AnlaCorners
@@ -59,6 +60,7 @@ import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
 import com.nasrii0133.anla.ui.components.AnlaQuotaCard
 import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.screens.documents.DocumentHistoryCard
 import com.nasrii0133.anla.viewmodel.AnalysisUiState
 
 @Composable
@@ -66,11 +68,14 @@ fun HomeScreen(
     currentUser: AuthUser?,
     quotaState: DocumentQuotaState,
     analysisState: AnalysisUiState,
+    recentHistoryItems: List<DocumentHistoryItem> = emptyList(),
     onScanWithCamera: () -> Unit,
     onPickFromGallery: () -> Unit,
     onPickFromFiles: () -> Unit,
     onOpenComparison: () -> Unit,
     onOpenAnalysisResult: () -> Unit,
+    onOpenHistoryItem: (Long) -> Unit = {},
+    onOpenAllDocuments: () -> Unit = {},
     onOpenPremium: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -356,20 +361,49 @@ fun HomeScreen(
             )
         }
 
-        // 5. Son Belgeler (kalıcı geçmiş henüz olmadığından dürüst boş durum)
+        // 5. Son Belgeler (kalıcı Room geçmişinden en güncel 3 belge)
         Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)) {
-            Text(
-                text = stringResource(R.string.home_recent_docs_title),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.onBackground,
-                modifier = Modifier.semantics { heading() }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.home_recent_docs_title),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onBackground,
+                    modifier = Modifier.semantics { heading() }
+                )
 
-            AnlaEmptyState(
-                title = stringResource(R.string.home_recent_docs_empty_title),
-                description = stringResource(R.string.home_recent_docs_empty_desc)
-            )
+                if (recentHistoryItems.isNotEmpty()) {
+                    TextButton(
+                        onClick = onOpenAllDocuments,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_recent_docs_see_all),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.tertiary
+                        )
+                    }
+                }
+            }
+
+            if (recentHistoryItems.isEmpty()) {
+                AnlaEmptyState(
+                    title = stringResource(R.string.home_recent_docs_empty_title),
+                    description = stringResource(R.string.home_recent_docs_empty_desc)
+                )
+            } else {
+                recentHistoryItems.forEach { item ->
+                    DocumentHistoryCard(
+                        item = item,
+                        onOpen = { onOpenHistoryItem(item.id) }
+                    )
+                }
+            }
         }
 
         // 6. ANLA bilgilendirme kartı

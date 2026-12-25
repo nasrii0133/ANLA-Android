@@ -43,11 +43,57 @@
 
     <!-- Belgeler Ekranı -->
     <string name="documents_title">Belgelerim</string>
-    <string name="documents_subtitle">Analiz ettiğiniz belgeler burada listelenecek</string>
-    <string name="documents_empty_title">Henüz belgeniz yok.</string>
-    <string name="documents_empty_desc">Bir belge taradığınızda veya analiz ettiğinizde burada görüntüleyebilirsiniz. Kalıcı belge geçmişi sonraki aşamada eklenecektir.</string>
-    <string name="documents_active_session_label">Aktif Oturum Belgesi (Geçici)</string>
-    <string name="documents_active_session_note">Bu belge yalnızca mevcut uygulama oturumunda bellekte tutulur; uygulama kapandığında sıfırlanır.</string>
+    <string name="documents_subtitle">Analiz edilen belgeleriniz cihazınızda saklanır</string>
+    <string name="documents_count_subtitle">%1$d kayıtlı belge • Çevrimdışı erişilebilir</string>
+    <string name="documents_empty_title">Henüz kayıtlı belgeniz yok.</string>
+    <string name="documents_empty_desc">Bir belgeyi analiz ettiğinizde veya hızlı özet oluşturduğunuzda sonucu burada kalıcı olarak saklanır ve çevrimdışı görüntülenebilir.</string>
+    <string name="documents_search_placeholder">Belge adına göre ara…</string>
+    <string name="documents_search_clear">Aramayı temizle</string>
+    <string name="documents_no_results_title">Eşleşen belge bulunamadı</string>
+    <string name="documents_no_results_desc">Arama ifadesini veya seçili belge türü filtresini değiştirerek tekrar deneyebilirsiniz.</string>
+    <string name="documents_clear_filters">Filtreleri Temizle</string>
+    <string name="documents_loading">Belge geçmişi yükleniyor…</string>
+    <string name="documents_error_title">Belge geçmişi yüklenemedi</string>
+    <string name="documents_filter_all">Tümü</string>
+    <string name="documents_filter_pdf">PDF</string>
+    <string name="documents_filter_word">Word</string>
+    <string name="documents_filter_txt">TXT</string>
+    <string name="documents_filter_image">Görsel</string>
+    <string name="documents_badge_ai">AI Analizi</string>
+    <string name="documents_badge_quick">Hızlı Özet</string>
+    <string name="documents_delete_action">Belgeyi sil</string>
+    <string name="documents_clear_all_action">Tümünü Temizle</string>
+    <string name="documents_delete_dialog_title">Belge geçmişten silinsin mi?</string>
+    <string name="documents_delete_dialog_message">\"%1$s\" belgesine ait yerel analiz kaydı ANLA geçmişinden kalıcı olarak silinecektir. Cihazınızdaki orijinal dosya veya fotoğraf silinmez ve ücretsiz belge kotanız değişmez.</string>
+    <string name="documents_delete_confirm">Sil</string>
+    <string name="documents_clear_all_dialog_title">Tüm belge geçmişi temizlensin mi?</string>
+    <string name="documents_clear_all_dialog_message">Bu işlem geri alınamaz. Yalnızca aktif kullanıcı kapsamındaki tüm yerel analiz kayıtları ANLA geçmişinden silinir. Cihazınızdaki orijinal dosyalar ve fotoğraflar silinmez; ücretsiz belge kotanız sıfırlanmaz.</string>
+    <string name="documents_clear_all_confirm">Tüm Geçmişi Sil</string>
+    <string name="documents_active_session_label">Aktif Oturum Belgesi</string>
+    <string name="documents_active_session_note">Aktif oturumda açık olan belgeye hızlıca dönebilirsiniz.</string>
+    <string name="documents_guest_scope_note">Misafir oturumu geçmişi • Yalnızca bu cihazda saklanır</string>
+    <string name="documents_account_scope_note">Hesap kapsamı yerel geçmişi • Yalnızca bu cihazda saklanır</string>
+
+    <!-- Belge Detay (Kayıtlı Geçmiş) Ekranı -->
+    <string name="history_detail_title">Kayıtlı Analiz</string>
+    <string name="history_detail_not_found_title">Kayıt bulunamadı</string>
+    <string name="history_detail_not_found_desc">Bu belge geçmişten silinmiş veya farklı bir kullanıcı hesabına ait olabilir.</string>
+    <string name="history_detail_back_to_list">Belgelerime Dön</string>
+    <string name="history_detail_analyzed_at">Analiz tarihi: %1$s</string>
+    <string name="history_detail_offline_badge">Cihazda kayıtlı • Çevrimdışı görüntülenir (ek kota veya AI isteği kullanmaz)</string>
+    <string name="history_detail_privacy_title">Gizlilik ve Kaynak Belge Notu</string>
+    <string name="history_detail_privacy_desc">ANLA, gizliliğinizi korumak amacıyla ham belge dosyasını, taranmış fotoğrafı ve tam OCR metnini veritabanında saklamaz. Kayıtlı özeti dinleyebilir, kopyalayabilir veya PDF olarak dışa aktarabilirsiniz; belge içi soru-cevap (RAG) veya yeniden tarama için orijinal belgeyi Tara ekranından yeniden seçebilirsiniz.</string>
+    <string name="history_detail_delete_cta">Geçmişten Sil</string>
+
+    <!-- Ana Sayfa Son Belgeler -->
+    <string name="home_recent_docs_see_all">Tümünü Gör</string>
+
+    <!-- Ayarlar Geçmiş Yönetimi -->
+    <string name="settings_history_title">Yerel Belge Geçmişi</string>
+    <string name="settings_history_desc">Analiz özetleri yalnızca bu cihazda saklanır ve bulut yedeğine dahil edilmez. Aktif oturum kapsamındaki tüm yerel geçmiş kayıtlarını buradan temizleyebilirsiniz.</string>
+    <string name="settings_history_count">Kayıtlı belge sayısı: %1$d</string>
+    <string name="settings_history_clear_cta">Tüm Belge Geçmişini Temizle</string>
+    <string name="settings_history_empty_note">Aktif oturumda temizlenecek kayıtlı belge bulunmuyor.</string>
 
     <!-- Profil Ekranı -->
     <string name="profile_title">Profil</string>
@@ -111,7 +157,7 @@
     <string name="auth_delete_account">Hesabı Sil</string>
     <string name="auth_deleting_account">Hesap siliniyor…</string>
     <string name="auth_delete_dialog_title">Hesabını silmek istiyor musun?</string>
-    <string name="auth_delete_dialog_message">Bu işlem Firebase hesabını kalıcı olarak siler ve geri alınamaz. Uygulamada bulut belge depolaması bulunmaz; cihazdaki yerel kota veya kaydettiğin PDF dosyaları otomatik silinmez.</string>
+    <string name="auth_delete_dialog_message">Bu işlem Firebase hesabını ve bu hesaba ait cihaz içi yerel belge geçmişini kalıcı olarak siler ve geri alınamaz. Uygulamada bulut belge depolaması bulunmaz; misafir geçmişi, yerel kota veya kaydettiğin PDF dosyaları otomatik silinmez.</string>
     <string name="auth_delete_confirm">Hesabımı Sil</string>
     <string name="auth_cancel">Vazgeç</string>
     <string name="auth_reauth_title">Yeniden Kimlik Doğrulama Gerekli</string>
