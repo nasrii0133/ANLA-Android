@@ -36,7 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.quota.DocumentQuotaState
-import com.nasrii0133.anla.quota.PLANNED_PREMIUM_MONTHLY_PRICE_TRY
+import com.nasrii0133.anla.subscription.SubscriptionCatalog
 
 @Composable
 fun PremiumPlanScreen(
@@ -244,8 +244,8 @@ fun PremiumPlanScreen(
                     }
 
                     Text(
-                        text = "Planlanan fiyat: $PLANNED_PREMIUM_MONTHLY_PRICE_TRY",
-                        fontSize = 15.sp,
+                        text = "Planlanan paketler: Plus (${SubscriptionCatalog.PLANNED_PLUS_PRICE_LABEL_TRY}) • Pro (${SubscriptionCatalog.PLANNED_PRO_PRICE_LABEL_TRY})",
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = colorScheme.tertiary
                     )
@@ -287,7 +287,7 @@ fun PremiumPlanScreen(
                         )
                     ) {
                         Text(
-                            text = "Premium Yakında Aktif Olacak ($PLANNED_PREMIUM_MONTHLY_PRICE_TRY)",
+                            text = "Plus / Pro Yakında Aktif Olacak",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.onSecondary

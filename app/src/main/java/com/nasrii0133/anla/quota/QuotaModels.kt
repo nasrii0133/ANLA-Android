@@ -1,11 +1,28 @@
 package com.nasrii0133.anla.quota
 
-const val FREE_PLAN_DOCUMENT_LIMIT = 5
-const val PLANNED_PREMIUM_MONTHLY_PRICE_TRY = "24,99 TL/ay"
+import com.nasrii0133.anla.subscription.PlanTier
+import com.nasrii0133.anla.subscription.SubscriptionCatalog
 
+const val FREE_PLAN_DOCUMENT_LIMIT = SubscriptionCatalog.FREE_DOCUMENT_LIMIT
+
+/**
+ * Mevcut DataStore kota katmanıyla geriye dönük uyumu koruyan eski iki seviyeli enum.
+ * Yeni üyelik ve politika katmanı [PlanTier] (FREE / PLUS / PRO) kullanır.
+ */
 enum class SubscriptionTier {
     FREE,
-    PREMIUM
+    PREMIUM;
+
+    fun toPlanTier(): PlanTier = when (this) {
+        FREE -> PlanTier.FREE
+        PREMIUM -> PlanTier.PLUS
+    }
+}
+
+fun PlanTier.toLegacySubscriptionTier(): SubscriptionTier = when (this) {
+    PlanTier.FREE -> SubscriptionTier.FREE
+    PlanTier.PLUS,
+    PlanTier.PRO -> SubscriptionTier.PREMIUM
 }
 
 data class DocumentQuotaState(
