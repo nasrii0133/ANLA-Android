@@ -62,6 +62,7 @@ fun AnlaAppNavRoot(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val quotaState by viewModel.quotaState.collectAsStateWithLifecycle()
+    val entitlementQuotaState by viewModel.entitlementQuotaState.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentAuthUser.collectAsStateWithLifecycle()
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
@@ -190,7 +191,9 @@ fun AnlaAppNavRoot(
                     currentUser = currentUser,
                     quotaState = quotaState,
                     analysisState = analysisState,
+                    entitlementState = entitlementQuotaState,
                     recentHistoryItems = recentHistoryItems,
+                    onRetryQuota = { viewModel.refreshEntitlementAndQuota() },
                     onScanWithCamera = { onStartCameraScan(CaptureTarget.PRIMARY) },
                     onPickFromGallery = { onStartGalleryPick(CaptureTarget.PRIMARY) },
                     onPickFromFiles = { onStartFilePick(CaptureTarget.PRIMARY) },
@@ -215,6 +218,8 @@ fun AnlaAppNavRoot(
                 ScanScreen(
                     quotaState = quotaState,
                     analysisState = analysisState,
+                    entitlementState = entitlementQuotaState,
+                    onRetryQuota = { viewModel.refreshEntitlementAndQuota() },
                     onScanWithCamera = { onStartCameraScan(CaptureTarget.PRIMARY) },
                     onPickFromGallery = { onStartGalleryPick(CaptureTarget.PRIMARY) },
                     onPickFromFiles = { onStartFilePick(CaptureTarget.PRIMARY) },
@@ -286,6 +291,8 @@ fun AnlaAppNavRoot(
                 ProfileScreen(
                     currentUser = currentUser,
                     quotaState = quotaState,
+                    entitlementState = entitlementQuotaState,
+                    onRetryQuota = { viewModel.refreshEntitlementAndQuota() },
                     authUiState = authUiState,
                     onOpenLogin = {
                         viewModel.clearAuthMessages()
@@ -433,6 +440,7 @@ fun AnlaAppNavRoot(
             composable(AnlaRoutes.PREMIUM) {
                 PremiumPlanScreen(
                     quotaState = quotaState,
+                    entitlementState = entitlementQuotaState,
                     onBack = { navController.popBackStack() }
                 )
             }

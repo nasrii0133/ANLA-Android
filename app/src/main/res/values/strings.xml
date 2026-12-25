@@ -180,8 +180,11 @@
     <string name="settings_theme_light">Açık Tema</string>
     <string name="settings_theme_dark">Koyu Tema</string>
 
-    <!-- Kota -->
+    <!-- Kota ve Üyelik -->
     <string name="quota_title">Ücretsiz belge hakkı</string>
+    <string name="quota_loading_title">Kota bilgisi yükleniyor…</string>
+    <string name="quota_loading_hint">Yerel kullanım hakkınız kontrol ediliyor.</string>
+    <string name="quota_retry_action">Tekrar Dene</string>
     <string name="quota_same_doc_hint">Aynı belge tekrar işlendiğinde hak düşmez.</string>
-    <string name="quota_exhausted_hint">Yeni belge hakkınız doldu; önceki belgeler tekrar açılabilir.</string>
+    <string name="quota_exhausted_hint">Yeni belge hakkınız doldu; önceki belgeler ve kayıtlı geçmiş açılabilir.</string>
 </resources>

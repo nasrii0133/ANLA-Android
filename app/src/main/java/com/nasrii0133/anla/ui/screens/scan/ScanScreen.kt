@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.ui.components.AnlaActionCard
 import com.nasrii0133.anla.ui.components.AnlaCorners
 import com.nasrii0133.anla.ui.components.AnlaErrorState
@@ -57,7 +58,9 @@ fun ScanScreen(
     onPickFromFiles: () -> Unit,
     onOpenAnalysisResult: () -> Unit,
     onOpenPremium: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
+    onRetryQuota: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
@@ -87,6 +90,8 @@ fun ScanScreen(
 
         AnlaQuotaCard(
             quotaState = quotaState,
+            entitlementState = entitlementState,
+            onRetryQuota = onRetryQuota,
             onInspectPremium = onOpenPremium
         )
 

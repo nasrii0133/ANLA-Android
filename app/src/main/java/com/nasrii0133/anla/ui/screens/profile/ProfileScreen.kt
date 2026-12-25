@@ -67,6 +67,7 @@ import com.nasrii0133.anla.BuildConfig
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthUser
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.ui.components.AnlaCorners
 import com.nasrii0133.anla.ui.components.AnlaErrorState
 import com.nasrii0133.anla.ui.components.AnlaQuotaCard
@@ -91,7 +92,9 @@ fun ProfileScreen(
     onOpenPremium: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
+    onRetryQuota: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var showDeleteConfirmDialog by rememberSaveable { mutableStateOf(false) }
@@ -197,6 +200,8 @@ fun ProfileScreen(
         SectionTitle(text = stringResource(R.string.profile_section_quota))
         AnlaQuotaCard(
             quotaState = quotaState,
+            entitlementState = entitlementState,
+            onRetryQuota = onRetryQuota,
             onInspectPremium = onOpenPremium
         )
 

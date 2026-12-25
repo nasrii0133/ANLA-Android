@@ -36,22 +36,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
+import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.subscription.SubscriptionCatalog
 
+/**
+ * Faz 5.2 minimum entegrasyonu: gerçek [EntitlementQuotaUiState] durumunu gösterir.
+ *
+ * Planlanan fiyatlar yalnızca [SubscriptionCatalog] referans değerleridir;
+ * Faz 5.4'te Google Play Billing ProductDetails'ten dönen gerçek lokalize fiyatlarla değiştirilecektir.
+ * Kapsamlı görsel yeniden tasarım Faz 5.3'e bırakılmıştır.
+ */
 @Composable
 fun PremiumPlanScreen(
     quotaState: DocumentQuotaState,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState)
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var showComingSoonInfo by remember { mutableStateOf(false) }
 
-    val usedCount = quotaState.usedDocuments.coerceAtMost(quotaState.maxFreeDocuments)
-    val remainingCount = quotaState.remainingDocuments.coerceAtMost(quotaState.maxFreeDocuments)
-    val progress = if (quotaState.maxFreeDocuments > 0) {
-        usedCount.toFloat() / quotaState.maxFreeDocuments.toFloat()
-    } else {
-        0f
+    val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
+    val usedCount = entitlementState.usedDocuments.coerceIn(0, maxDocs)
+    val remainingCount = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
+    val progress = entitlementState.progressFraction
+    val activePlanLabel = when (entitlementState.activePlan) {
+        PlanTier.FREE -> "Ücretsiz"
+        PlanTier.PLUS -> "Plus"
+        PlanTier.PRO -> "Pro"
     }
 
     Scaffold(
@@ -125,13 +137,17 @@ fun PremiumPlanScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Mevcut Plan: Ücretsiz",
+                            text = "Mevcut Plan: $activePlanLabel",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "$usedCount / ${quotaState.maxFreeDocuments} belge",
+                            text = if (entitlementState.isLoading) {
+                                "Yükleniyor…"
+                            } else {
+                                "$usedCount / $maxDocs belge"
+                            },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.onPrimaryContainer
@@ -140,22 +156,40 @@ fun PremiumPlanScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp),
-                        color = if (quotaState.isQuotaExhausted) colorScheme.error else colorScheme.primary,
-                        trackColor = colorScheme.surface.copy(alpha = 0.65f)
-                    )
+                    if (entitlementState.isLoading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            color = colorScheme.primary,
+                            trackColor = colorScheme.surface.copy(alpha = 0.65f)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            color = if (entitlementState.isQuotaExhausted) colorScheme.error else colorScheme.primary,
+                            trackColor = colorScheme.surface.copy(alpha = 0.65f)
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = if (quotaState.isQuotaExhausted) {
-                            "Ücretsiz 5 farklı belge işleme hakkınız doldu. Daha önce işlediğiniz belgeleri galeriden tekrar açmaya devam edebilirsiniz."
-                        } else {
-                            "Kalan ücretsiz belge hakkınız: $remainingCount / ${quotaState.maxFreeDocuments}. Aynı belgeyi tekrar işlediğinizde ek hak düşmez."
+                        text = when {
+                            entitlementState.isLoading ->
+                                "Yerel ücretsiz kullanım kotanız yükleniyor…"
+
+                            entitlementState.errorMessage != null ->
+                                entitlementState.errorMessage
+
+                            entitlementState.isQuotaExhausted ->
+                                "Ücretsiz $maxDocs farklı belge işleme hakkınız doldu. Daha önce işlediğiniz belgeleri ve kayıtlı geçmişinizi açmaya devam edebilirsiniz."
+
+                            else ->
+                                "Kalan ücretsiz belge hakkınız: $remainingCount / $maxDocs. Aynı belgeyi tekrar işlediğinizde ek hak düşmez."
                         },
                         fontSize = 13.sp,
                         color = colorScheme.onPrimaryContainer,
@@ -253,14 +287,14 @@ fun PremiumPlanScreen(
                     Spacer(modifier = Modifier.height(2.dp))
 
                     Text(
-                        text = "Mevcut özelliklerle hedeflenen kullanım:",
+                        text = "Planlanan üyelik seçenekleri (henüz satın alınabilir değil):",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = colorScheme.onBackground
                     )
-                    PlanBullet("5 belge sınırı olmadan sınırsız yeni belge işleme (planlanan)")
-                    PlanBullet("Gemini AI analiz, Belgeye Soru Sor (RAG) ve İki Belge Karşılaştırma erişimi")
-                    PlanBullet("PDF dışa aktarma, panoya kopyalama ve Türkçe sesli okuma (TTS)")
+                    PlanBullet("ANLA Plus (${SubscriptionCatalog.PLANNED_PLUS_PRICE_LABEL_TRY} — planlanan): Aylık ${SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT} benzersiz belge, Google/e-posta hesabı ile")
+                    PlanBullet("ANLA Pro (${SubscriptionCatalog.PLANNED_PRO_PRICE_LABEL_TRY} — planlanan): Sınırsız belge analizi (teknik adil kullanım koşullarına tabi)")
+                    PlanBullet("Gemini AI analiz, Belgeye Soru Sor (RAG), İki Belge Karşılaştırma ve yerel belge geçmişi")
 
                     Spacer(modifier = Modifier.height(2.dp))
 

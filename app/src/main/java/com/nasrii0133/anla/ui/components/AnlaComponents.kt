@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.navigation.BottomNavigationItem
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.tts.TtsPlaybackState
 import com.nasrii0133.anla.tts.TtsUiState
 
@@ -256,13 +257,15 @@ fun AnlaActionCard(
 fun AnlaQuotaCard(
     quotaState: DocumentQuotaState,
     onInspectPremium: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
+    onRetryQuota: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val maxDocs = quotaState.maxFreeDocuments.coerceAtLeast(1)
-    val remaining = quotaState.remainingDocuments.coerceIn(0, maxDocs)
-    val used = quotaState.usedDocuments.coerceIn(0, maxDocs)
-    val progress = used.toFloat() / maxDocs.toFloat()
+    val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
+    val remaining = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
+    val progress = entitlementState.progressFraction
+    val isExhausted = !entitlementState.isLoading && entitlementState.isQuotaExhausted
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -270,7 +273,7 @@ fun AnlaQuotaCard(
         color = colorScheme.primaryContainer,
         border = BorderStroke(
             width = 1.dp,
-            color = if (quotaState.isQuotaExhausted) {
+            color = if (isExhausted || entitlementState.errorMessage != null) {
                 colorScheme.error.copy(alpha = 0.6f)
             } else {
                 colorScheme.primary.copy(alpha = 0.25f)
@@ -295,7 +298,11 @@ fun AnlaQuotaCard(
                         color = colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
                     Text(
-                        text = "Kalan: $remaining / $maxDocs belge",
+                        text = if (entitlementState.isLoading) {
+                            stringResource(R.string.quota_loading_title)
+                        } else {
+                            "Kalan: $remaining / $maxDocs belge"
+                        },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = colorScheme.onPrimaryContainer
@@ -318,28 +325,60 @@ fun AnlaQuotaCard(
 
             Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
 
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = if (quotaState.isQuotaExhausted) colorScheme.error else colorScheme.primary,
-                trackColor = colorScheme.surface.copy(alpha = 0.6f)
-            )
+            if (entitlementState.isLoading) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.surface.copy(alpha = 0.6f)
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = if (isExhausted) colorScheme.error else colorScheme.primary,
+                    trackColor = colorScheme.surface.copy(alpha = 0.6f)
+                )
+            }
 
             Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
 
             Text(
-                text = if (quotaState.isQuotaExhausted) {
-                    stringResource(R.string.quota_exhausted_hint)
-                } else {
-                    stringResource(R.string.quota_same_doc_hint)
+                text = when {
+                    entitlementState.isLoading -> stringResource(R.string.quota_loading_hint)
+                    entitlementState.errorMessage != null -> entitlementState.errorMessage
+                    isExhausted -> stringResource(R.string.quota_exhausted_hint)
+                    else -> stringResource(R.string.quota_same_doc_hint)
                 },
                 fontSize = 12.sp,
-                color = colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                color = if (entitlementState.errorMessage != null) {
+                    colorScheme.error
+                } else {
+                    colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
+                },
                 lineHeight = 17.sp
             )
+
+            if (entitlementState.errorMessage != null && onRetryQuota != null) {
+                Spacer(modifier = Modifier.height(AnlaSpacing.Xs))
+                TextButton(
+                    onClick = onRetryQuota,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.quota_retry_action),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.tertiary
+                    )
+                }
+            }
         }
     }
 }

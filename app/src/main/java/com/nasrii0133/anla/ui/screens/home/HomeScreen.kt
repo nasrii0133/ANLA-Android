@@ -54,6 +54,7 @@ import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthUser
 import com.nasrii0133.anla.history.DocumentHistoryItem
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.ui.components.AnlaActionCard
 import com.nasrii0133.anla.ui.components.AnlaCorners
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
@@ -68,7 +69,9 @@ fun HomeScreen(
     currentUser: AuthUser?,
     quotaState: DocumentQuotaState,
     analysisState: AnalysisUiState,
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
     recentHistoryItems: List<DocumentHistoryItem> = emptyList(),
+    onRetryQuota: (() -> Unit)? = null,
     onScanWithCamera: () -> Unit,
     onPickFromGallery: () -> Unit,
     onPickFromFiles: () -> Unit,
@@ -253,6 +256,8 @@ fun HomeScreen(
         // 3. Gerçek ücretsiz kota kartı
         AnlaQuotaCard(
             quotaState = quotaState,
+            entitlementState = entitlementState,
+            onRetryQuota = onRetryQuota,
             onInspectPremium = onOpenPremium
         )
 
