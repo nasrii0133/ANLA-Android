@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { deleteApp, getApps, initializeApp } from "firebase-admin/app";
+import { getFirestore, Firestore } from "firebase-admin/firestore";
+import {
+  CostGuardConfig,
+  DEFAULT_COST_GUARD_CONFIG
+} from "../src/config/costGuardConfig";
+import { utcDayKey } from "../src/cost/tokenBudget";
+import { GatewayError } from "../src/errors/gatewayErrors";
+import { AnalysisGatewayService } from "../src/gateway/analysisGatewayService";
+import { FirestoreReservationStore } from "../src/operations/reservationService";
+import { MockGeminiProvider } from "../src/providers/aiProvider";
+
+/**
+ * ANLA Firebase Local Emulator Entegrasyon, Eşzamanlılık (Race Condition),
+ * Auth Emulator ve Functions Emulator Uçtan Uca Test Paketi (Faz 5.4).
+ *
+ * KESİN GÜVENLİK:
+ * - Yalnızca yerel emulator host'ları (127.0.0.1) ve demo-anla-local proje kimliği ile çalışır.
+ * - Gerçek production projesi anla-f9e70'e ASLA bağlanmaz.
+ * - Gerçek Gemini API çağrısı yapılmaz (MockGeminiProvider).
+ */
+const DEMO_PROJECT_ID = "demo-anla-local";
+const APP_NAME = "anla-emulator-integration-test";
+
+async function clearFirestoreEmulator(): Promise<void> {
+  const host = process.env.FIRESTORE_EMULATOR_HOST;
+  assert.ok(host, "FIRESTORE_EMULATOR_HOST tanımlı olmalı");
+  const url = `http://${host}/emulator/v1/projects/${DEMO_PROJECT_ID}/databases/(default)/documents`;
+  const res = await fetch(url, { method: "DELETE" });
+  assert.equal(res.status, 200, "Firestore Emulator temizleme başarısız");
+}
+
+async function createAuthEmulatorUser(email: string, password: string): Promise<{ localId: string; idToken: string }> {
+  const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  assert.ok(authHost, "FIREBASE_AUTH_EMULATOR_HOST tanımlı olmalı");
+  const url = `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-emulator-api-key`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, returnSecureToken: true })
+  });
+  const body = (await res.json()) as { localId?: string; idToken?: string; error?: unknown };
+  assert.equal(res.status, 200, `Auth Emulator kullanıcı oluşturma hatası: ${JSON.stringify(body)}`);
+  assert.ok(body.localId && body.idToken);
+  return { localId: body.localId, idToken: body.idToken };
+}
+
+async function callFunctionsEmulator(
+  functionName: string,
+  data: Record<string, unknown>,
+  idToken?: string
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const url = `http://127.0.0.1:5001/${DEMO_PROJECT_ID}/europe-west1/${functionName}`;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ data })
+  });
+  const body = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, body };
+}
+
+function makeConfig(overrides: Partial<CostGuardConfig> = {}): CostGuardConfig {
+  return {
+    ...DEFAULT_COST_GUARD_CONFIG,
+    maxRequestsPerMinutePerUser: 50,
+    maxDailyRequestsPerUser: 100,
+    maxGlobalDailyRequests: 500,
+    ...overrides
+  };
+}
+
+describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-anla-local)", () => {
+  let db: Firestore;
+
+  before(() => {
+    assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "FIRESTORE_EMULATOR_HOST gerekli");
+    assert.ok(process.env.FIREBASE_AUTH_EMULATOR_HOST, "FIREBASE_AUTH_EMULATOR_HOST gerekli");
+    const app = initializeApp({ projectId: DEMO_PROJECT_ID }, APP_NAME);
+    db = getFirestore(app);
+  });
+
+  beforeEach(async () => {
+    await clearFirestoreEmulator();
+  });
+
+  after(async () => {
+    for (const app of getApps()) {
+      if (app.name === APP_NAME) {
+        await deleteApp(app);
+      }
+    }
+  });
+
+  it("Auth Emulator + Functions Emulator uçtan uca: yetkisiz istek reddedilir, yetkili kullanıcı mock analiz alır", async () => {
+    // 1. Oturumsuz çağrı reddedilmeli (401 UNAUTHENTICATED)
+    const unauthRes = await callFunctionsEmulator("getQuotaStatusGateway", {});
+    assert.notEqual(unauthRes.status, 200);
+
+    // 2. Auth Emulator'da sentetik test kullanıcısı oluştur
+    const alice = await createAuthEmulatorUser(
+      `alice_${Date.now()}@anla.local`,
+      "TestPass123!"
+    );
+
+    // 3. Yetkili getQuotaStatusGateway -> FREE 0/5
+    const quotaRes = await callFunctionsEmulator("getQuotaStatusGateway", {}, alice.idToken);
+    assert.equal(quotaRes.status, 200, `Beklenen 200, gelen: ${JSON.stringify(quotaRes.body)}`);
+    const quotaResult = quotaRes.body.result as Record<string, unknown>;
+    assert.equal(quotaResult.uid, alice.localId);
+    assert.equal(quotaResult.planTier, "FREE");
+    assert.equal(quotaResult.consumedUniqueDocuments, 0);
+    assert.equal(quotaResult.remainingUniqueDocuments, 5);
+
+    // 4. Yetkili analyzeDocumentGateway -> MockGeminiProvider (0 gerçek Gemini çağrısı)
+    const analyzeRes = await callFunctionsEmulator(
+      "analyzeDocumentGateway",
+      {
+        operationId: `op_fn_emu_${Date.now()}`,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Kira sözleşmesi aylık 20.000 TL ve 12 ay sürelidir."
+      },
+      alice.idToken
+    );
+    assert.equal(analyzeRes.status, 200, `Beklenen 200, gelen: ${JSON.stringify(analyzeRes.body)}`);
+    const analyzeResult = analyzeRes.body.result as Record<string, unknown>;
+    assert.equal(analyzeResult.status, "COMPLETED");
+    assert.equal(analyzeResult.provider, "MOCK_GEMINI_EMULATOR");
+    const updatedQuota = analyzeResult.quotaSnapshot as Record<string, unknown>;
+    assert.equal(updatedQuota.consumedUniqueDocuments, 1);
+    assert.equal(updatedQuota.remainingUniqueDocuments, 4);
+
+    // 5. İstemci premium spoofing Functions Emulator üzerinden de reddedilir
+    const spoofRes = await callFunctionsEmulator(
+      "analyzeDocumentGateway",
+      {
+        operationId: `op_fn_spoof_${Date.now()}`,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Sahte premium denemesi",
+        planTier: "PRO"
+      },
+      alice.idToken
+    );
+    assert.notEqual(spoofRes.status, 200);
+  });
+
+  it("Concurrency 1-2: Aynı belge için eşzamanlı 2 ve 10 istek -> en fazla 1 belge hakkı tüketilir", async () => {
+    const now = Date.now();
+    const cfg = makeConfig({ maxConcurrentPerUser: 1 });
+    const store = new FirestoreReservationStore(db, cfg);
+    // Gerçek in-flight çakışmayı görmek için provider süresi Firestore transaction retry aralığından uzun tutulur
+    const provider = new MockGeminiProvider("SUCCESS", 2_200);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+    const auth = { uid: "race_same_2", appCheckVerified: true };
+
+    const twoResults = await Promise.allSettled([
+      service.analyzeDocument(auth, {
+        operationId: "op_race_same_2_a1",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Aynı belge eşzamanlı 2 istek metni"
+      }),
+      service.analyzeDocument(auth, {
+        operationId: "op_race_same_2_b2",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Aynı belge eşzamanlı 2 istek metni"
+      })
+    ]);
+    assert.equal(twoResults.filter((r) => r.status === "fulfilled").length, 1);
+    assert.equal(twoResults.filter((r) => r.status === "rejected").length, 1);
+    assert.equal((await service.getQuotaStatus(auth)).consumedUniqueDocuments, 1);
+
+    // Aynı belge için eşzamanlı 10 istek (Firestore retry serileştirmesi olsa bile benzersiz belge hakkı YALNIZCA 1!)
+    const auth10 = { uid: "race_same_10", appCheckVerified: true };
+    const provider10 = new MockGeminiProvider("SUCCESS", 2_200);
+    const service10 = new AnalysisGatewayService(store, provider10, cfg, () => now);
+    const tenResults = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, idx) =>
+        service10.analyzeDocument(auth10, {
+          operationId: `op_race_same10_${String(idx).padStart(2, "0")}`,
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Aynı belge eşzamanlı 10 istek metni"
+        })
+      )
+    );
+    const fulfilled10 = tenResults.filter((r) => r.status === "fulfilled").length;
+    assert.ok(fulfilled10 >= 1, "En az 1 istek başarılı olmalı");
+    const snap10 = await service10.getQuotaStatus(auth10);
+    assert.equal(snap10.consumedUniqueDocuments, 1);
+    assert.equal(snap10.remainingUniqueDocuments, 4);
+  });
+
+  it("Concurrency 3-4: Farklı belgeler için eşzamanlı 2 ve 10 istek -> 5 belge kotası ASLA aşılmaz", async () => {
+    const now = Date.now();
+    const cfg = makeConfig({ maxConcurrentPerUser: 1 });
+    const store = new FirestoreReservationStore(db, cfg);
+    const provider = new MockGeminiProvider("SUCCESS", 2_200);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+    const auth = { uid: "race_diff_2", appCheckVerified: true };
+
+    const twoDiff = await Promise.allSettled([
+      service.analyzeDocument(auth, {
+        operationId: "op_race_diff_2_a1",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Farklı belge A"
+      }),
+      service.analyzeDocument(auth, {
+        operationId: "op_race_diff_2_b2",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Farklı belge B"
+      })
+    ]);
+    assert.equal(twoDiff.filter((r) => r.status === "fulfilled").length, 1);
+    assert.equal((await service.getQuotaStatus(auth)).consumedUniqueDocuments, 1);
+
+    // 10 farklı belge eşzamanlı -> Firestore transaction retry'ları serileştirse bile EN FAZLA 5 belge tüketilebilir!
+    const auth10 = { uid: "race_diff_ten", appCheckVerified: true };
+    const provider10 = new MockGeminiProvider("SUCCESS", 40);
+    const service10 = new AnalysisGatewayService(store, provider10, cfg, () => now);
+    const tenDiff = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, idx) =>
+        service10.analyzeDocument(auth10, {
+          operationId: `op_race_diff10_${String(idx).padStart(2, "0")}`,
+          operationType: "DOCUMENT_ANALYSIS",
+          text: `Farklı belge numara ${idx}`
+        })
+      )
+    );
+    const fulfilledCount = tenDiff.filter((r) => r.status === "fulfilled").length;
+    assert.ok(fulfilledCount >= 1 && fulfilledCount <= 5, `Beklenen 1..5, gelen: ${fulfilledCount}`);
+    const snap = await service10.getQuotaStatus(auth10);
+    assert.equal(snap.consumedUniqueDocuments, fulfilledCount);
+    assert.ok(snap.consumedUniqueDocuments <= 5);
+    assert.ok(snap.remainingUniqueDocuments >= 0);
+  });
+
+  it("Concurrency 5-6: Son belge hakkı (4/5 dolu) varken eşzamanlı 2 ve 10 farklı belge -> asla 5'i aşmaz", async () => {
+    const now = Date.now();
+    const cfg = makeConfig({ maxConcurrentPerUser: 10, maxRequestsPerMinutePerUser: 50 });
+    const store = new FirestoreReservationStore(db, cfg);
+    const provider = new MockGeminiProvider("SUCCESS", 20);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // Önce 4 benzersiz belge tüket
+    const auth = { uid: "race_last_slot", appCheckVerified: true };
+    for (let i = 1; i <= 4; i++) {
+      await service.analyzeDocument(auth, {
+        operationId: `op_seed_slot_${i}_123`,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: `Ön dolum benzersiz belge ${i}`
+      });
+    }
+    assert.equal((await service.getQuotaStatus(auth)).remainingUniqueDocuments, 1);
+
+    // Son 1 hak için 10 farklı belgeyi gerçek paralel Firestore transaction ile gönder
+    const strictCfg = makeConfig({ maxConcurrentPerUser: 1 });
+    const strictStore = new FirestoreReservationStore(db, strictCfg);
+    const strictProvider = new MockGeminiProvider("SUCCESS", 30);
+    const strictService = new AnalysisGatewayService(strictStore, strictProvider, strictCfg, () => now);
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, idx) =>
+        strictService.analyzeDocument(auth, {
+          operationId: `op_last_slot_${String(idx).padStart(2, "0")}_1`,
+          operationType: "DOCUMENT_ANALYSIS",
+          text: `Son hak yarışan belge ${idx}`
+        })
+      )
+    );
+
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+    const finalQuota = await strictService.getQuotaStatus(auth);
+    assert.equal(finalQuota.consumedUniqueDocuments, 5);
+    assert.equal(finalQuota.remainingUniqueDocuments, 0);
+  });
+
+  it("Concurrency 7-8 & Idempotency: Aynı operationId eşzamanlı istekte YALNIZCA 1 provider çağrısı ve farklı payload conflict", async () => {
+    const now = Date.now();
+    const cfg = makeConfig({ maxConcurrentPerUser: 5 });
+    const store = new FirestoreReservationStore(db, cfg);
+    const provider = new MockGeminiProvider("SUCCESS", 40);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+    const auth = { uid: "race_idem_user", appCheckVerified: true };
+
+    const sameOpId = "op_concurrent_idem_1";
+    const parallelSameOp = await Promise.allSettled([
+      service.analyzeDocument(auth, {
+        operationId: sameOpId,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "İdempotent belge içeriği"
+      }),
+      service.analyzeDocument(auth, {
+        operationId: sameOpId,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "İdempotent belge içeriği"
+      })
+    ]);
+
+    // Firestore retry serileştirse bile provider YALNIZCA 1 kez çağrılmalı (2. ya OPERATION_IN_PROGRESS ya reusedExistingResult=true)
+    const freshFulfilled = parallelSameOp.filter(
+      (r) => r.status === "fulfilled" && r.value.reusedExistingResult === false
+    ).length;
+    assert.equal(freshFulfilled, 1);
+    assert.equal(provider.callCount, 1);
+
+    // Tamamlandıktan sonra aynı operationId -> ikinci provider çağrısı OLMADAN reusedExistingResult = true
+    const replay = await service.analyzeDocument(auth, {
+      operationId: sameOpId,
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "İdempotent belge içeriği"
+    });
+    assert.equal(replay.reusedExistingResult, true);
+    assert.equal(provider.callCount, 1);
+
+    // Aynı operationId farklı payload -> IDEMPOTENCY_CONFLICT
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(auth, {
+          operationId: sameOpId,
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Değiştirilmiş farklı belge içeriği"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "IDEMPOTENCY_CONFLICT"
+    );
+  });
+
+  it("Concurrency 14 & Multi-user: Global günlük limitin son hakkı için farklı kullanıcıların yarışı", async () => {
+    const now = Date.now();
+    const dayKey = utcDayKey(now);
+    // Global günlük limiti 10, başlangıçta 9 kullanılmış olarak ayarla (son 1 global hak!)
+    await db.collection("systemConfig").doc("aiControl").set({
+      aiEnabled: true,
+      freeAnalysisEnabled: true,
+      premiumAnalysisEnabled: false,
+      maintenanceMode: false,
+      maxGlobalDailyRequests: 10,
+      maxGlobalDailyTokens: 500_000,
+      updatedAtMs: now
+    });
+    await db.collection("systemUsage").doc(dayKey).set({
+      dayKeyUtc: dayKey,
+      totalRequests: 9,
+      totalInputTokens: 9000,
+      totalOutputTokens: 2000,
+      totalThinkingTokens: 0,
+      totalTokens: 11000,
+      updatedAtMs: now
+    });
+
+    const cfg = makeConfig({ maxGlobalDailyRequests: 10 });
+    const store = new FirestoreReservationStore(db, cfg);
+    const provider = new MockGeminiProvider("SUCCESS", 0);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // İlk kullanıcı son global hakkı tüketir
+    const ok1 = await service.analyzeDocument(
+      { uid: "global_user_1", appCheckVerified: true },
+      {
+        operationId: "op_global_last_01",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Son global hak belgesi"
+      }
+    );
+    assert.equal(ok1.status, "COMPLETED");
+
+    // İkinci kullanıcı global limit dolduğu için GLOBAL_LIMIT_EXCEEDED alır ve 0 provider çağrısı gider
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "global_user_2", appCheckVerified: true },
+          {
+            operationId: "op_global_over_02",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Limiti aşan ikinci kullanıcı belgesi"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "GLOBAL_LIMIT_EXCEEDED"
+    );
+    assert.equal(provider.callCount, 1);
+
+    // Farklı kullanıcılar arası kota izolasyonu doğrulaması
+    const u1Quota = await service.getQuotaStatus({ uid: "global_user_1", appCheckVerified: true });
+    const u2Quota = await service.getQuotaStatus({ uid: "global_user_2", appCheckVerified: true });
+    assert.equal(u1Quota.consumedUniqueDocuments, 1);
+    assert.equal(u2Quota.consumedUniqueDocuments, 0);
+  });
+
+  it("Firestore Emulator üzerinde süresi dolmuş (expired) rezervasyon kurtarılır ve yeni işlem açılır", async () => {
+    let now = Date.now();
+    const cfg = makeConfig({ reservationTtlMs: 90_000 });
+    const store = new FirestoreReservationStore(db, cfg);
+    const auth = { uid: "stale_emu_user", appCheckVerified: true };
+
+    await store.reserveAtomically({
+      uid: auth.uid,
+      operationId: "op_stale_emu_0001",
+      operationType: "DOCUMENT_ANALYSIS",
+      requestFingerprint: "req_fp_stale_emu",
+      documentFingerprint: "a".repeat(64),
+      clientReportedHash: null,
+      estimatedInputTokens: 600,
+      providerName: "MOCK_GEMINI_EMULATOR",
+      modelName: cfg.economicModel,
+      nowMs: now
+    });
+
+    // TTL dolmadan yeni işlem reddedilir
+    const provider = new MockGeminiProvider("SUCCESS");
+    const serviceBeforeExpiry = new AnalysisGatewayService(store, provider, cfg, () => now + 30_000);
+    await assert.rejects(
+      () =>
+        serviceBeforeExpiry.analyzeDocument(auth, {
+          operationId: "op_before_expiry_2",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "TTL dolmadan gelen istek"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "RATE_LIMITED"
+    );
+
+    // TTL (90s) geçtikten sonra otomatik kurtarılır ve yeni işlem başarıyla tamamlanır
+    now += 95_000;
+    const serviceAfterExpiry = new AnalysisGatewayService(store, provider, cfg, () => now);
+    const ok = await serviceAfterExpiry.analyzeDocument(auth, {
+      operationId: "op_after_expiry_03",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "TTL sonrası yeni analiz belgesi"
+    });
+    assert.equal(ok.status, "COMPLETED");
+    assert.equal(ok.quotaSnapshot.consumedUniqueDocuments, 1);
+
+    const oldOpSnap = await db.collection("userOperations").doc("op_stale_emu_0001").get();
+    assert.equal(oldOpSnap.data()?.status, "EXPIRED");
+  });
+});

@@ -8,31 +8,37 @@ import {
   initializeTestEnvironment,
   RulesTestEnvironment
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
 
 /**
- * ANLA Firestore Security Rules Emülatör Test Paketi (Faz 5.3).
+ * ANLA Firestore Security Rules Gerçek Emülatör Test Paketi (Faz 5.4 — 16 Senaryo).
  *
- * ÇALIŞTIRMA KOŞULU:
- * Yalnızca yerel Firestore Emulator (demo-anla-local) ile çalıştırılır.
- * Production Firebase projesine asla bağlanmaz.
+ * GÜVENLİK:
+ * Yalnızca yerel Firestore Emulator (demo-anla-local) üzerinde çalışır.
+ * Gerçek production projesi anla-f9e70'e ASLA bağlanmaz.
  */
 const EMULATOR_PROJECT_ID = "demo-anla-local";
 
-describe("ANLA Firestore Security Rules (Emulator Only)", () => {
+describe("ANLA Firestore Security Rules — 16 Senaryo (Gerçek Emülatör)", () => {
   let testEnv: RulesTestEnvironment;
 
   before(async () => {
-    if (!process.env.FIRESTORE_EMULATOR_HOST) {
+    const host = process.env.FIRESTORE_EMULATOR_HOST;
+    if (!host) {
       throw new Error(
         "EMULATOR NOT AVAILABLE: FIRESTORE_EMULATOR_HOST tanımlı değil. Bu test yalnızca yerel Firestore Emulator ile çalıştırılır."
       );
     }
 
+    const [hostname, portRaw] = host.split(":");
+    const port = Number(portRaw);
     const rulesPath = resolve(__dirname, "../../..", "firestore.rules");
+
     testEnv = await initializeTestEnvironment({
       projectId: EMULATOR_PROJECT_ID,
       firestore: {
+        host: hostname,
+        port,
         rules: readFileSync(rulesPath, "utf8")
       }
     });
@@ -53,6 +59,10 @@ describe("ANLA Firestore Security Rules (Emulator Only)", () => {
         tier: "FREE",
         status: "NONE"
       });
+      await setDoc(doc(adminDb, "userDocumentFingerprints/alice/items/fp_hash_1"), {
+        uid: "alice",
+        fingerprint: "fp_hash_1"
+      });
       await setDoc(doc(adminDb, "userOperations/op_alice_1"), {
         operationId: "op_alice_1",
         uid: "alice",
@@ -60,9 +70,14 @@ describe("ANLA Firestore Security Rules (Emulator Only)", () => {
       });
       await setDoc(doc(adminDb, "systemConfig/aiControl"), {
         aiEnabled: true,
-        maintenanceMode: false
+        freeAnalysisEnabled: true,
+        premiumAnalysisEnabled: false,
+        maintenanceMode: false,
+        maxGlobalDailyRequests: 100,
+        maxGlobalDailyTokens: 500_000
       });
       await setDoc(doc(adminDb, "systemUsage/2026-12-25"), {
+        dayKeyUtc: "2026-12-25",
         totalRequests: 10
       });
     });
@@ -72,56 +87,126 @@ describe("ANLA Firestore Security Rules (Emulator Only)", () => {
     await testEnv?.cleanup();
   });
 
-  it("allows authenticated user to read own quota, entitlement, profile, and single operation", async () => {
-    const aliceDb = testEnv.authenticatedContext("alice").firestore();
-    await assertSucceeds(getDoc(doc(aliceDb, "users/alice")));
-    await assertSucceeds(getDoc(doc(aliceDb, "userQuotas/alice")));
-    await assertSucceeds(getDoc(doc(aliceDb, "userEntitlements/alice")));
-    await assertSucceeds(getDoc(doc(aliceDb, "userOperations/op_alice_1")));
-  });
-
-  it("denies other authenticated user from reading Alice's records", async () => {
-    const bobDb = testEnv.authenticatedContext("bob").firestore();
-    await assertFails(getDoc(doc(bobDb, "users/alice")));
-    await assertFails(getDoc(doc(bobDb, "userQuotas/alice")));
-    await assertFails(getDoc(doc(bobDb, "userEntitlements/alice")));
-    await assertFails(getDoc(doc(bobDb, "userOperations/op_alice_1")));
-  });
-
-  it("denies unauthenticated read and write across all collections", async () => {
+  it("1. Oturumsuz okuma reddedilir", async () => {
     const anonDb = testEnv.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(anonDb, "users/alice")));
     await assertFails(getDoc(doc(anonDb, "userQuotas/alice")));
+    await assertFails(getDoc(doc(anonDb, "userEntitlements/alice")));
     await assertFails(getDoc(doc(anonDb, "systemConfig/aiControl")));
-    await assertFails(setDoc(doc(anonDb, "userQuotas/anon"), { consumedUniqueDocuments: 0 }));
   });
 
-  it("denies client write to userQuotas, userEntitlements, userOperations, systemConfig, and systemUsage", async () => {
+  it("2. Oturumsuz yazma reddedilir", async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    await assertFails(setDoc(doc(anonDb, "users/anon"), { uid: "anon" }));
+    await assertFails(setDoc(doc(anonDb, "userQuotas/anon"), { consumedUniqueDocuments: 0 }));
+    await assertFails(setDoc(doc(anonDb, "systemConfig/aiControl"), { aiEnabled: false }));
+  });
+
+  it("3. Kullanıcının kendi kotasını değiştirmesi reddedilir (kendi kotasını okuyabilir)", async () => {
     const aliceDb = testEnv.authenticatedContext("alice").firestore();
-    await assertFails(
-      updateDoc(doc(aliceDb, "userQuotas/alice"), { consumedUniqueDocuments: 0 })
-    );
+    await assertSucceeds(getDoc(doc(aliceDb, "userQuotas/alice")));
+    await assertFails(updateDoc(doc(aliceDb, "userQuotas/alice"), { consumedUniqueDocuments: 0 }));
+    await assertFails(deleteDoc(doc(aliceDb, "userQuotas/alice")));
+  });
+
+  it("4. Başkasının kotasını okuması reddedilir", async () => {
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    await assertFails(getDoc(doc(bobDb, "userQuotas/alice")));
+    await assertFails(getDoc(doc(bobDb, "users/alice")));
+    await assertFails(getDoc(doc(bobDb, "userEntitlements/alice")));
+  });
+
+  it("5. Başkasının kotasını değiştirmesi reddedilir", async () => {
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    await assertFails(updateDoc(doc(bobDb, "userQuotas/alice"), { consumedUniqueDocuments: 99 }));
+  });
+
+  it("6. Kendi premium durumunu değiştirmesi reddedilir (kendi entitlement'ını okuyabilir)", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertSucceeds(getDoc(doc(aliceDb, "userEntitlements/alice")));
     await assertFails(
       setDoc(doc(aliceDb, "userEntitlements/alice"), { tier: "PRO", status: "ACTIVE" })
     );
+  });
+
+  it("7. Başkasına premium yetkisi vermesi reddedilir", async () => {
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
     await assertFails(
-      updateDoc(doc(aliceDb, "userOperations/op_alice_1"), { status: "FAILED" })
-    );
-    await assertFails(
-      setDoc(doc(aliceDb, "systemConfig/aiControl"), { aiEnabled: true, maxGlobalDailyRequests: 999999 })
-    );
-    await assertFails(
-      setDoc(doc(aliceDb, "systemUsage/2026-12-25"), { totalRequests: 0 })
+      setDoc(doc(bobDb, "userEntitlements/alice"), { tier: "PLUS", status: "ACTIVE" })
     );
   });
 
-  it("denies client role spoofing or invalid field writes on users/{uid}", async () => {
+  it("8. Operation status değiştirmesi reddedilir (kendi tekil operation'ını okuyabilir)", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertSucceeds(getDoc(doc(aliceDb, "userOperations/op_alice_1")));
+    await assertFails(updateDoc(doc(aliceDb, "userOperations/op_alice_1"), { status: "FAILED" }));
+  });
+
+  it("9. İstemcinin yeni operation oluşturması reddedilir", async () => {
     const aliceDb = testEnv.authenticatedContext("alice").firestore();
     await assertFails(
-      updateDoc(doc(aliceDb, "users/alice"), { role: "admin", planTier: "PRO" })
+      setDoc(doc(aliceDb, "userOperations/op_forged_1"), {
+        operationId: "op_forged_1",
+        uid: "alice",
+        status: "COMPLETED"
+      })
     );
+  });
+
+  it("10. İstemcinin fingerprint eklemesi reddedilir", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertSucceeds(getDoc(doc(aliceDb, "userDocumentFingerprints/alice/items/fp_hash_1")));
     await assertFails(
-      setDoc(doc(aliceDb, "unknownCollection/doc1"), { hacked: true })
+      setDoc(doc(aliceDb, "userDocumentFingerprints/alice/items/fp_forged"), {
+        uid: "alice",
+        fingerprint: "fp_forged"
+      })
     );
-    assert.ok(true);
+  });
+
+  it("11. İstemcinin fingerprint silmesi reddedilir", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertFails(deleteDoc(doc(aliceDb, "userDocumentFingerprints/alice/items/fp_hash_1")));
+  });
+
+  it("12. İstemcinin global sayaç okuması ve değiştirmesi reddedilir", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertFails(getDoc(doc(aliceDb, "systemUsage/2026-12-25")));
+    await assertFails(updateDoc(doc(aliceDb, "systemUsage/2026-12-25"), { totalRequests: 0 }));
+  });
+
+  it("13. İstemcinin kill switch okuması ve değiştirmesi reddedilir", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertFails(getDoc(doc(aliceDb, "systemConfig/aiControl")));
+    await assertFails(updateDoc(doc(aliceDb, "systemConfig/aiControl"), { aiEnabled: true }));
+  });
+
+  it("14. İstemcinin maintenance mode değiştirmesi reddedilir", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertFails(
+      updateDoc(doc(aliceDb, "systemConfig/aiControl"), { maintenanceMode: false })
+    );
+  });
+
+  it("15. Yetkisiz toplu okuma (collection list) reddedilir", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    await assertFails(getDocs(collection(aliceDb, "userOperations")));
+    await assertFails(getDocs(collection(aliceDb, "userQuotas")));
+    await assertFails(getDocs(collection(aliceDb, "userEntitlements")));
+    await assertFails(getDocs(collection(aliceDb, "users")));
+  });
+
+  it("16. Admin/server bağlamı yetkili yazma/okuma işlemini amaçlanan biçimde gerçekleştirir", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, "userQuotas/server_user"), {
+        uid: "server_user",
+        consumedUniqueDocuments: 1,
+        remainingUniqueDocuments: 4
+      });
+      const snap = await getDoc(doc(adminDb, "userQuotas/server_user"));
+      assert.equal(snap.exists(), true);
+      assert.equal(snap.data()?.consumedUniqueDocuments, 1);
+    });
   });
 });

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DEFAULT_COST_GUARD_CONFIG } from "../src/config/costGuardConfig";
+import {
+  CostGuardConfig,
+  DEFAULT_COST_GUARD_CONFIG,
+  createDefaultAiControlDoc
+} from "../src/config/costGuardConfig";
 import { estimateInputTokens } from "../src/cost/tokenBudget";
 import { GatewayError } from "../src/errors/gatewayErrors";
 import { AnalysisGatewayService } from "../src/gateway/analysisGatewayService";
@@ -9,279 +13,638 @@ import {
   DisabledLiveGeminiProvider,
   MockGeminiProvider
 } from "../src/providers/aiProvider";
-import { computeServerDocumentFingerprint } from "../src/security/fingerprintPolicy";
+import {
+  computeServerDocumentFingerprint,
+  normalizeTextForFingerprint
+} from "../src/security/fingerprintPolicy";
+import { AnalysisRequestPayload } from "../src/shared/types";
 import { validateAnalysisRequest } from "../src/validation/requestValidator";
 
-const AUTH_OK = { uid: "user_test_1", appCheckVerified: true } as const;
+const AUTH_ALICE = { uid: "user_alice", appCheckVerified: true } as const;
+const AUTH_BOB = { uid: "user_bob", appCheckVerified: true } as const;
 
-describe("ANLA Server Gateway & Cost Guard Unit Tests (Faz 5.3)", () => {
-  it("validates payload fields and rejects empty or oversized input", () => {
-    assert.throws(
-      () =>
-        validateAnalysisRequest(
-          "user_1",
-          {
-            operationId: "short",
-            operationType: "DOCUMENT_ANALYSIS",
-            text: "Örnek belge metni"
-          },
-          DEFAULT_COST_GUARD_CONFIG
-        ),
-      (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
-    );
+function createTestConfig(overrides: Partial<CostGuardConfig> = {}): CostGuardConfig {
+  return {
+    ...DEFAULT_COST_GUARD_CONFIG,
+    maxRequestsPerMinutePerUser: 50,
+    maxDailyRequestsPerUser: 100,
+    maxGlobalDailyRequests: 500,
+    ...overrides
+  };
+}
 
-    assert.throws(
-      () =>
-        validateAnalysisRequest(
-          "user_1",
-          {
-            operationId: "op_valid_12345678",
-            operationType: "DOCUMENT_ANALYSIS",
-            text: "a".repeat(DEFAULT_COST_GUARD_CONFIG.maxInputChars + 1)
-          },
-          DEFAULT_COST_GUARD_CONFIG
-        ),
-      (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
-    );
-  });
-
-  it("blocks unauthenticated and missing App Check requests", async () => {
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, 1_700_000_000_000);
-    const provider = new MockGeminiProvider("SUCCESS");
-    const service = new AnalysisGatewayService(store, provider, DEFAULT_COST_GUARD_CONFIG);
-
-    await assert.rejects(
-      () =>
-        service.analyzeDocument(
-          { uid: "", appCheckVerified: true },
-          {
-            operationId: "op_unauth_123456",
-            operationType: "DOCUMENT_ANALYSIS",
-            text: "Kira sözleşmesi metni"
-          }
-        ),
-      (err: unknown) => err instanceof GatewayError && err.code === "UNAUTHENTICATED"
-    );
-
-    await assert.rejects(
-      () =>
-        service.analyzeDocument(
-          { uid: "user_1", appCheckVerified: false },
-          {
-            operationId: "op_noappcheck_1234",
-            operationType: "DOCUMENT_ANALYSIS",
-            text: "Kira sözleşmesi metni"
-          }
-        ),
-      (err: unknown) => err instanceof GatewayError && err.code === "APP_CHECK_FAILED"
-    );
-    assert.equal(provider.callCount, 0);
-  });
-
-  it("enforces global kill switch with zero AI provider calls", async () => {
-    const now = 1_700_000_000_000;
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, now);
-    store.aiControl = { ...store.aiControl, aiEnabled: false };
-    const provider = new MockGeminiProvider("SUCCESS");
-    const service = new AnalysisGatewayService(
-      store,
-      provider,
-      DEFAULT_COST_GUARD_CONFIG,
-      () => now
-    );
-
-    await assert.rejects(
-      () =>
-        service.analyzeDocument(AUTH_OK, {
-          operationId: "op_killswitch_1234",
-          operationType: "DOCUMENT_ANALYSIS",
-          text: "Elektrik faturası son ödeme tarihi 15.05.2026"
-        }),
-      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
-    );
-    assert.equal(provider.callCount, 0);
-  });
-
-  it("consumes 1 unique document slot per distinct document and reuses slot on repeat", async () => {
+describe("1. Sunucu Kota, Girdi Doğrulama ve Entitlement Testleri (Bölüm 9 & 20)", () => {
+  it("Test 1-5: Yeni kullanıcı başlangıç, 1. belge, aynı belge tekrar, 5. belge ve 6. belge engeli", async () => {
     let now = 1_700_000_000_000;
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, now);
+    const cfg = createTestConfig({ maxRequestsPerMinutePerUser: 10 });
+    const store = new InMemoryReservationStore(cfg, now);
     const provider = new MockGeminiProvider("SUCCESS");
-    const service = new AnalysisGatewayService(
-      store,
-      provider,
-      DEFAULT_COST_GUARD_CONFIG,
-      () => now
-    );
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
 
-    const first = await service.analyzeDocument(AUTH_OK, {
-      operationId: "op_doc1_run1_1234",
+    // Test 1: Yeni kullanıcı 0/5
+    const initial = await service.getQuotaStatus(AUTH_ALICE);
+    assert.equal(initial.planTier, "FREE");
+    assert.equal(initial.consumedUniqueDocuments, 0);
+    assert.equal(initial.remainingUniqueDocuments, 5);
+
+    // Test 2: İlk belge 1/5
+    const doc1Res = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_quota_doc1_0001",
       operationType: "DOCUMENT_ANALYSIS",
-      text: "Aylık kira bedeli 18.000 TL olarak belirlenmiştir."
+      text: "Kira sözleşmesi aylık bedeli 18.000 TL'dir."
     });
-    assert.equal(first.quotaSnapshot.consumedUniqueDocuments, 1);
-    assert.equal(first.quotaSnapshot.remainingUniqueDocuments, 4);
+    assert.equal(doc1Res.quotaSnapshot.consumedUniqueDocuments, 1);
+    assert.equal(doc1Res.quotaSnapshot.remainingUniqueDocuments, 4);
 
-    // Aynı metnin farklı boşluklarla tekrar gönderilmesi aynı parmak izini üretir
+    // Test 3: Aynı belge tekrar (hak düşmez ama günlük istek/token artar)
     now += 2_000;
-    const repeat = await service.analyzeDocument(AUTH_OK, {
-      operationId: "op_doc1_run2_1234",
+    const repeatRes = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_quota_doc1_0002",
       operationType: "DOCUMENT_ANALYSIS",
-      text: "  Aylık kira bedeli   18.000 TL olarak belirlenmiştir.  "
+      text: "  Kira sözleşmesi   aylık bedeli 18.000 TL'dir.  "
     });
-    assert.equal(repeat.documentFingerprint, first.documentFingerprint);
-    assert.equal(repeat.quotaSnapshot.consumedUniqueDocuments, 1);
-    assert.equal(repeat.quotaSnapshot.remainingUniqueDocuments, 4);
-    assert.equal(repeat.quotaSnapshot.dailyRequestCount, 2);
-  });
+    assert.equal(repeatRes.documentFingerprint, doc1Res.documentFingerprint);
+    assert.equal(repeatRes.quotaSnapshot.consumedUniqueDocuments, 1);
+    assert.equal(repeatRes.quotaSnapshot.remainingUniqueDocuments, 4);
+    assert.equal(repeatRes.quotaSnapshot.dailyRequestCount, 2);
 
-  it("enforces idempotency on duplicate operationId and rejects payload mismatch", async () => {
-    const now = 1_700_000_000_000;
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, now);
-    const provider = new MockGeminiProvider("SUCCESS");
-    const service = new AnalysisGatewayService(
-      store,
-      provider,
-      DEFAULT_COST_GUARD_CONFIG,
-      () => now
-    );
+    // Test 4: 2., 3., 4. ve 5. benzersiz belgeler
+    for (let i = 2; i <= 5; i++) {
+      now += 2_000;
+      const r = await service.analyzeDocument(AUTH_ALICE, {
+        operationId: `op_quota_doc${i}_000${i}`,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: `Benzersiz belge içeriği numara ${i} — son ödeme 20.0${i}.2026.`
+      });
+      assert.equal(r.quotaSnapshot.consumedUniqueDocuments, i);
+      assert.equal(r.quotaSnapshot.remainingUniqueDocuments, 5 - i);
+    }
 
-    const req = {
-      operationId: "op_idem_test_12345",
-      operationType: "DOCUMENT_ANALYSIS" as const,
-      text: "Sözleşme süresi 12 aydır."
-    };
-
-    const res1 = await service.analyzeDocument(AUTH_OK, req);
-    assert.equal(res1.reusedExistingResult, false);
-    assert.equal(provider.callCount, 1);
-
-    const res2 = await service.analyzeDocument(AUTH_OK, req);
-    assert.equal(res2.reusedExistingResult, true);
-    assert.equal(provider.callCount, 1);
-
+    // Test 5: 6. farklı belge -> provider çağrılmadan QUOTA_EXHAUSTED
+    const callsBeforeSixth = provider.callCount;
     await assert.rejects(
       () =>
-        service.analyzeDocument(AUTH_OK, {
-          ...req,
-          text: "Farklı bir sözleşme metni"
-        }),
-      (err: unknown) => err instanceof GatewayError && err.code === "IDEMPOTENCY_CONFLICT"
-    );
-  });
-
-  it("does not consume unique document quota on provider failure and releases lock", async () => {
-    const now = 1_700_000_000_000;
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, now);
-    const failingProvider = new MockGeminiProvider("TIMEOUT");
-    const service = new AnalysisGatewayService(
-      store,
-      failingProvider,
-      DEFAULT_COST_GUARD_CONFIG,
-      () => now
-    );
-
-    await assert.rejects(
-      () =>
-        service.analyzeDocument(AUTH_OK, {
-          operationId: "op_fail_test_12345",
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_quota_doc6_0006",
           operationType: "DOCUMENT_ANALYSIS",
-          text: "Zaman aşımına uğrayacak test belgesi"
+          text: "Altıncı benzersiz belge reddedilmelidir."
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "QUOTA_EXHAUSTED"
+    );
+    assert.equal(provider.callCount, callsBeforeSixth);
+    assert.equal((await service.getQuotaStatus(AUTH_ALICE)).consumedUniqueDocuments, 5);
+    assert.equal((await service.getQuotaStatus(AUTH_ALICE)).remainingUniqueDocuments, 0);
+  });
+
+  it("Test 6-8: Başarısız AI, kullanıcı iptali (AbortSignal) ve timeout durumlarında belge hakkı düşmez", async () => {
+    let now = 1_700_000_000_000;
+    const cfg = createTestConfig({ providerTimeoutMs: 40 });
+    const store = new InMemoryReservationStore(cfg, now);
+
+    // Test 6: Başarısız AI (UNAVAILABLE)
+    const failProvider = new MockGeminiProvider("UNAVAILABLE");
+    const failSvc = new AnalysisGatewayService(store, failProvider, cfg, () => now);
+    await assert.rejects(
+      () =>
+        failSvc.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_fail_ai_000001",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Başarısız olacak belge"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE"
+    );
+    assert.equal((await failSvc.getQuotaStatus(AUTH_ALICE)).consumedUniqueDocuments, 0);
+    assert.equal(store.quotas.get(AUTH_ALICE.uid)?.activeOperationsCount, 0);
+
+    // Test 7: Kullanıcı iptali (AbortSignal)
+    now += 2_000;
+    const slowProvider = new MockGeminiProvider("SUCCESS", 80);
+    const cancelSvc = new AnalysisGatewayService(store, slowProvider, cfg, () => now);
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 15);
+    await assert.rejects(
+      () =>
+        cancelSvc.analyzeDocument(
+          AUTH_ALICE,
+          {
+            operationId: "op_cancel_ai_0001",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "İptal edilecek belge"
+          },
+          { signal: ac.signal }
+        )
+    );
+    assert.equal(store.operations.get("op_cancel_ai_0001")?.status, "CANCELLED");
+    assert.equal((await cancelSvc.getQuotaStatus(AUTH_ALICE)).consumedUniqueDocuments, 0);
+    assert.equal(store.quotas.get(AUTH_ALICE.uid)?.activeOperationsCount, 0);
+
+    // Test 8: Gateway timeout (provider 120ms > providerTimeoutMs 40ms)
+    now += 2_000;
+    const hangingProvider = new MockGeminiProvider("SUCCESS", 120);
+    const timeoutSvc = new AnalysisGatewayService(store, hangingProvider, cfg, () => now);
+    await assert.rejects(
+      () =>
+        timeoutSvc.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_timeout_ai_001",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Zaman aşımına uğrayacak belge"
         }),
       (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_TIMEOUT"
     );
-
-    const snapshot = await service.getQuotaStatus(AUTH_OK);
-    assert.equal(snapshot.consumedUniqueDocuments, 0);
-    assert.equal(snapshot.remainingUniqueDocuments, 5);
-    assert.equal(store.quotas.get(AUTH_OK.uid)?.activeOperationsCount, 0);
+    assert.equal((await timeoutSvc.getQuotaStatus(AUTH_ALICE)).consumedUniqueDocuments, 0);
+    assert.equal(store.quotas.get(AUTH_ALICE.uid)?.activeOperationsCount, 0);
   });
 
-  it("blocks concurrent parallel requests per user", async () => {
+  it("Test 9-10: Boş metin, geçersiz şema, aşırı uzun metin ve istemci premium manipülasyonu reddedilir", () => {
+    const cfg = DEFAULT_COST_GUARD_CONFIG;
+    const cases: Array<Record<string, unknown>> = [
+      { operationId: "op_valid_12345678", operationType: "DOCUMENT_ANALYSIS", text: "   \n\t  " },
+      { operationId: "short", operationType: "DOCUMENT_ANALYSIS", text: "Metin" },
+      { operationId: "op_valid_12345678", operationType: "UNKNOWN_TYPE", text: "Metin" },
+      { operationId: "op_valid_12345678", operationType: "DOCUMENT_RAG", text: "Metin" },
+      { operationId: "op_valid_12345678", operationType: "DOCUMENT_COMPARE", text: "Belge 1" },
+      { operationId: "op_valid_12345678", operationType: "DOCUMENT_ANALYSIS", text: "a".repeat(20_001) },
+      {
+        operationId: "op_valid_12345678",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Sahte premium denemesi",
+        planTier: "PRO"
+      },
+      {
+        operationId: "op_valid_12345678",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Sahte limit denemesi",
+        isPremium: true
+      },
+      {
+        operationId: "op_valid_12345678",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Sahte kota override",
+        quotaOverride: 999
+      }
+    ];
+
+    for (const bad of cases) {
+      assert.throws(
+        () => validateAnalysisRequest("user_alice", bad as unknown as AnalysisRequestPayload, cfg),
+        (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
+      );
+    }
+  });
+
+  it("Entitlement güvenliği: Sahte/süresi dolmuş/başka kullanıcıya ait/unverified PLUS-PRO reddedilir veya FREE düşer", async () => {
     const now = 1_700_000_000_000;
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, now);
-    const slowProvider = new MockGeminiProvider("SUCCESS", 40);
-    const service = new AnalysisGatewayService(
+    const cfg = createTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // Başka kullanıcının PRO yetkisi Alice'e uygulanamaz -> FREE düşer
+    store.entitlements.set(AUTH_ALICE.uid, {
+      uid: AUTH_BOB.uid,
+      tier: "PRO",
+      status: "ACTIVE",
+      source: "SERVER_VERIFIED",
+      verifiedAtMs: now,
+      validUntilMs: now + 86_400_000,
+      provider: "GOOGLE_PLAY",
+      revision: 1
+    });
+    const res1 = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_ent_mismatch_01",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Yetki sahipliği testi"
+    });
+    assert.equal(res1.quotaSnapshot.consumedUniqueDocuments, 1);
+
+    // Süresi dolmuş PLUS -> FREE düşer
+    store.entitlements.set(AUTH_ALICE.uid, {
+      uid: AUTH_ALICE.uid,
+      tier: "PLUS",
+      status: "ACTIVE",
+      source: "SERVER_VERIFIED",
+      verifiedAtMs: now - 10_000,
+      validUntilMs: now - 1_000,
+      provider: "GOOGLE_PLAY",
+      revision: 2
+    });
+    const res2 = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_ent_expired_02",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Süresi dolmuş abonelik testi"
+    });
+    assert.equal(res2.quotaSnapshot.consumedUniqueDocuments, 2);
+
+    // premiumAnalysisEnabled = false iken gerçek SERVER_VERIFIED PLUS dahi Faz 5.4'te engellenir
+    store.entitlements.set(AUTH_ALICE.uid, {
+      uid: AUTH_ALICE.uid,
+      tier: "PLUS",
+      status: "ACTIVE",
+      source: "SERVER_VERIFIED",
+      verifiedAtMs: now,
+      validUntilMs: now + 86_400_000,
+      provider: "GOOGLE_PLAY",
+      revision: 3
+    });
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_ent_prem_off_03",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Premium kapalıyken çağrı"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+  });
+});
+
+describe("2. Fingerprint ve Normalizasyon Testleri (Bölüm 14 — 12 Senaryo)", () => {
+  it("12 normalizasyon ve parmak izi senaryosunun tamamını doğrular", () => {
+    const base = "İstanbul Kira Sözleşmesi:\nAylık bedel 15.000 TL.";
+    const fpBase = computeServerDocumentFingerprint(base);
+
+    // 1. Birebir aynı
+    assert.equal(computeServerDocumentFingerprint(base), fpBase);
+    // 2. Fazladan boşluk ve tab
+    assert.equal(
+      computeServerDocumentFingerprint("  İstanbul   Kira\t\tSözleşmesi: \n  Aylık   bedel 15.000 TL.  "),
+      fpBase
+    );
+    // 3. CRLF vs LF
+    assert.equal(
+      computeServerDocumentFingerprint("İstanbul Kira Sözleşmesi:\r\nAylık bedel 15.000 TL."),
+      fpBase
+    );
+    // 4. Unicode NFC vs NFD (İ = I + combining dot above)
+    const nfdText = "I\u0307stanbul Kira So\u0308zles\u0327mesi:\nAylık bedel 15.000 TL.";
+    assert.equal(computeServerDocumentFingerprint(nfdText), fpBase);
+    // 5. Türkçe İ / ı ayrımı korunur (I != İ)
+    assert.notEqual(
+      computeServerDocumentFingerprint("Istanbul Kira Sözleşmesi:\nAylık bedel 15.000 TL."),
+      fpBase
+    );
+    // 6. Farklı belge
+    assert.notEqual(computeServerDocumentFingerprint("Elektrik Faturası 2026"), fpBase);
+    // 7. Tek karakter değişikliği
+    assert.notEqual(
+      computeServerDocumentFingerprint("İstanbul Kira Sözleşmesi:\nAylık bedel 15.001 TL."),
+      fpBase
+    );
+    // 8. Görünmez karakter (ZWSP, BOM, soft-hyphen) eklenmesi aynı parmak izini üretir
+    assert.equal(
+      computeServerDocumentFingerprint("\uFEFFİstanbul\u200B Kira Söz\u00ADleşmesi:\nAylık bedel 15.000 TL."),
+      fpBase
+    );
+    // 9-10. Çok uzun girdi stabil SHA-256 (64 hex karakter) üretir
+    const longFp = computeServerDocumentFingerprint("Türkçe sözleşme maddesi. ".repeat(800));
+    assert.match(longFp, /^[a-f0-9]{64}$/);
+    // 11-12. Boş veya yalnızca boşluk/görünmez karakter -> boş normalize çıktı
+    assert.equal(normalizeTextForFingerprint("   \t\r\n\u200B\uFEFF "), "");
+  });
+});
+
+describe("3. Uzun Belge, Çoklu Chunk ve Tek Belge Hakkı Politikası (Bölüm 13)", () => {
+  it("Sentetik uzunluklar (1K, 5K, 10K, 20K kabul; 20.001 red) ve 45K çoklu parça = 1 belge hakkı", async () => {
+    let now = 1_700_000_000_000;
+    const cfg = createTestConfig({ maxRequestsPerMinutePerUser: 20, maxDailyRequestsPerUser: 50 });
+    const store = new InMemoryReservationStore(cfg, now);
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // 1K, 5K, 10K, 20K tek istek sınırları
+    for (const len of [1_000, 5_000, 10_000, 20_000]) {
+      const sample = "Türkçe sözleşme metni ".repeat(Math.ceil(len / 22)).slice(0, len);
+      const v = validateAnalysisRequest(
+        AUTH_ALICE.uid,
+        { operationId: `op_len_${len}_123456`, operationType: "DOCUMENT_ANALYSIS", text: sample },
+        cfg
+      );
+      assert.ok(v.totalInputChars <= 20_000);
+    }
+
+    // 20.001 karakter tek istekte reddedilir
+    assert.throws(
+      () =>
+        validateAnalysisRequest(
+          AUTH_ALICE.uid,
+          { operationId: "op_len_20001_12345", operationType: "DOCUMENT_ANALYSIS", text: "x".repeat(20_001) },
+          cfg
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
+    );
+
+    // 45.000 karakter sentetik belge -> 3 parça (15K x 3) + 1 final sentez = 4 AI çağrısı, YALNIZCA 1 belge hakkı!
+    const full45k = "Madde 1: Sözleşme tarafları ve ödeme koşulları detaylı şekilde düzenlenmiştir.\n".repeat(600).slice(0, 45_000);
+    const groupFp = computeServerDocumentFingerprint(full45k);
+    const chunks = [full45k.slice(0, 15_000), full45k.slice(15_000, 30_000), full45k.slice(30_000, 45_000)];
+
+    for (let i = 0; i < chunks.length; i++) {
+      now += 1_000;
+      const partRes = await service.analyzeDocument(AUTH_ALICE, {
+        operationId: `op_45k_chunk_${i}_1234`,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: chunks[i],
+        documentGroupId: groupFp,
+        chunkIndex: i,
+        totalChunks: 3,
+        isFinalSynthesis: false
+      });
+      // Ara parçalarda benzersiz belge hakkı henüz tüketilmez, ancak günlük istek/token artar
+      assert.equal(partRes.quotaSnapshot.consumedUniqueDocuments, 0);
+      assert.equal(partRes.quotaSnapshot.dailyRequestCount, i + 1);
+    }
+
+    // Final sentez tamamlanınca tek 1 belge hakkı tüketilir
+    now += 1_000;
+    const synthRes = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_45k_synth_12345",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Bölüm 1-3 ara analiz birleştirme özeti",
+      documentGroupId: groupFp,
+      chunkIndex: 3,
+      totalChunks: 3,
+      isFinalSynthesis: true
+    });
+    assert.equal(synthRes.quotaSnapshot.consumedUniqueDocuments, 1);
+    assert.equal(synthRes.quotaSnapshot.remainingUniqueDocuments, 4);
+    assert.equal(synthRes.quotaSnapshot.dailyRequestCount, 4);
+    assert.equal(provider.callCount, 4);
+  });
+
+  it("Uzun belgede ortadaki parça veya birleştirme başarısız olursa belge hakkı tüketilmez", async () => {
+    const now = 1_700_000_000_000;
+    const cfg = createTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+    const provider = new MockGeminiProvider("SUCCESS");
+    provider.enqueueBehavior("SUCCESS");
+    provider.enqueueBehavior("UNAVAILABLE");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+    const groupFp = computeServerDocumentFingerprint("Uzun belge kısmi hata testi");
+
+    await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_part_ok_000001",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Parça 1 metni",
+      documentGroupId: groupFp,
+      chunkIndex: 0,
+      totalChunks: 2,
+      isFinalSynthesis: false
+    });
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_part_fail_0002",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Parça 2 metni",
+          documentGroupId: groupFp,
+          chunkIndex: 1,
+          totalChunks: 2,
+          isFinalSynthesis: true
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE"
+    );
+
+    const status = await service.getQuotaStatus(AUTH_ALICE);
+    assert.equal(status.consumedUniqueDocuments, 0);
+    assert.equal(status.remainingUniqueDocuments, 5);
+  });
+});
+
+describe("4. Timeout, Reservation TTL, Recovery ve Geç Gelen Cevap Testleri (Bölüm 12)", () => {
+  it("Sahte saat ile 1s, 10s, 44s, 46s, 59s başarılı; TTL (90s) sonrası geç gelen cevap reddedilir", async () => {
+    for (const simulatedElapsedSec of [1, 10, 44, 46, 59]) {
+      let now = 1_700_000_000_000;
+      const cfg = createTestConfig();
+      const store = new InMemoryReservationStore(cfg, now);
+      const provider = new MockGeminiProvider("SUCCESS", 0, () => {
+        now += simulatedElapsedSec * 1_000;
+      });
+      const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+      const res = await service.analyzeDocument(AUTH_ALICE, {
+        operationId: `op_clock_${simulatedElapsedSec}s_1234`,
+        operationType: "DOCUMENT_ANALYSIS",
+        text: `Süre testi ${simulatedElapsedSec} saniye`
+      });
+      assert.equal(res.status, "COMPLETED");
+      assert.equal(res.quotaSnapshot.consumedUniqueDocuments, 1);
+    }
+
+    // 95 saniye sonra gelen geç cevap -> TTL (90s) aşıldığı için commit reddedilir, belge hakkı tüketilmez
+    let lateNow = 1_700_000_000_000;
+    const cfg = createTestConfig();
+    const store = new InMemoryReservationStore(cfg, lateNow);
+    const lateProvider = new MockGeminiProvider("SUCCESS", 0, () => {
+      lateNow += 95_000;
+    });
+    const service = new AnalysisGatewayService(store, lateProvider, cfg, () => lateNow);
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_late_95s_12345",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "95 saniye süren geç cevap"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_TIMEOUT"
+    );
+    assert.equal(store.operations.get("op_late_95s_12345")?.status, "EXPIRED");
+    assert.equal(store.quotas.get(AUTH_ALICE.uid)?.activeOperationsCount, 0);
+    assert.equal((await service.getQuotaStatus(AUTH_ALICE)).consumedUniqueDocuments, 0);
+
+    // Timeout sonrası aynı operationId reddedilir (IDEMPOTENCY_CONFLICT), yeni operationId kabul edilir
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_late_95s_12345",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "95 saniye süren geç cevap"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "IDEMPOTENCY_CONFLICT"
+    );
+
+    const freshService = new AnalysisGatewayService(
       store,
-      slowProvider,
-      DEFAULT_COST_GUARD_CONFIG,
+      new MockGeminiProvider("SUCCESS"),
+      cfg,
+      () => lateNow
+    );
+    const retryOk = await freshService.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_retry_new_12345",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "95 saniye süren geç cevap"
+    });
+    assert.equal(retryOk.status, "COMPLETED");
+    assert.equal(retryOk.quotaSnapshot.consumedUniqueDocuments, 1);
+  });
+});
+
+describe("5. Mock Provider Hata Senaryoları, usageMetadata ve Fail-Closed Kill Switch (Bölüm 17-19)", () => {
+  it("Boş yanıt, geçersiz JSON, eksik şema ve güvenlik engeli hak tüketmez", async () => {
+    const now = 1_700_000_000_000;
+    const cfg = createTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+
+    for (const behavior of [
+      "EMPTY_RESPONSE",
+      "INVALID_JSON",
+      "MISSING_SCHEMA",
+      "RATE_LIMITED",
+      "INTERNAL_ERROR",
+      "SAFETY_BLOCKED"
+    ] as const) {
+      const provider = new MockGeminiProvider(behavior);
+      const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+      await assert.rejects(() =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: `op_mock_${behavior.toLowerCase().slice(0, 8)}_12`,
+          operationType: "DOCUMENT_ANALYSIS",
+          text: `Mock hata senaryosu ${behavior}`
+        })
+      );
+      assert.equal(store.quotas.get(AUTH_ALICE.uid)?.activeOperationsCount ?? 0, 0);
+      assert.equal((await service.getQuotaStatus(AUTH_ALICE)).consumedUniqueDocuments, 0);
+    }
+  });
+
+  it("usageMetadata eksikse konservatif tahmin, yüksekse gerçek kullanım kaydedilir", async () => {
+    const now = 1_700_000_000_000;
+    const cfg = createTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+
+    const missingUsageSvc = new AnalysisGatewayService(
+      store,
+      new MockGeminiProvider("MISSING_USAGE_METADATA"),
+      cfg,
       () => now
     );
-
-    const p1 = service.analyzeDocument(AUTH_OK, {
-      operationId: "op_parallel_1_1234",
+    const r1 = await missingUsageSvc.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_missing_usage_1",
       operationType: "DOCUMENT_ANALYSIS",
-      text: "Birinci paralel belge"
+      text: "Kullanım meta verisi dönmeyen sağlayıcı testi"
     });
+    assert.ok(r1.usage.totalTokenCount >= estimateInputTokens("DOCUMENT_ANALYSIS", 45));
 
-    await assert.rejects(
-      () =>
-        service.analyzeDocument(AUTH_OK, {
-          operationId: "op_parallel_2_1234",
-          operationType: "DOCUMENT_ANALYSIS",
-          text: "İkinci paralel belge"
-        }),
-      (err: unknown) => err instanceof GatewayError && err.code === "RATE_LIMITED"
+    const higherUsageSvc = new AnalysisGatewayService(
+      store,
+      new MockGeminiProvider("HIGHER_ACTUAL_USAGE"),
+      cfg,
+      () => now
     );
-
-    const res1 = await p1;
-    assert.equal(res1.status, "COMPLETED");
-    assert.equal(slowProvider.callCount, 1);
-  });
-
-  it("recovers stale expired reservations safely", async () => {
-    let now = 1_700_000_000_000;
-    const store = new InMemoryReservationStore(DEFAULT_COST_GUARD_CONFIG, now);
-    const fp = computeServerDocumentFingerprint("Yarım kalan belge");
-
-    await store.reserveAtomically({
-      uid: AUTH_OK.uid,
-      operationId: "op_stale_res_12345",
+    const r2 = await higherUsageSvc.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_higher_usage_2",
       operationType: "DOCUMENT_ANALYSIS",
-      requestFingerprint: "req_fp_stale",
-      documentFingerprint: fp,
-      clientReportedHash: null,
-      estimatedInputTokens: 700,
-      providerName: "MOCK",
-      modelName: DEFAULT_COST_GUARD_CONFIG.economicModel,
-      nowMs: now
+      text: "Tahminden yüksek token kullanan belge metni"
     });
-
-    assert.equal(store.quotas.get(AUTH_OK.uid)?.activeOperationsCount, 1);
-
-    // TTL süresi aşıldıktan sonra kurtarma
-    now += DEFAULT_COST_GUARD_CONFIG.reservationTtlMs + 1_000;
-    const recovered = await store.recoverExpiredReservations(AUTH_OK.uid, now);
-    assert.equal(recovered, 1);
-    assert.equal(store.quotas.get(AUTH_OK.uid)?.activeOperationsCount, 0);
-    assert.equal(store.operations.get("op_stale_res_12345")?.status, "EXPIRED");
+    assert.ok(r2.usage.candidatesTokenCount === 900);
+    assert.equal(
+      store.quotas.get(AUTH_ALICE.uid)?.dailyTokenCount,
+      r1.usage.totalTokenCount + r2.usage.totalTokenCount
+    );
   });
 
-  it("enforces daily token budget and prevents disabled live provider in Phase 5.3", async () => {
+  it("Fail-closed kill switch: kapalı/bakım/bozuk/eksik config durumunda 0 AI çağrısı", async () => {
     const now = 1_700_000_000_000;
-    const tightConfig = {
-      ...DEFAULT_COST_GUARD_CONFIG,
-      maxDailyInputTokensPerUser: 500
-    };
-    const store = new InMemoryReservationStore(tightConfig, now);
+    const cfg = createTestConfig({ failClosedOnMissingConfig: true });
+    const store = new InMemoryReservationStore(cfg, now);
     const provider = new MockGeminiProvider("SUCCESS");
-    const service = new AnalysisGatewayService(store, provider, tightConfig, () => now);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
 
-    assert.ok(estimateInputTokens("DOCUMENT_ANALYSIS", 200) > 500);
+    const configs: Array<{ label: string; setup: () => void }> = [
+      {
+        label: "aiEnabled=false",
+        setup: () => {
+          store.simulateConfigReadError = false;
+          store.aiControl = { ...createDefaultAiControlDoc(now), aiEnabled: false };
+        }
+      },
+      {
+        label: "freeAnalysisEnabled=false",
+        setup: () => {
+          store.aiControl = { ...createDefaultAiControlDoc(now), freeAnalysisEnabled: false };
+        }
+      },
+      {
+        label: "maintenanceMode=true",
+        setup: () => {
+          store.aiControl = { ...createDefaultAiControlDoc(now), maintenanceMode: true };
+        }
+      },
+      {
+        label: "corrupt config object",
+        setup: () => {
+          store.aiControl = { aiEnabled: "evet", maxGlobalDailyRequests: -5 };
+        }
+      },
+      {
+        label: "missing config fail-closed",
+        setup: () => {
+          store.aiControl = null;
+        }
+      },
+      {
+        label: "config read error fail-closed",
+        setup: () => {
+          store.simulateConfigReadError = true;
+        }
+      }
+    ];
 
-    await assert.rejects(
-      () =>
-        service.analyzeDocument(AUTH_OK, {
-          operationId: "op_token_budget_12",
-          operationType: "DOCUMENT_ANALYSIS",
-          text: "Token bütçesini aşan örnek belge metni ".repeat(10)
-        }),
-      (err: unknown) => err instanceof GatewayError && err.code === "TOKEN_BUDGET_EXCEEDED"
-    );
+    for (let i = 0; i < configs.length; i++) {
+      configs[i].setup();
+      await assert.rejects(
+        () =>
+          service.analyzeDocument(AUTH_ALICE, {
+            operationId: `op_kill_case_${i}_1234`,
+            operationType: "DOCUMENT_ANALYSIS",
+            text: `Kill switch testi ${configs[i].label}`
+          }),
+        (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+      );
+    }
+    assert.equal(provider.callCount, 0);
 
+    // DisabledLiveGeminiProvider koruması
     const disabledLive = new DisabledLiveGeminiProvider(DEFAULT_COST_GUARD_CONFIG);
     await assert.rejects(
       () => disabledLive.generateStructured(),
       (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+  });
+
+  it("RAG ve Karşılaştırma akışları da token/istek limitlerine tabidir", async () => {
+    const now = 1_700_000_000_000;
+    const cfg = createTestConfig({ maxRequestsPerMinutePerUser: 2 });
+    const store = new InMemoryReservationStore(cfg, now);
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    const rag = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_rag_flow_00001",
+      operationType: "DOCUMENT_RAG",
+      text: "Madde 4: Son ödeme tarihi 15.05.2026'dır.",
+      question: "Son ödeme tarihi nedir?"
+    });
+    assert.equal(rag.status, "COMPLETED");
+
+    const cmp = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_cmp_flow_00002",
+      operationType: "DOCUMENT_COMPARE",
+      text: "Belge 1: Ücret 10.000 TL",
+      secondaryText: "Belge 2: Ücret 12.000 TL"
+    });
+    assert.equal(cmp.status, "COMPLETED");
+
+    // 3. dakikalık istek reddedilir
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_rag_rate_00003",
+          operationType: "DOCUMENT_RAG",
+          text: "Madde 4: Son ödeme tarihi 15.05.2026'dır.",
+          question: "Ücret nedir?"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "RATE_LIMITED"
     );
   });
 });
