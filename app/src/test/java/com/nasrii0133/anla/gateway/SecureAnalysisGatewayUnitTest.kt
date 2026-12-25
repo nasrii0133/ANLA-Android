@@ -443,4 +443,31 @@ class SecureAnalysisGatewayUnitTest {
         val glState = GatewayMigrationAdapter.resolveUiState(globalLimitSnapshot, localQuota)
         assertTrue(glState.lastDecisionMessage?.contains("kapasitesine") == true)
     }
+
+    @Test
+    fun gatewayModeResolver_blocksEmulatorInReleaseAndPreservesLegacyDefault() {
+        val releaseEmulatorAttempt = AiGatewayModeResolver.resolveSafeConfig(
+            requestedMode = AiGatewayMode.EMULATOR,
+            isDebugBuild = false
+        )
+        assertEquals(AiGatewayMode.LEGACY_CLIENT, releaseEmulatorAttempt.mode)
+        assertFalse(releaseEmulatorAttempt.isEmulatorConfigured)
+        assertEquals(null, releaseEmulatorAttempt.emulatorHost)
+
+        val releaseProdDisabled = AiGatewayModeResolver.resolveSafeConfig(
+            requestedMode = AiGatewayMode.PRODUCTION_SERVER,
+            isDebugBuild = false,
+            productionServerEnabled = false
+        )
+        assertEquals(AiGatewayMode.LEGACY_CLIENT, releaseProdDisabled.mode)
+
+        val debugEmulator = AiGatewayModeResolver.resolveSafeConfig(
+            requestedMode = AiGatewayMode.EMULATOR,
+            isDebugBuild = true
+        )
+        assertEquals(AiGatewayMode.EMULATOR, debugEmulator.mode)
+        assertTrue(debugEmulator.isEmulatorConfigured)
+        assertEquals("europe-west1", debugEmulator.region)
+        assertTrue(debugEmulator.callableTimeoutMillis > 60_000L)
+    }
 }

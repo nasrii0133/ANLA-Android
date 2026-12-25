@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  CLOSED_TEST_PRODUCTION_CONFIG,
   CostGuardConfig,
   DEFAULT_COST_GUARD_CONFIG,
-  createDefaultAiControlDoc
+  createDefaultAiControlDoc,
+  estimateOperationCostUsd
 } from "../src/config/costGuardConfig";
+import {
+  createSafeServerProvider,
+  resolveServerProviderMode
+} from "../src/providers/providerFactory";
 import { estimateInputTokens } from "../src/cost/tokenBudget";
 import { GatewayError } from "../src/errors/gatewayErrors";
 import { AnalysisGatewayService } from "../src/gateway/analysisGatewayService";
@@ -645,6 +651,85 @@ describe("5. Mock Provider Hata Senaryoları, usageMetadata ve Fail-Closed Kill 
           question: "Ücret nedir?"
         }),
       (err: unknown) => err instanceof GatewayError && err.code === "RATE_LIMITED"
+    );
+  });
+});
+
+describe("6. Production Hardening, Maliyet Tahmini ve Provider Factory Güvenliği (Faz 5.5)", () => {
+  it("Closed-test üretim profili fail-closed, minInstances=0 ve sıkı tavanlarla tanımlıdır", () => {
+    assert.equal(CLOSED_TEST_PRODUCTION_CONFIG.minInstances, 0);
+    assert.equal(CLOSED_TEST_PRODUCTION_CONFIG.maxInstances, 5);
+    assert.equal(CLOSED_TEST_PRODUCTION_CONFIG.failClosedOnMissingConfig, true);
+    assert.ok(
+      CLOSED_TEST_PRODUCTION_CONFIG.providerTimeoutMs <
+        CLOSED_TEST_PRODUCTION_CONFIG.timeoutSeconds * 1_000
+    );
+    assert.ok(
+      CLOSED_TEST_PRODUCTION_CONFIG.timeoutSeconds * 1_000 <
+        CLOSED_TEST_PRODUCTION_CONFIG.reservationTtlMs
+    );
+  });
+
+  it("estimateOperationCostUsd ekonomik model ve mevcut model maliyetlerini doğru hesaplar", () => {
+    const eco = estimateOperationCostUsd({
+      model: "gemini-2.5-flash-lite",
+      inputTokens: 2_500,
+      outputTokens: 650,
+      thinkingTokens: 0
+    });
+    const cur = estimateOperationCostUsd({
+      model: "gemini-3.5-flash-lite",
+      inputTokens: 2_500,
+      outputTokens: 650,
+      thinkingTokens: 0
+    });
+    assert.equal(eco, 0.00051);
+    assert.equal(cur, 0.002375);
+    assert.ok(eco < cur);
+    assert.ok(eco < CLOSED_TEST_PRODUCTION_CONFIG.maxEstimatedCostPerOperationUsd);
+  });
+
+  it("Provider factory üretimde varsayılan kapalıdır ve gizli anahtar olmadan canlı çağrı başlatmaz", async () => {
+    assert.equal(
+      resolveServerProviderMode({
+        config: CLOSED_TEST_PRODUCTION_CONFIG,
+        projectId: "demo-anla-local",
+        isEmulator: true
+      }),
+      "MOCK_EMULATOR"
+    );
+
+    // Production project ID + secret yok -> DISABLED
+    assert.equal(
+      resolveServerProviderMode({
+        config: CLOSED_TEST_PRODUCTION_CONFIG,
+        projectId: "anla-f9e70",
+        isEmulator: false,
+        liveGeminiEnvFlag: "true",
+        hasConfiguredSecret: false
+      }),
+      "DISABLED"
+    );
+
+    // Production project ID + env flag + secret olsa bile Faz 5.5'te kilitli
+    const prodProvider = createSafeServerProvider({
+      config: CLOSED_TEST_PRODUCTION_CONFIG,
+      projectId: "anla-f9e70",
+      isEmulator: false,
+      liveGeminiEnvFlag: "true",
+      hasConfiguredSecret: true
+    });
+    await assert.rejects(
+      () =>
+        prodProvider.generateStructured({
+          operationId: "op_prod_guard_001",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Test",
+          model: "gemini-2.5-flash-lite",
+          maxOutputTokens: 2048,
+          thinkingBudgetTokens: 0
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
     );
   });
 });
