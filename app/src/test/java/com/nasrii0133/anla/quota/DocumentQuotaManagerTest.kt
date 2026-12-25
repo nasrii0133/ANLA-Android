@@ -1,8 +1,8 @@
 package com.nasrii0133.anla.quota
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import com.nasrii0133.anla.createTestPreferencesDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,10 +28,7 @@ class DocumentQuotaManagerTest {
     val tempFolder = TemporaryFolder()
 
     private fun createDataStore(file: File, scope: CoroutineScope): DataStore<Preferences> {
-        return PreferenceDataStoreFactory.create(
-            scope = scope,
-            produceFile = { file }
-        )
+        return createTestPreferencesDataStore(file, scope)
     }
 
     private fun createManager(fileName: String = "quota_test.preferences_pb"): Pair<DocumentQuotaManager, CoroutineScope> {

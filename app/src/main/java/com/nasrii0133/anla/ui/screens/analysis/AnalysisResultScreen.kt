@@ -53,6 +53,9 @@ import com.nasrii0133.anla.ui.components.AnlaSpacing
 import com.nasrii0133.anla.ui.components.AnlaTopBar
 import com.nasrii0133.anla.ui.components.TtsControlSection
 import com.nasrii0133.anla.viewmodel.AnalysisUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun AnalysisResultScreen(
@@ -83,7 +86,7 @@ fun AnalysisResultScreen(
         topBar = {
             AnlaTopBar(
                 title = stringResource(R.string.analysis_title),
-                subtitle = analysisState.documentDisplayName,
+                subtitle = "${analysisState.documentDisplayName} • ${analysisState.formattedTypeSummary}",
                 onBack = onBack
             )
         }
@@ -97,7 +100,66 @@ fun AnalysisResultScreen(
             verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
             if (analysisState.isProcessingOcr) {
-                AnlaLoadingState(message = "Belgeden metin çıkarılıyor (OCR)...")
+                AnlaLoadingState(
+                    message = analysisState.processingProgress.ifBlank { "Belge içeriği çıkarılıyor..." }
+                )
+            }
+
+            // Belge türü, sayfa sayısı ve çıkarma yöntemi üst bilgi şeridi
+            if (analysisState.documentType != null && !analysisState.isProcessingOcr && analysisState.recognizedText.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    color = colorScheme.secondaryContainer
+                ) {
+                    Column(
+                        modifier = Modifier.padding(AnlaSpacing.Md),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = analysisState.formattedTypeSummary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onSecondaryContainer
+                        )
+                        analysisState.extractionMethod?.let { method ->
+                            Text(
+                                text = "İşleme yöntemi: ${method.turkishLabel}",
+                                fontSize = 12.sp,
+                                color = colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (analysisState.processingWarnings.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    color = colorScheme.surface,
+                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(AnlaSpacing.Md),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Belge Bilgilendirmesi",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onBackground
+                        )
+                        analysisState.processingWarnings.forEach { warning ->
+                            Text(
+                                text = "• $warning",
+                                fontSize = 12.sp,
+                                color = colorScheme.onSurfaceVariant,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
             }
 
             analysisState.quotaNotice?.let { notice ->
@@ -151,7 +213,7 @@ fun AnalysisResultScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Belgeden Çıkarılan Metin",
+                                text = "Belge İçeriği",
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = colorScheme.onBackground,
@@ -190,8 +252,8 @@ fun AnalysisResultScreen(
                             OutlinedButton(
                                 onClick = {
                                     onExportPdf(
-                                        "anla_ocr_metni",
-                                        "Belgeden Çıkarılan Metin",
+                                        "anla_belge_metni",
+                                        "Belge İçeriği (${analysisState.documentDisplayName})",
                                         analysisState.recognizedText
                                     )
                                 },
@@ -568,8 +630,11 @@ fun AnalysisResultScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
+                                    val dateText = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.forLanguageTag("tr-TR")).format(Date())
                                     val exportText = result.toExportableText(
-                                        documentLabel = analysisState.documentDisplayName
+                                        documentLabel = analysisState.documentDisplayName,
+                                        documentFormatLabel = analysisState.formattedTypeSummary,
+                                        analysisDateLabel = dateText
                                     )
                                     onExportPdf(
                                         "anla_ai_analiz",

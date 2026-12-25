@@ -1,6 +1,6 @@
 package com.nasrii0133.anla.auth
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.nasrii0133.anla.createTestPreferencesDataStore
 import com.nasrii0133.anla.quota.DataStoreDocumentQuotaRepository
 import com.nasrii0133.anla.quota.DocumentFingerprint
 import com.nasrii0133.anla.quota.DocumentQuotaManager
@@ -297,9 +297,9 @@ class FirebaseAuthRepositoryTest {
     fun signInAndSignOut_doNotResetFreeDocumentQuota() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val dataStore = PreferenceDataStoreFactory.create(
-                scope = scope,
-                produceFile = { File(tempFolder.root, "auth_quota_preservation.preferences_pb") }
+            val dataStore = createTestPreferencesDataStore(
+                file = File(tempFolder.root, "auth_quota_preservation.preferences_pb"),
+                scope = scope
             )
             val quotaManager = DocumentQuotaManager(DataStoreDocumentQuotaRepository(dataStore))
             val backend = FakeAuthBackend()

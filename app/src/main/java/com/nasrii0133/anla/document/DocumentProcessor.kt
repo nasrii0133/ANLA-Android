@@ -12,17 +12,20 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Gelecekte PDF, DOCX ve TXT işleyicilerinin eklenebilmesi için ortak belge işleme sözleşmesi.
- * Şu anda yalnızca görsel tabanlı OCR işleyicisi aktiftir.
+ * Tüm desteklenen belge biçimleri (JPG, PNG, PDF, DOCX, TXT) için ortak belge işleme sözleşmesi.
  */
 interface DocumentProcessor {
     val supportedTypes: Set<DocumentType>
     fun canHandle(type: DocumentType): Boolean = type in supportedTypes
-    suspend fun extractText(context: Context, document: SelectedDocument): DocumentProcessingResult
+    suspend fun extractText(
+        context: Context,
+        document: SelectedDocument,
+        onProgress: ((String) -> Unit)? = null
+    ): DocumentProcessingResult
 }
 
 /**
- * Mevcut Google ML Kit OCR ve ImageFileValidator altyapısını kullanan aktif görsel işleyici.
+ * Mevcut Google ML Kit OCR ve ImageFileValidator altyapısını kullanan görsel işleyici.
  */
 class ImageDocumentProcessor : DocumentProcessor {
 
@@ -34,16 +37,22 @@ class ImageDocumentProcessor : DocumentProcessor {
 
     override suspend fun extractText(
         context: Context,
-        document: SelectedDocument
+        document: SelectedDocument,
+        onProgress: ((String) -> Unit)?
     ): DocumentProcessingResult {
+        onProgress?.invoke("Görsel doğrulanıyor...")
         when (val validation = ImageFileValidator.validateImageUri(context, document.uri)) {
             is ImageValidationResult.Invalid -> {
-                return DocumentProcessingResult.Failure(validation.message)
+                return DocumentProcessingResult.Failure(
+                    reason = DocumentErrorReason.INVALID_OR_CORRUPTED,
+                    message = validation.message
+                )
             }
 
             is ImageValidationResult.Valid -> Unit
         }
 
+        onProgress?.invoke("Görseldeki yazılar okunuyor (OCR)...")
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         return try {
             val image = InputImage.fromFilePath(context, document.uri)
@@ -67,15 +76,23 @@ class ImageDocumentProcessor : DocumentProcessor {
             }
 
             if (extracted.isBlank()) {
-                DocumentProcessingResult.Failure("Görselde okunabilir bir yazı bulunamadı.")
+                DocumentProcessingResult.Failure(
+                    reason = DocumentErrorReason.EMPTY_DOCUMENT,
+                    message = "Görselde okunabilir bir yazı bulunamadı."
+                )
             } else {
-                DocumentProcessingResult.ExtractedText(extracted)
+                DocumentProcessingResult.Extracted(
+                    text = extracted,
+                    extractionMethod = ExtractionMethod.OCR_IMAGE,
+                    pageCount = 1
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             DocumentProcessingResult.Failure(
-                "Belge okunurken bir hata oluştu: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+                reason = DocumentErrorReason.PROCESSING_ERROR,
+                message = "Belge okunurken bir hata oluştu: ${e.localizedMessage ?: "Bilinmeyen hata"}"
             )
         } finally {
             try {
@@ -88,11 +105,16 @@ class ImageDocumentProcessor : DocumentProcessor {
 }
 
 /**
- * Seçilen belgenin türüne göre uygun işleyiciyi seçer; henüz desteklenmeyen formatları
+ * Seçilen belgenin türüne göre uygun işleyiciyi seçer; desteklenmeyen biçimleri
  * OCR hattına veya Gemini API'ye aktarmadan kullanıcıya anlaşılır Türkçe mesaj döndürür.
  */
 class DocumentProcessorRegistry(
-    private val processors: List<DocumentProcessor> = listOf(ImageDocumentProcessor())
+    private val processors: List<DocumentProcessor> = listOf(
+        ImageDocumentProcessor(),
+        PdfDocumentProcessor(),
+        WordDocumentProcessor(),
+        TextDocumentProcessor()
+    )
 ) {
 
     fun findProcessor(type: DocumentType): DocumentProcessor? {
@@ -100,30 +122,19 @@ class DocumentProcessorRegistry(
     }
 
     fun unsupportedMessageFor(type: DocumentType): String {
-        return when (type) {
-            DocumentType.PDF ->
-                "PDF belge analizi henüz desteklenmemektedir. Şu anda yalnızca JPG, JPEG ve PNG görselleri analiz edilebilir."
-
-            DocumentType.DOCX ->
-                "Word (DOCX) belge analizi henüz desteklenmemektedir. Şu anda yalnızca JPG, JPEG ve PNG görselleri analiz edilebilir."
-
-            DocumentType.TXT ->
-                "Metin (TXT) belge analizi henüz desteklenmemektedir. Şu anda yalnızca JPG, JPEG ve PNG görselleri analiz edilebilir."
-
-            else ->
-                "Seçilen dosya formatı şu anda desteklenmemektedir. Lütfen geçerli bir JPG, JPEG veya PNG görseli seçin."
-        }
+        return "Seçilen dosya formatı (${type.turkishLabel}) desteklenmemektedir. Desteklenen formatlar: JPG, JPEG, PNG, PDF, DOCX ve TXT."
     }
 
     suspend fun process(
         context: Context,
-        document: SelectedDocument
+        document: SelectedDocument,
+        onProgress: ((String) -> Unit)? = null
     ): DocumentProcessingResult {
         val processor = findProcessor(document.type)
-            ?: return DocumentProcessingResult.UnsupportedFormat(
-                type = document.type,
+            ?: return DocumentProcessingResult.Failure(
+                reason = DocumentErrorReason.UNSUPPORTED_FORMAT,
                 message = unsupportedMessageFor(document.type)
             )
-        return processor.extractText(context, document)
+        return processor.extractText(context, document, onProgress)
     }
 }

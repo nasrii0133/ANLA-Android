@@ -91,7 +91,9 @@ fun ScanScreen(
         )
 
         if (analysisState.isProcessingOcr) {
-            AnlaLoadingState(message = "Belge görseli okunuyor (OCR)...")
+            AnlaLoadingState(
+                message = analysisState.processingProgress.ifBlank { "Belge içeriği okunuyor..." }
+            )
         }
 
         analysisState.quotaNotice?.let { notice ->

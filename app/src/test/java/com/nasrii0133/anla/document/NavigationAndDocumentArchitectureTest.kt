@@ -1,9 +1,9 @@
 package com.nasrii0133.anla.document
 
+import com.nasrii0133.anla.createTestPreferencesDataStore
 import com.nasrii0133.anla.navigation.AnlaRoutes
 import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.settings.ThemePreferenceRepository
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,37 +26,36 @@ class NavigationAndDocumentArchitectureTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun documentTypeDetection_supportsImagesAndMarksFutureFormatsUnsupported() {
+    fun documentTypeDetection_supportsImagesPdfDocxTxtAndRejectsLegacyDoc() {
         assertEquals(DocumentType.IMAGE_JPEG, DocumentType.fromMimeTypeAndName("image/jpeg", "fatura.jpg"))
         assertEquals(DocumentType.IMAGE_PNG, DocumentType.fromMimeTypeAndName("image/png", "sozlesme.png"))
+        assertEquals(DocumentType.PDF, DocumentType.fromMimeTypeAndName(DocumentType.MIME_PDF, "rapor.pdf"))
+        assertEquals(DocumentType.DOCX, DocumentType.fromMimeTypeAndName(DocumentType.MIME_DOCX, "belge.docx"))
+        assertEquals(DocumentType.TXT, DocumentType.fromMimeTypeAndName(DocumentType.MIME_TXT, "notlar.txt"))
+
         assertTrue(DocumentType.IMAGE_JPEG.isCurrentlySupported)
         assertTrue(DocumentType.IMAGE_PNG.isCurrentlySupported)
+        assertTrue(DocumentType.PDF.isCurrentlySupported)
+        assertTrue(DocumentType.DOCX.isCurrentlySupported)
+        assertTrue(DocumentType.TXT.isCurrentlySupported)
 
-        val pdf = DocumentType.fromMimeTypeAndName(DocumentType.MIME_PDF, "rapor.pdf")
-        val docx = DocumentType.fromMimeTypeAndName(DocumentType.MIME_DOCX, "belge.docx")
-        val txt = DocumentType.fromMimeTypeAndName(DocumentType.MIME_TXT, "notlar.txt")
-
-        assertEquals(DocumentType.PDF, pdf)
-        assertEquals(DocumentType.DOCX, docx)
-        assertEquals(DocumentType.TXT, txt)
-        assertFalse(pdf.isCurrentlySupported)
-        assertFalse(docx.isCurrentlySupported)
-        assertFalse(txt.isCurrentlySupported)
+        val legacyDoc = DocumentType.fromMimeTypeAndName(DocumentType.MIME_LEGACY_DOC, "eski.doc")
+        assertEquals(DocumentType.UNSUPPORTED, legacyDoc)
+        assertFalse(legacyDoc.isCurrentlySupported)
     }
 
     @Test
-    fun documentProcessorRegistry_handlesImagesAndExplainsUnsupportedFormats() {
+    fun documentProcessorRegistry_resolvesAllSupportedProcessorsAndRejectsUnsupported() {
         val registry = DocumentProcessorRegistry()
 
         assertNotNull(registry.findProcessor(DocumentType.IMAGE_JPEG))
         assertNotNull(registry.findProcessor(DocumentType.IMAGE_PNG))
-        assertNull(registry.findProcessor(DocumentType.PDF))
-        assertNull(registry.findProcessor(DocumentType.DOCX))
-        assertNull(registry.findProcessor(DocumentType.TXT))
+        assertNotNull(registry.findProcessor(DocumentType.PDF))
+        assertNotNull(registry.findProcessor(DocumentType.DOCX))
+        assertNotNull(registry.findProcessor(DocumentType.TXT))
+        assertNull(registry.findProcessor(DocumentType.UNSUPPORTED))
 
-        assertTrue(registry.unsupportedMessageFor(DocumentType.PDF).contains("PDF"))
-        assertTrue(registry.unsupportedMessageFor(DocumentType.DOCX).contains("DOCX"))
-        assertTrue(registry.unsupportedMessageFor(DocumentType.TXT).contains("TXT"))
+        assertTrue(registry.unsupportedMessageFor(DocumentType.UNSUPPORTED).contains("PDF"))
     }
 
     @Test
@@ -82,7 +81,7 @@ class NavigationAndDocumentArchitectureTest {
 
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val ds1 = PreferenceDataStoreFactory.create(scope = scope1, produceFile = { file })
+            val ds1 = createTestPreferencesDataStore(file = file, scope = scope1)
             val repo1 = ThemePreferenceRepository(ds1)
             assertEquals(AppThemeMode.SYSTEM, repo1.themeModeFlow.first())
 
@@ -94,7 +93,7 @@ class NavigationAndDocumentArchitectureTest {
 
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val ds2 = PreferenceDataStoreFactory.create(scope = scope2, produceFile = { file })
+            val ds2 = createTestPreferencesDataStore(file = file, scope = scope2)
             val repo2 = ThemePreferenceRepository(ds2)
             assertEquals(AppThemeMode.DARK, repo2.themeModeFlow.first())
         } finally {

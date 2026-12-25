@@ -21,10 +21,14 @@ import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonOutcome
 import com.nasrii0133.anla.compare.DocumentComparisonResult
 import com.nasrii0133.anla.compare.DocumentComparisonService
+import com.nasrii0133.anla.document.DocumentErrorReason
 import com.nasrii0133.anla.document.DocumentProcessingResult
 import com.nasrii0133.anla.document.DocumentProcessorRegistry
 import com.nasrii0133.anla.document.DocumentSource
 import com.nasrii0133.anla.document.DocumentType
+import com.nasrii0133.anla.document.DocumentValidationResult
+import com.nasrii0133.anla.document.DocumentValidator
+import com.nasrii0133.anla.document.ExtractionMethod
 import com.nasrii0133.anla.document.SelectedDocument
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
@@ -73,6 +77,11 @@ data class AnalysisUiState(
     val documentDisplayName: String = "Yüklenen Belge",
     val documentSource: DocumentSource? = null,
     val documentType: DocumentType? = null,
+    val extractionMethod: ExtractionMethod? = null,
+    val pageCount: Int? = null,
+    val fileSizeBytes: Long? = null,
+    val processingWarnings: List<String> = emptyList(),
+    val processingProgress: String = "",
     val recognizedText: String = "",
     val summaryText: String = "",
     val status: String = "",
@@ -89,6 +98,17 @@ data class AnalysisUiState(
 
     val chunkCount: Int
         get() = if (recognizedText.isBlank()) 0 else DocumentChunker.chunkDocument(recognizedText).size
+
+    val formattedTypeSummary: String
+        get() {
+            val base = documentType?.turkishLabel ?: "Belge"
+            val pages = pageCount
+            return if (pages != null && pages > 0 && documentType == DocumentType.PDF) {
+                "$base • $pages sayfa"
+            } else {
+                base
+            }
+        }
 }
 
 data class ChatUiState(
@@ -333,29 +353,53 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val displayName = sourceLabel ?: resolveDocumentDisplayName(appContext, uri)
                 val mimeType = resolveMimeType(appContext, uri)
-                val docType = DocumentType.fromMimeTypeAndName(mimeType, displayName)
 
-                if (!docType.isCurrentlySupported) {
-                    val unsupportedMsg = processorRegistry.unsupportedMessageFor(docType)
-                    if (activeOcrRequestId == ocrRequestId) {
-                        _analysisState.update { it.copy(status = unsupportedMsg, cameraNotice = null) }
-                        emitFeedback(unsupportedMsg)
-                    }
-                    onFinished?.invoke()
-                    return@launch
-                }
-
-                when (val validation = ImageFileValidator.validateImageUri(appContext, uri)) {
-                    is ImageValidationResult.Invalid -> {
+                val validation = DocumentValidator.validateDocumentUri(
+                    context = appContext,
+                    uri = uri,
+                    displayName = displayName,
+                    reportedMimeType = mimeType
+                )
+                val validDoc = when (validation) {
+                    is DocumentValidationResult.Invalid -> {
                         if (activeOcrRequestId == ocrRequestId) {
-                            _analysisState.update { it.copy(status = validation.message) }
+                            _analysisState.update {
+                                it.copy(
+                                    status = validation.message,
+                                    cameraNotice = null,
+                                    isProcessingOcr = false,
+                                    processingProgress = ""
+                                )
+                            }
                             emitFeedback(validation.message)
                         }
                         onFinished?.invoke()
                         return@launch
                     }
 
-                    is ImageValidationResult.Valid -> Unit
+                    is DocumentValidationResult.Valid -> validation
+                }
+
+                val docType = validDoc.resolvedType
+                if (docType.isImage) {
+                    when (val imgCheck = ImageFileValidator.validateImageUri(appContext, uri)) {
+                        is ImageValidationResult.Invalid -> {
+                            if (activeOcrRequestId == ocrRequestId) {
+                                _analysisState.update {
+                                    it.copy(
+                                        status = imgCheck.message,
+                                        isProcessingOcr = false,
+                                        processingProgress = ""
+                                    )
+                                }
+                                emitFeedback(imgCheck.message)
+                            }
+                            onFinished?.invoke()
+                            return@launch
+                        }
+
+                        is ImageValidationResult.Valid -> Unit
+                    }
                 }
 
                 if (activeOcrRequestId != ocrRequestId) {
@@ -370,8 +414,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 if (documentHash == null) {
-                    val err = "Görsel açılamadı veya dosya içeriği boş."
-                    _analysisState.update { it.copy(status = err) }
+                    val err = "Belge açılamadı veya dosya içeriği boş."
+                    _analysisState.update { it.copy(status = err, isProcessingOcr = false) }
                     emitFeedback(err)
                     onFinished?.invoke()
                     return@launch
@@ -382,7 +426,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         _analysisState.update {
                             it.copy(
                                 quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                    "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
                             )
                         }
                         onFinished?.invoke()
@@ -415,14 +459,26 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 _chatState.value = ChatUiState()
                 ttsController.stop()
 
+                val initialProgress = when (docType) {
+                    DocumentType.PDF -> "PDF belgesi okunuyor..."
+                    DocumentType.DOCX -> "Word belgesi okunuyor..."
+                    DocumentType.TXT -> "Metin dosyası okunuyor..."
+                    else -> "Belge inceleniyor..."
+                }
+
                 _analysisState.update {
                     it.copy(
                         documentDisplayName = displayName,
                         documentSource = source,
                         documentType = docType,
+                        extractionMethod = null,
+                        pageCount = null,
+                        fileSizeBytes = validDoc.fileSizeBytes,
+                        processingWarnings = emptyList(),
+                        processingProgress = initialProgress,
                         recognizedText = "",
                         summaryText = "",
-                        status = "Belge inceleniyor...",
+                        status = initialProgress,
                         isProcessingOcr = true,
                         isAnalyzingAi = false,
                         aiResult = null,
@@ -438,10 +494,21 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     displayName = displayName,
                     mimeType = mimeType,
                     type = docType,
-                    source = source
+                    source = source,
+                    fileSizeBytes = validDoc.fileSizeBytes
                 )
 
-                val result = processorRegistry.process(appContext, selectedDocument)
+                val result = processorRegistry.process(
+                    context = appContext,
+                    document = selectedDocument,
+                    onProgress = { progressText ->
+                        if (activeOcrRequestId == ocrRequestId) {
+                            _analysisState.update {
+                                it.copy(processingProgress = progressText, status = progressText)
+                            }
+                        }
+                    }
+                )
                 onFinished?.invoke()
 
                 if (activeOcrRequestId != ocrRequestId) {
@@ -450,37 +517,31 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 when (result) {
-                    is DocumentProcessingResult.UnsupportedFormat -> {
-                        quotaManager.skipOnFailureOrCancel("Desteklenmeyen dosya formatı için kota düşülmedi.")
-                        _analysisState.update {
-                            it.copy(
-                                isProcessingOcr = false,
-                                recognizedText = "",
-                                status = result.message
-                            )
-                        }
-                    }
-
                     is DocumentProcessingResult.Failure -> {
-                        quotaManager.skipOnFailureOrCancel("OCR başarısız olduğu için kota düşülmedi.")
+                        quotaManager.skipOnFailureOrCancel("Belge işleme başarısız olduğu için kota düşülmedi (${result.reason}).")
                         _analysisState.update {
                             it.copy(
                                 isProcessingOcr = false,
+                                processingProgress = "",
                                 recognizedText = "",
                                 status = result.message
                             )
                         }
                     }
 
-                    is DocumentProcessingResult.ExtractedText -> {
+                    is DocumentProcessingResult.Extracted -> {
                         val maxDocs = quotaState.value.maxFreeDocuments
                         when (val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)) {
                             is QuotaCommitResult.Consumed -> {
                                 _analysisState.update {
                                     it.copy(
                                         isProcessingOcr = false,
+                                        processingProgress = "",
                                         recognizedText = result.text,
-                                        status = "Belgedeki yazılar başarıyla çıkarıldı. " +
+                                        extractionMethod = result.extractionMethod,
+                                        pageCount = result.pageCount,
+                                        processingWarnings = result.warnings,
+                                        status = "Belge içeriği başarıyla çıkarıldı. " +
                                             "(Kalan ücretsiz hak: ${commitResult.remainingDocuments}/$maxDocs)"
                                     )
                                 }
@@ -490,8 +551,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 _analysisState.update {
                                     it.copy(
                                         isProcessingOcr = false,
+                                        processingProgress = "",
                                         recognizedText = result.text,
-                                        status = "Belgedeki yazılar başarıyla çıkarıldı. " +
+                                        extractionMethod = result.extractionMethod,
+                                        pageCount = result.pageCount,
+                                        processingWarnings = result.warnings,
+                                        status = "Belge içeriği başarıyla çıkarıldı. " +
                                             "(Daha önce işlenen belge — ek hak düşülmedi.)"
                                     )
                                 }
@@ -501,10 +566,11 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 _analysisState.update {
                                     it.copy(
                                         isProcessingOcr = false,
+                                        processingProgress = "",
                                         recognizedText = "",
                                         status = "",
                                         quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                            "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                            "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
                                     )
                                 }
                             }
@@ -513,8 +579,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 _analysisState.update {
                                     it.copy(
                                         isProcessingOcr = false,
+                                        processingProgress = "",
                                         recognizedText = result.text,
-                                        status = "Belgedeki yazılar başarıyla çıkarıldı."
+                                        extractionMethod = result.extractionMethod,
+                                        pageCount = result.pageCount,
+                                        processingWarnings = result.warnings,
+                                        status = "Belge içeriği başarıyla çıkarıldı."
                                     )
                                 }
                             }
@@ -522,16 +592,22 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } catch (e: CancellationException) {
-                quotaManager.skipOnFailureOrCancel("OCR iptal edildiği için kota düşülmedi.")
+                quotaManager.skipOnFailureOrCancel("Belge işleme iptal edildiği için kota düşülmedi.")
+                if (activeOcrRequestId == ocrRequestId) {
+                    _analysisState.update {
+                        it.copy(isProcessingOcr = false, processingProgress = "")
+                    }
+                }
                 onFinished?.invoke()
                 throw e
             } catch (e: Exception) {
-                quotaManager.skipOnFailureOrCancel("Görsel açılamadığı için kota düşülmedi.")
+                quotaManager.skipOnFailureOrCancel("Belge açılamadığı için kota düşülmedi.")
                 if (activeOcrRequestId == ocrRequestId) {
                     _analysisState.update {
                         it.copy(
                             isProcessingOcr = false,
-                            status = "Görsel açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+                            processingProgress = "",
+                            status = "Belge açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
                         )
                     }
                 }
@@ -704,23 +780,15 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val displayName = sourceLabel ?: resolveDocumentDisplayName(appContext, uri)
                 val mimeType = resolveMimeType(appContext, uri)
-                val docType = DocumentType.fromMimeTypeAndName(mimeType, displayName)
 
-                if (!docType.isCurrentlySupported) {
-                    updateSlotIfCurrent(
-                        CompareDocumentSlot(
-                            name = displayName,
-                            text = "",
-                            status = processorRegistry.unsupportedMessageFor(docType),
-                            isProcessingOcr = false
-                        )
-                    )
-                    onFinished?.invoke()
-                    return@launch
-                }
-
-                when (val validation = ImageFileValidator.validateImageUri(appContext, uri)) {
-                    is ImageValidationResult.Invalid -> {
+                val validation = DocumentValidator.validateDocumentUri(
+                    context = appContext,
+                    uri = uri,
+                    displayName = displayName,
+                    reportedMimeType = mimeType
+                )
+                val validDoc = when (validation) {
+                    is DocumentValidationResult.Invalid -> {
                         updateSlotIfCurrent(
                             CompareDocumentSlot(
                                 name = displayName,
@@ -733,7 +801,27 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
 
-                    is ImageValidationResult.Valid -> Unit
+                    is DocumentValidationResult.Valid -> validation
+                }
+
+                val docType = validDoc.resolvedType
+                if (docType.isImage) {
+                    when (val imgCheck = ImageFileValidator.validateImageUri(appContext, uri)) {
+                        is ImageValidationResult.Invalid -> {
+                            updateSlotIfCurrent(
+                                CompareDocumentSlot(
+                                    name = displayName,
+                                    text = "",
+                                    status = imgCheck.message,
+                                    isProcessingOcr = false
+                                )
+                            )
+                            onFinished?.invoke()
+                            return@launch
+                        }
+
+                        is ImageValidationResult.Valid -> Unit
+                    }
                 }
 
                 if (!isCurrentRequest()) {
@@ -752,7 +840,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         CompareDocumentSlot(
                             name = displayName,
                             text = "",
-                            status = "Görsel açılamadı veya dosya boş.",
+                            status = "Belge açılamadı veya dosya boş.",
                             isProcessingOcr = false
                         )
                     )
@@ -765,7 +853,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         _analysisState.update {
                             it.copy(
                                 quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                    "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
                             )
                         }
                         onFinished?.invoke()
@@ -801,7 +889,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     CompareDocumentSlot(
                         name = displayName,
                         text = "",
-                        status = "Belge inceleniyor...",
+                        status = "Belge inceleniyor (${docType.turkishLabel})...",
                         isProcessingOcr = true
                     )
                 )
@@ -811,9 +899,23 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     displayName = displayName,
                     mimeType = mimeType,
                     type = docType,
-                    source = source
+                    source = source,
+                    fileSizeBytes = validDoc.fileSizeBytes
                 )
-                val result = processorRegistry.process(appContext, selectedDoc)
+                val result = processorRegistry.process(
+                    context = appContext,
+                    document = selectedDoc,
+                    onProgress = { progressText ->
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = progressText,
+                                isProcessingOcr = true
+                            )
+                        )
+                    }
+                )
                 onFinished?.invoke()
 
                 if (!isCurrentRequest()) {
@@ -822,20 +924,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 when (result) {
-                    is DocumentProcessingResult.UnsupportedFormat -> {
-                        quotaManager.skipOnFailureOrCancel("Desteklenmeyen format için kota düşülmedi.")
-                        updateSlotIfCurrent(
-                            CompareDocumentSlot(
-                                name = displayName,
-                                text = "",
-                                status = result.message,
-                                isProcessingOcr = false
-                            )
-                        )
-                    }
-
                     is DocumentProcessingResult.Failure -> {
-                        quotaManager.skipOnFailureOrCancel("OCR başarısız olduğu için kota düşülmedi.")
+                        quotaManager.skipOnFailureOrCancel("Karşılaştırma belge işleme başarısız olduğu için kota düşülmedi.")
                         updateSlotIfCurrent(
                             CompareDocumentSlot(
                                 name = displayName,
@@ -846,7 +936,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
 
-                    is DocumentProcessingResult.ExtractedText -> {
+                    is DocumentProcessingResult.Extracted -> {
                         val maxDocs = quotaState.value.maxFreeDocuments
                         when (val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)) {
                             is QuotaCommitResult.Consumed -> {
@@ -883,7 +973,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 _analysisState.update {
                                     it.copy(
                                         quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                            "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                            "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
                                     )
                                 }
                             }
@@ -902,16 +992,16 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } catch (e: CancellationException) {
-                quotaManager.skipOnFailureOrCancel("Karşılaştırma OCR iptal edildi.")
+                quotaManager.skipOnFailureOrCancel("Karşılaştırma belgesi işleme iptal edildi.")
                 onFinished?.invoke()
                 throw e
             } catch (e: Exception) {
-                quotaManager.skipOnFailureOrCancel("Görsel açılamadığı için kota düşülmedi.")
+                quotaManager.skipOnFailureOrCancel("Belge açılamadığı için kota düşülmedi.")
                 updateSlotIfCurrent(
                     CompareDocumentSlot(
                         name = sourceLabel ?: "Belge",
                         text = "",
-                        status = "Görsel açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}",
+                        status = "Belge açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}",
                         isProcessingOcr = false
                     )
                 )

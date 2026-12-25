@@ -25,21 +25,21 @@
     <string name="home_quick_actions_title">Hızlı İşlemler</string>
     <string name="home_recent_docs_title">Son Belgeler</string>
     <string name="home_recent_docs_empty_title">Henüz analiz edilmiş bir belge bulunmuyor.</string>
-    <string name="home_recent_docs_empty_desc">Kamera, galeri veya dosyalardan bir görsel seçtiğinizde analiz sonucunu burada görebileceksiniz.</string>
+    <string name="home_recent_docs_empty_desc">Fotoğraf, PDF, Word (.docx) veya metin (.txt) belgesi seçtiğinizde analiz sonucunu burada görebileceksiniz.</string>
     <string name="home_info_title">ANLA nasıl çalışır?</string>
-    <string name="home_info_desc">Görsellerdeki yazılar cihaz içinde OCR ile okunur. İsterseniz çevrimdışı hızlı özet alabilir, isterseniz Gemini AI ile sade Türkçe açıklama, soru-cevap ve belge karşılaştırma yapabilirsiniz.</string>
+    <string name="home_info_desc">Görsellerdeki yazılar cihaz içinde OCR ile, PDF, Word (.docx) ve TXT belgeleri ise cihaz içi belge motorlarıyla okunur. İsterseniz çevrimdışı hızlı özet alabilir, isterseniz Gemini AI ile sade Türkçe açıklama, soru-cevap ve belge karşılaştırma yapabilirsiniz.</string>
 
     <!-- Tara Ekranı -->
-    <string name="scan_title">Belge Tara</string>
-    <string name="scan_subtitle">Belge görselini kamera, galeri veya dosyalardan seçin</string>
+    <string name="scan_title">Belgenizi seçin</string>
+    <string name="scan_subtitle">Fotoğraf, PDF, Word veya metin belgelerinizi yapay zekâ ile analiz edin.</string>
     <string name="scan_camera_desc">Fiziksel belgenin fotoğrafını çekip anında metne çevirin</string>
     <string name="scan_gallery_title">Galeriden Fotoğraf Seç</string>
     <string name="scan_gallery_desc">Cihaz galerinizdeki kayıtlı belge fotoğrafını yükleyin</string>
     <string name="scan_file_title">Cihazdan Dosya Seç</string>
-    <string name="scan_file_desc">İndirilenler veya Dosyalar uygulamasından görsel seçin</string>
-    <string name="scan_formats_title">Desteklenen Dosya Formatları</string>
-    <string name="scan_formats_supported">Şu anda aktif: JPG, JPEG ve PNG görsel dosyaları.</string>
-    <string name="scan_formats_upcoming">Yakında eklenecek: PDF, DOCX ve TXT belge girişi henüz desteklenmiyor.</string>
+    <string name="scan_file_desc">İndirilenler veya Dosyalar\'dan JPG, PNG, PDF, DOCX ya da TXT seçin</string>
+    <string name="scan_formats_title">Desteklenen Belge Biçimleri</string>
+    <string name="scan_formats_supported">Aktif: JPG / JPEG, PNG, PDF (dijital ve taranmış), Microsoft Word (DOCX) ve Metin (TXT).</string>
+    <string name="scan_formats_upcoming">Sınırlar: Eski .doc, şifre korumalı belgeler ve Word içi gömülü görsel OCR desteklenmez.</string>
 
     <!-- Belgeler Ekranı -->
     <string name="documents_title">Belgelerim</string>
@@ -66,7 +66,7 @@
     <!-- Analiz Sonucu Ekranı -->
     <string name="analysis_title">Analiz Sonucu</string>
     <string name="analysis_empty_title">Henüz seçili bir belge yok</string>
-    <string name="analysis_empty_desc">Analiz sonucunu görmek için Tara ekranından yeni bir belge görseli seçin.</string>
+    <string name="analysis_empty_desc">Analiz sonucunu görmek için Tara ekranından yeni bir fotoğraf, PDF, Word veya TXT belgesi seçin.</string>
 
     <!-- Ayarlar Ekranı -->
     <string name="settings_title">Uygulama Ayarları</string>

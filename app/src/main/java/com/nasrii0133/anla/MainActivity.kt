@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nasrii0133.anla.document.DocumentSource
+import com.nasrii0133.anla.document.DocumentType
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.media.ImageFileValidator
 import com.nasrii0133.anla.navigation.AnlaAppNavRoot
@@ -273,8 +274,8 @@ private fun AnlaApplicationHost(
         activeCaptureTargetName = target.name
         viewModel.setCameraNotice(null)
         try {
-            // Mevcut aşamada yalnızca görsel formatları desteklenir (image/*).
-            fileDocumentPickerLauncher.launch(arrayOf("image/*"))
+            // Çoklu format SAF seçicisi: JPG, JPEG, PNG, PDF, DOCX ve TXT.
+            fileDocumentPickerLauncher.launch(DocumentType.SUPPORTED_PICKER_MIME_TYPES)
         } catch (_: ActivityNotFoundException) {
             viewModel.emitFeedback("Cihazda dosya seçici uygulaması bulunamadı.")
         } catch (_: Exception) {

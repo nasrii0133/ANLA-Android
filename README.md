@@ -1,54 +1,54 @@
 # ANLA – Akıllı Belge Açıklama Uygulaması
 
-ANLA, kullanıcıların karmaşık belgeleri (sözleşmeler, faturalar, resmî yazılar vb.) kamera, galeri veya dosya seçici aracılığıyla tarayıp Google ML Kit OCR ve Gemini AI desteğiyle sade Türkçe olarak anlamasını sağlayan Kotlin, Jetpack Compose ve Material 3 tabanlı Android uygulamasıdır.
+ANLA, kullanıcıların karmaşık belgeleri (sözleşmeler, faturalar, ders notları, resmî yazılar vb.) **JPG/JPEG, PNG, PDF, Microsoft Word (DOCX) ve TXT** formatlarında seçip cihaz içinde metne dönüştürmesini; ardından çevrimdışı hızlı özet veya **Google Gemini AI** ile sade Türkçe açıklama, yerel RAG soru-cevap, iki belge karşılaştırma, Türkçe sesli okuma (TTS) ve PDF dışa aktarma yapmasını sağlayan Kotlin, Jetpack Compose ve Material 3 tabanlı Android uygulamasıdır.
 
 - **Paket Adı:** `com.nasrii0133.anla`
 - **Mevcut Sürüm:** `1.0.2` (`versionCode = 3`)
-- **Teknolojiler:** Kotlin `2.0.21`, Jetpack Compose (Material 3), Navigation Compose `2.8.5`, Google ML Kit Text Recognition, Google Gemini API (`gemini-3.5-flash-lite`), Android Jetpack DataStore, Firebase Authentication & Android Credential Manager, Android TextToSpeech, Android `PdfDocument`.
+- **Teknolojiler:** Kotlin `2.0.21`, AGP `8.13.2`, Jetpack Compose (Material 3), Navigation Compose `2.8.5`, Google ML Kit Text Recognition `16.0.1`, PdfBox-Android `2.0.27.0`, Android `PdfRenderer`, Android `PdfDocument`, Google Gemini API (`gemini-3.5-flash-lite`), Android Jetpack DataStore `1.1.1`, Firebase Authentication & Android Credential Manager, Android TextToSpeech.
+
+---
+
+## Desteklenen Girdi ve Çıktı Belge Biçimleri
+
+### Aktif Girdi Biçimleri
+
+| Format | Çıkarma Yöntemi | Desteklenen İçerik | Desteklenmeyen / Sınırlar | Boyut / Sayfa Sınırı | Çevrimdışı Çıkarma | AI Gereksinimi |
+| --- | --- | --- | --- | --- | --- | --- |
+| **JPG / JPEG** | Google ML Kit OCR (`ImageDocumentProcessor`) | Fotoğraf ve taranmış görsel yazıları | Bozuk/okunamayan görseller | En fazla **20 MB** | Evet (cihaz içi) | Gemini için internet |
+| **PNG** | Google ML Kit OCR (`ImageDocumentProcessor`) | Ekran görüntüsü ve belge görselleri | Bozuk/okunamayan görseller | En fazla **20 MB** | Evet (cihaz içi) | Gemini için internet |
+| **PDF (Dijital)** | PdfBox-Android (`PdfDocumentProcessor`) | Seçilebilir metin, çok sayfalı sıralı içerik, Türkçe karakterler | Şifre korumalı PDF, tam görsel mizanpaj | En fazla **25 MB**, **50 sayfa** | Evet (cihaz içi) | Gemini için internet |
+| **PDF (Taranmış / Karma)** | `PdfRenderer` + Google ML Kit OCR | Görsel tabanlı veya metin+görsel karma sayfalar | Şifre korumalı PDF, çok düşük çözünürlüklü taramalar | En fazla **25 MB**, **50 sayfa** | Evet (cihaz içi) | Gemini için internet |
+| **DOCX (Word)** | Güvenli OOXML ZIP + SAX ayrıştırıcı (`WordDocumentProcessor`) | Paragraflar, başlıklar, temel tablolar, Türkçe karakterler | Eski `.doc`, makrolar, şifreli `.docx`, gömülü görsellerin OCR'ı, yorumlar/değişiklik takibi | En fazla **15 MB** sıkıştırılmış (**25 MB** açılmış, 500 arşiv girişi) | Evet (cihaz içi) | Gemini için internet |
+| **TXT (Düz Metin)** | Akışlı UTF-8 / BOM / UTF-16 / Windows-1254 (`TextDocumentProcessor`) | Paragraflar, noktalama, Türkçe karakterler (`ç, ğ, ı, İ, ö, ş, ü`) | `.txt` uzantılı ikili (binary) dosyalar | En fazla **5 MB** | Evet (cihaz içi) | Gemini için internet |
+
+### Aktif Çıktı Biçimi
+- **PDF Analiz Raporu (`DocumentPdfExporter`):** Belge içeriği, çevrimdışı hızlı özet, Gemini AI analizi (belge adı, belge türü, analiz tarihi, sade açıklama, önemli noktalar, zor terimler) ve iki belge karşılaştırma raporu çok sayfalı Türkçe PDF olarak Android SAF üzerinden kaydedilebilir.
+
+### Önemli Kavram Farkları ve Sınırlamalar
+- **PDF Girdi vs PDF Çıktı:** PDF girdi kullanıcının seçtiği PDF belgesini okumak içindir; PDF çıktı ise ANLA'nın oluşturduğu analiz/özet sonucunu yeni bir PDF olarak dışa aktarır (kaynak belge üzerine yazılmaz).
+- **Dijital PDF vs Taranmış PDF:** Dijital PDF'lerde metin doğrudan `PdfBox-Android` ile çıkarılır; metin katmanı olmayan taranmış sayfalarda ise `PdfRenderer` ile sınırlı çözünürlükte görüntü üretilip mevcut Google ML Kit OCR motoruna aktarılır.
+- **DOCX vs Eski `.doc`:** Yalnızca modern OOXML `.docx` desteklenir; eski Word 97–2003 (`.doc`) biçimi desteklenmez.
+- **Gömülü Görseller ve Şifreli Belgeler:** Word (`.docx`) içindeki gömülü görsellerin OCR ile okunması ve şifre korumalı PDF/Word dosyalarının açılması bu sürümde desteklenmemektedir.
+- **Yerel Çıkarma ve Yapay Zekâ Ayrımı:** Belge metninin çıkarılması, hızlı özet, kopyalama, PDF dışa aktarma ve ücretsiz kota kontrolü cihaz üzerinde çevrimdışı çalışır. Gemini AI analizi, belgeye soru sor (RAG) ve iki belge karşılaştırma için internet bağlantısı ve yapılandırılmış Gemini API erişimi gerekir. Ham ikili PDF/Word dosyaları Gemini'ye gönderilmez; yalnızca çıkarılan metin gönderilir.
 
 ---
 
 ## Navigasyon Mimarisi ve Ekranlar
 
-Uygulama Jetpack Compose `NavHost` üzerine kurulu çok ekranlı bir mimari kullanır.
-
-### 4 Ana Alt Gezinme Sekmesi (`AnlaBottomBar`)
-1. **Ana Sayfa (`home`):** Karşılama başlığı, hızlı belge alma/karşılaştırma aksiyonları, gerçek ücretsiz kullanım kotası kartı, aktif oturum kısayolu ve dürüst son belgeler alanı.
-2. **Tara (`scan`):** Kamera ile tarama, galeriden fotoğraf seçme, SAF ile cihazdan görsel seçme ve desteklenen/planlanan dosya formatı bilgisi.
-3. **Belgeler (`documents`):** Kalıcı belge geçmişi için hazırlanmış ekran (mevcut sürümde sahte geçmiş üretmeden dürüst boş durum + varsa yalnızca geçici aktif oturum belgesi kısayolu).
-4. **Profil (`profile`):** Misafir / oturum açmış kullanıcı durumu, gerçek ücretsiz kota göstergesi, planlanan Premium bilgilendirmesi, uygulama ayarları (tema tercihi), haricî tarayıcıda açılan gizlilik politikası ve sürüm bilgisi.
-
-### Tam Ekran Özellik ve Detay Rotaları (Alt Gezinme Gizli)
-- `analysis` – **Analiz Sonucu:** OCR metni, çevrimdışı hızlı özet, Gemini AI analizi, Türkçe sesli okuma (`onRangeStart` tabanlı duraklat/devam ettir/durdur), PDF dışa aktarma ve panoya kopyalama.
-- `document_chat` – **Belgeye Soru Sor (Yerel RAG):** Belge parçalarına dayalı soru-cevap ekranı.
-- `comparison` – **İki Belge Karşılaştırma:** İki belgenin ortak noktalarını, farklarını, değişen tarih ve tutarlarını karşılaştırma + PDF/kopyalama.
-- `settings` – **Uygulama Ayarları:** DataStore ile kalıcı Sistem / Açık / Koyu tema seçimi.
-- `premium` – **ANLA Premium (Planlanan):** Ödeme/abonelik olmadan planlanan avantajların tanıtımı.
-- `login`, `register`, `forgot_password`, `email_verification` – **Firebase Authentication Ekranları.**
+- **4 Ana Alt Gezinme Sekmesi:** `Ana Sayfa` (`home`), `Tara` (`scan`), `Belgeler` (`documents`), `Profil` (`profile`)
+- **Tam Ekran Özellik Rotaları (Alt gezinme gizli):** `analysis` (**Analiz Sonucu**), `document_chat` (**Belgeye Soru Sor / Local RAG**), `comparison` (**İki Belge Karşılaştırma**), `settings` (**Uygulama Ayarları**), `premium` (**ANLA Premium – Planlanan**), `login`, `register`, `forgot_password`, `email_verification`.
 
 ---
 
-## Şu Anda Çalışan Özellikler
+## Ücretsiz Kota ve Kimlik Doğrulama
 
-- **Görsel formatları:** `JPG` / `JPEG` ve `PNG` (kamera, galeri ve SAF dosya seçici)
-- **Belge okuma (OCR):** Google ML Kit Text Recognition (cihaz içi)
-- **Çevrimdışı hızlı özet:** Kural tabanlı yerel özetleme
-- **Yapay zekâ analizi:** Gemini API ile genel konu, sade Türkçe açıklama, önemli noktalar ve zor terimler
-- **Yerel RAG soru-cevap:** Belge metni parçalama ve yerel bağlam seçimiyle soru-cevap
-- **İki belge karşılaştırma:** Değişen tarih, ücret, yükümlülük ve fark analizi
-- **Sesli okuma (TTS):** Türkçe `TextToSpeech` + `onRangeStart` tabanlı kaldığı yerden devam etme
-- **PDF çıktı & kopyalama:** OCR metni, hızlı özet, AI analizi ve karşılaştırma raporunu çok sayfalı PDF olarak dışa aktarma ve panoya kopyalama
-- **Ücretsiz belge kotası:** Cihaz üzerinde DataStore + SHA-256 belge kimliği ile 5 benzersiz belge hakkı (aynı belgede tekrar hak düşmez, başarısız/iptal işlemlerde hak düşmez)
-- **Firebase Authentication:** Arka uç ve giriş/kayıt/doğrulama/şifre sıfırlama ekranları (misafir kullanım korunur)
-- **Tema tercihi:** DataStore ile kalıcı Sistem / Açık / Koyu tema desteği
+- **Ücretsiz Belge Kotası:** Cihaz üzerinde `DataStore` ve kaynak dosya baytlarından hesaplanan akışlı **SHA-256** parmak izi ile **5 benzersiz belge** hakkı sunulur (JPG, PNG, PDF, DOCX ve TXT için ortak). Aynı belge tekrar açıldığında ek hak düşmez; başarısız, boş, bozuk, şifreli, desteklenmeyen veya iptal edilen işlemler hak düşmez.
+- **Firebase Authentication:** Arka uç ve giriş/kayıt/doğrulama/şifre sıfırlama ekranları mevcuttur; misafir kullanım korunur.
 
 ---
 
 ## Gelecek Aşamalarda Eklenecek Özellikler
 
-- `PDF` girdi belge analizi (`DocumentProcessor` mimarisi hazır, henüz desteklenmiyor)
-- `DOCX` girdi belge analizi (`DocumentProcessor` mimarisi hazır, henüz desteklenmiyor)
-- `TXT` girdi belge analizi (`DocumentProcessor` mimarisi hazır, henüz desteklenmiyor)
 - Kalıcı yerel/bulut belge geçmişi ve arama/filtreleme
 - Google Play Billing / gerçek Premium abonelik ve ödeme akışı
 - Cihazlar arası bulut senkronizasyonu ve uygulama içi hesap silme akışı
@@ -57,5 +57,4 @@ Uygulama Jetpack Compose `NavHost` üzerine kurulu çok ekranlı bir mimari kull
 
 ## Gizlilik Politikası
 
-Yayınlanmış gizlilik politikası:  
 https://nasrii0133.github.io/ANLA-Android/privacy-policy.html

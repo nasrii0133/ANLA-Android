@@ -22,10 +22,16 @@ data class DocumentAnalysisResult(
 ) {
     fun hasExportableContent(): Boolean = toExportableText().isNotBlank()
 
-    fun toExportableText(documentLabel: String = ""): String {
+    fun toExportableText(
+        documentLabel: String = "",
+        documentFormatLabel: String = "",
+        analysisDateLabel: String = ""
+    ): String {
         val sections = mutableListOf<String>()
 
         val cleanDocLabel = documentLabel.trim()
+        val cleanFormatLabel = documentFormatLabel.trim()
+        val cleanDateLabel = analysisDateLabel.trim()
         val cleanSummary = summary.trim()
         val cleanType = documentType.trim()
         val cleanLanguage = detectedLanguage.trim()
@@ -46,8 +52,18 @@ data class DocumentAnalysisResult(
             return ""
         }
 
+        val metadataLines = mutableListOf<String>()
         if (cleanDocLabel.isNotEmpty()) {
-            sections.add("Belge: $cleanDocLabel")
+            metadataLines.add("Belge: $cleanDocLabel")
+        }
+        if (cleanFormatLabel.isNotEmpty()) {
+            metadataLines.add("Belge Türü: $cleanFormatLabel")
+        }
+        if (cleanDateLabel.isNotEmpty()) {
+            metadataLines.add("Analiz Tarihi: $cleanDateLabel")
+        }
+        if (metadataLines.isNotEmpty()) {
+            sections.add(metadataLines.joinToString("\n"))
         }
 
         if (cleanSummary.isNotEmpty()) {

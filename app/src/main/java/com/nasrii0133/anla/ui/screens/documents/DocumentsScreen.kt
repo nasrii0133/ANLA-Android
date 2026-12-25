@@ -82,7 +82,7 @@ fun DocumentsScreen(
             DocumentSessionCard(
                 title = analysisState.documentDisplayName,
                 badgeLabel = stringResource(R.string.documents_active_session_label),
-                typeLabel = analysisState.documentType?.turkishLabel ?: "Görsel Belge",
+                typeLabel = analysisState.formattedTypeSummary,
                 note = stringResource(R.string.documents_active_session_note),
                 onOpen = onOpenActiveAnalysis
             )

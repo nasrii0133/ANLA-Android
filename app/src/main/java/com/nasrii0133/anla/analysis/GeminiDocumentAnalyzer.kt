@@ -48,6 +48,15 @@ class GeminiDocumentAnalyzer(
             )
         }
 
+        if (cleanedInput.length > LongDocumentTextSplitter.MAX_TOTAL_ANALYSIS_CHARS) {
+            logWarn("Analysis skipped: reason=TEXT_LIMIT_EXCEEDED length=${cleanedInput.length}")
+            return AnalysisOutcome.Failure(
+                type = AnalysisErrorType.UNKNOWN,
+                message = "Belge metni tek seferde yapay zekâ analizi sınırını (${LongDocumentTextSplitter.MAX_TOTAL_ANALYSIS_CHARS} karakter) aşıyor. " +
+                    "Metin sessizce kırpılmadı; hızlı özet, belge içi soru-cevap (RAG) ve PDF dışa aktarma özelliklerini kullanabilirsiniz."
+            )
+        }
+
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isBlank()) {
             logWarn("Analysis skipped: reason=MISSING_API_KEY")
@@ -57,17 +66,83 @@ class GeminiDocumentAnalyzer(
             )
         }
 
+        if (cleanedInput.length <= LongDocumentTextSplitter.SINGLE_REQUEST_MAX_CHARS) {
+            return analyzeSinglePrompt(
+                promptText = "Aşağıdaki belge metnini analiz et ve yalnızca istenen JSON şemasına uygun yanıt üret:\n\n$cleanedInput",
+                apiKey = apiKey
+            )
+        }
+
+        // Uzun belge stratejisi: paragraf sınırlarında böl, sırayla analiz et ve bütüncül birleştir
+        val chunks = LongDocumentTextSplitter.splitForAnalysis(cleanedInput)
+        if (chunks.size > LongDocumentTextSplitter.MAX_CHUNKS) {
+            return AnalysisOutcome.Failure(
+                type = AnalysisErrorType.UNKNOWN,
+                message = "Belge ${chunks.size} bölüme ayrılıyor ve en fazla ${LongDocumentTextSplitter.MAX_CHUNKS} bölüm analiz edilebiliyor. " +
+                    "Belgenin sonraki sayfaları sessizce atlanmadı; hızlı özet ve belgeye soru sor (RAG) özelliklerini kullanabilirsiniz."
+            )
+        }
+
+        val partialResults = mutableListOf<DocumentAnalysisResult>()
+        for ((index, chunk) in chunks.withIndex()) {
+            val partPrompt = "Bu metin uzun bir belgenin ${index + 1}/${chunks.size}. bölümüdür. " +
+                "Yalnızca bu bölümde yer alan bilgilere göre istenen JSON şemasında analiz üret:\n\n$chunk"
+            when (val partOutcome = analyzeSinglePrompt(partPrompt, apiKey)) {
+                is AnalysisOutcome.Success -> partialResults.add(partOutcome.result)
+                is AnalysisOutcome.Failure -> return partOutcome
+            }
+        }
+
+        val synthesisInput = buildString {
+            appendLine("Aşağıda uzun bir belgenin ${partialResults.size} bölümüne ait ara analiz sonuçları sırasıyla verilmiştir.")
+            appendLine("Tüm bölümleri tutarlı ve tekrar etmeyen tek bir bütünleşik Türkçe belge analizinde birleştir. Verilmeyen bilgi ekleme.")
+            appendLine()
+            partialResults.forEachIndexed { idx, part ->
+                appendLine("=== BÖLÜM ${idx + 1} ===")
+                if (part.documentType.isNotBlank()) appendLine("Konu: ${part.documentType}")
+                if (part.detectedLanguage.isNotBlank()) appendLine("Dil: ${part.detectedLanguage}")
+                if (part.summary.isNotBlank()) appendLine("Özet: ${part.summary}")
+                if (part.keyPoints.isNotEmpty()) {
+                    appendLine("Önemli Noktalar:")
+                    part.keyPoints.forEach { appendLine("- $it") }
+                }
+                if (part.difficultTerms.isNotEmpty()) {
+                    appendLine("Terimler:")
+                    part.difficultTerms.forEach { appendLine("- ${it.term}: ${it.explanation}") }
+                }
+                appendLine()
+            }
+        }
+
+        return when (val finalOutcome = analyzeSinglePrompt(synthesisInput, apiKey)) {
+            is AnalysisOutcome.Success -> {
+                val mergedNotice = "Uzun belge (${chunks.size} bölüm) parçalara ayrılarak bütüncül analiz edildi."
+                val combinedNotice = listOfNotNull(
+                    finalOutcome.result.notice?.takeIf { it.isNotBlank() },
+                    mergedNotice
+                ).joinToString(" ")
+                AnalysisOutcome.Success(finalOutcome.result.copy(notice = combinedNotice))
+            }
+
+            is AnalysisOutcome.Failure -> finalOutcome
+        }
+    }
+
+    private suspend fun analyzeSinglePrompt(
+        promptText: String,
+        apiKey: String
+    ): AnalysisOutcome {
         return withContext(Dispatchers.IO) {
             val endpoint = "$BASE_URL/$model:generateContent"
             val maxAttempts = RETRY_DELAYS_MS.size + 1
-            val requestBodyJson = buildRequestJson(cleanedInput).toString()
+            val requestBodyJson = buildRequestJson(promptText).toString()
 
             for (attempt in 1..maxAttempts) {
                 ensureActive()
                 val startTimeMs = System.currentTimeMillis()
                 logDebug(
                     "Attempt $attempt/$maxAttempts started: model=$model endpoint=$endpoint " +
-                        "textLength=${cleanedInput.length}"
+                        "textLength=${promptText.length}"
                 )
 
                 var retryDelayMs: Long? = null
@@ -352,7 +427,7 @@ class GeminiDocumentAnalyzer(
             })
         }
 
-    private fun buildRequestJson(documentText: String): JSONObject {
+    private fun buildRequestJson(promptText: String): JSONObject {
         val systemInstruction = JSONObject().put(
             "parts",
             JSONArray().put(
@@ -365,10 +440,7 @@ class GeminiDocumentAnalyzer(
             .put(
                 "parts",
                 JSONArray().put(
-                    JSONObject().put(
-                        "text",
-                        "Aşağıdaki OCR metnini analiz et ve yalnızca istenen JSON şemasına uygun yanıt üret:\n\n$documentText"
-                    )
+                    JSONObject().put("text", promptText)
                 )
             )
 
@@ -504,12 +576,12 @@ class GeminiDocumentAnalyzer(
 
         private const val SYSTEM_PROMPT = """
 Sen ANLA uygulamasının akıllı belge açıklama asistanısın.
-Görevin, OCR (görüntüden metin okuma) ile elde edilmiş belge metinlerini herkesin kolayca anlayabileceği sade Türkçe ile açıklamaktır.
+Görevin, kullanıcının seçtiği görsel (OCR), PDF, Word (DOCX) veya düz metin belgelerinden çıkarılmış metinleri herkesin kolayca anlayabileceği sade Türkçe ile açıklamaktır.
 
 Kurallar:
-1. Metin OCR ile çıkarıldığı için küçük karakter veya yazım bozuklukları içerebilir; bağlamdan anlamını doğru şekilde toparla.
+1. Metin OCR veya belge dönüştürme ile çıkarıldığı için küçük karakter veya satır bozuklukları içerebilir; bağlamdan anlamını doğru şekilde toparla.
 2. Belge hangi dilde olursa olsun tüm açıklamaları sade, anlaşılır ve doğal Türkçe ile yaz.
-3. documentType alanına belgenin genel konusunu ve türünü kısa ve net yaz (ör. "Resmî Bilgilendirme Yazısı", "Elektrik Faturası", "Kira Sözleşmesi", "Ders Duyurusu").
+3. documentType alanına belgenin genel konusunu ve türünü kısa ve net yaz (ör. "Resmî Bilgilendirme Yazısı", "Elektrik Faturası", "Kira Sözleşmesi", "Ders Notları").
 4. detectedLanguage alanına belgenin tespit edilen dilini Türkçe olarak yaz (ör. "Türkçe", "İngilizce").
 5. summary alanına belgenin ne anlattığını karmaşık terim kullanmadan, günlük dilde 2-4 cümleyle açıkla.
 6. keyPoints alanına belgedeki en önemli bilgileri, tarihleri, tutarları veya yapılması gerekenleri kısa maddeler halinde yaz.

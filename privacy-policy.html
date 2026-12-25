@@ -164,10 +164,10 @@
             Android Credential Manager ve Google kimlik doğrulama hizmeti kullanılır.
         </li>
         <li>
-            <strong>Seçtiğiniz belge görselleri:</strong> Android galeri seçicisi veya Android Storage Access Framework
-            (<em>"Dosyalardan Seç"</em>) üzerinden bizzat seçtiğiniz görsel dosyasına yalnızca metin okuma (OCR) ve
-            yerel kota doğrulaması amacıyla erişilir. Uygulama galerinizdeki veya dosyalarınızdaki diğer içerikleri
-            arka planda taramaz veya kopyalamaz.
+            <strong>Seçtiğiniz belgeler ve görseller:</strong> Android galeri seçicisi veya Android Storage Access Framework
+            (<em>"Dosya Seç"</em> / <em>"Cihazdan Dosya Seç"</em>) üzerinden bizzat seçtiğiniz görsel (JPG, PNG), PDF,
+            Microsoft Word (DOCX) veya metin (TXT) dosyasına yalnızca cihaz içi metin çıkarma/OCR ve yerel SHA-256 kota
+            doğrulaması amacıyla erişilir. Uygulama cihazınızdaki diğer dosyaları arka planda taramaz veya kopyalamaz.
         </li>
         <li>
             <strong>Kamera izni ve geçici fotoğraflar:</strong> Kamera izni yalnızca siz <em>"Belge Tara"</em> veya
@@ -189,11 +189,14 @@
     <h2>2. Verilerin İşlenmesi</h2>
     <ul>
         <li>
-            <strong>Görselden Metin Çıkarma (OCR):</strong> Seçtiğiniz veya kamerayla çektiğiniz görseldeki metinler,
-            uygulamaya gömülü <strong>Google ML Kit Text Recognition</strong>
-            (<code>com.google.mlkit:text-recognition</code>) kütüphanesi kullanılarak cihaz üzerinde tanınır. Görsel
-            dosyası geliştiriciye ait bir sunucuya yüklenmez; ML Kit kütüphanesinin teknik kullanım ve tanılama
-            verilerine ilişkin işleme süreçleri ise Google'ın kendi koşullarına tabidir.
+            <strong>Görselden Metin Çıkarma (OCR) ve Cihaz İçi Belge Okuma (PDF, DOCX, TXT):</strong> Seçtiğiniz veya
+            kamerayla çektiğiniz görsellerdeki yazılar ve taranmış PDF sayfaları, uygulamaya gömülü
+            <strong>Google ML Kit Text Recognition</strong> (<code>com.google.mlkit:text-recognition</code>) ile;
+            dijital PDF, Microsoft Word (<code>.docx</code>) ve düz metin (<code>.txt</code>) belgeleri ise cihaz üzerinde
+            çalışan yerel belge işleyicileri ile metne dönüştürülür. Ham görsel, PDF veya Word dosyaları geliştirici
+            sunucusuna veya Gemini API'ye yüklenmez; PDF işleme sırasında oluşturulan geçici önbellek kopyaları işlem
+            bitiminde silinir. ML Kit kütüphanesinin teknik kullanım ve tanılama verilerine ilişkin işleme süreçleri ise
+            Google'ın kendi koşullarına tabidir.
         </li>
         <li>
             <strong>Çevrimdışı Hızlı Özet:</strong> <em>"Hızlı Özet Oluştur"</em> seçeneğini kullandığınızda metin
