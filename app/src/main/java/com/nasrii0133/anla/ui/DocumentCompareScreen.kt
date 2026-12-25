@@ -39,11 +39,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonResult
+import com.nasrii0133.anla.quota.DocumentQuotaState
 
 @Composable
 fun DocumentCompareScreen(
     doc1: CompareDocumentSlot,
     doc2: CompareDocumentSlot,
+    quotaState: DocumentQuotaState,
+    quotaNotice: String?,
     cameraNotice: String?,
     isComparing: Boolean,
     comparisonError: String?,
@@ -57,6 +60,7 @@ fun DocumentCompareScreen(
     onCompare: () -> Unit,
     onSavePdf: (DocumentComparisonResult) -> Unit,
     onCopyAll: (DocumentComparisonResult) -> Unit,
+    onOpenPremium: () -> Unit,
     onBack: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -137,6 +141,74 @@ fun DocumentCompareScreen(
                 onScan = onScanDoc2,
                 onPick = onPickDoc2
             )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Ücretsiz Hak: ${quotaState.remainingDocuments.coerceAtMost(quotaState.maxFreeDocuments)} / ${quotaState.maxFreeDocuments} belge",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onPrimaryContainer
+                    )
+                    TextButton(
+                        onClick = onOpenPremium,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Planlar",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.tertiary
+                        )
+                    }
+                }
+            }
+
+            if (!quotaNotice.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = colorScheme.errorContainer)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "Ücretsiz Belge Kotası Doldu",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = quotaNotice,
+                            fontSize = 13.sp,
+                            color = colorScheme.onErrorContainer,
+                            lineHeight = 19.sp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = onOpenPremium,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Premium Planı İncele",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
 
             if (!cameraNotice.isNullOrBlank()) {
                 Card(

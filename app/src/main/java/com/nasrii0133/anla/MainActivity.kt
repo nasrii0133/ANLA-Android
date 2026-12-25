@@ -48,6 +48,11 @@ import com.nasrii0133.anla.compare.DocumentComparisonService
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.export.PdfExportResult
+import com.nasrii0133.anla.quota.DocumentFingerprint
+import com.nasrii0133.anla.quota.DocumentQuotaManager
+import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.quota.QuotaCheckResult
+import com.nasrii0133.anla.quota.QuotaCommitResult
 import com.nasrii0133.anla.rag.DocumentChatMessage
 import com.nasrii0133.anla.rag.DocumentChunker
 import com.nasrii0133.anla.rag.DocumentQaService
@@ -57,6 +62,7 @@ import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
 import com.nasrii0133.anla.ui.DocumentChatScreen
 import com.nasrii0133.anla.ui.DocumentCompareScreen
+import com.nasrii0133.anla.ui.PremiumPlanScreen
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -86,7 +92,8 @@ class MainActivity : ComponentActivity() {
 private enum class AnlaScreen {
     HOME,
     DOCUMENT_CHAT,
-    DOCUMENT_COMPARE
+    DOCUMENT_COMPARE,
+    PREMIUM
 }
 
 private enum class CaptureTarget {
@@ -107,6 +114,8 @@ fun ANLAHomeScreen() {
     val geminiAnalyzer = remember { GeminiDocumentAnalyzer() }
     val documentQaService = remember { DocumentQaService() }
     val comparisonService = remember { DocumentComparisonService() }
+    val quotaManager = remember(context) { DocumentQuotaManager.create(context) }
+    val quotaState by quotaManager.quotaStateFlow.collectAsState(initial = DocumentQuotaState())
     val ttsController = remember(context) { TurkishTtsController(context) }
     val ttsState by ttsController.uiState.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -119,12 +128,14 @@ fun ANLAHomeScreen() {
     }
 
     var currentScreen by remember { mutableStateOf(AnlaScreen.HOME) }
+    var previousScreenBeforePremium by remember { mutableStateOf(AnlaScreen.HOME) }
     var activeCaptureTargetName by rememberSaveable { mutableStateOf(CaptureTarget.HOME.name) }
     var recognizedText by remember { mutableStateOf("") }
     var documentDisplayName by remember { mutableStateOf("Yüklenen Belge") }
     var summaryText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var cameraNotice by remember { mutableStateOf<String?>(null) }
+    var quotaNotice by remember { mutableStateOf<String?>(null) }
     var aiResult by remember { mutableStateOf<DocumentAnalysisResult?>(null) }
     var isAnalyzingAi by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf<String?>(null) }
@@ -231,6 +242,14 @@ fun ANLAHomeScreen() {
         }
     }
 
+    fun openPremiumScreen() {
+        ttsController.stop()
+        if (currentScreen != AnlaScreen.PREMIUM) {
+            previousScreenBeforePremium = currentScreen
+        }
+        currentScreen = AnlaScreen.PREMIUM
+    }
+
     fun processDocumentUri(
         uri: Uri,
         sourceLabel: String? = null,
@@ -238,63 +257,138 @@ fun ANLAHomeScreen() {
     ) {
         val ocrRequestId = activeOcrRequestId + 1
         activeOcrRequestId = ocrRequestId
-        activeAiRequestId += 1
-        aiJob?.cancel()
-        aiJob = null
-        activeChatSessionId += 1
-        chatJob?.cancel()
-        chatJob = null
-        chatMessages = emptyList()
-        isAnsweringQuestion = false
-        currentScreen = AnlaScreen.HOME
-        ttsController.stop()
-        isAnalyzingAi = false
-        aiResult = null
-        aiError = null
-        cameraNotice = null
-        documentDisplayName = sourceLabel ?: resolveDocumentDisplayName(context, uri)
-        status = "Belge inceleniyor..."
-        recognizedText = ""
-        summaryText = ""
 
-        try {
-            val image = InputImage.fromFilePath(context, uri)
-            val recognizer = TextRecognition.getClient(
-                TextRecognizerOptions.DEFAULT_OPTIONS
-            )
+        coroutineScope.launch {
+            val documentHash = DocumentFingerprint.sha256FromUri(context, uri)
+            if (activeOcrRequestId != ocrRequestId) {
+                onFinished?.invoke()
+                return@launch
+            }
 
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    if (activeOcrRequestId == ocrRequestId) {
+            if (documentHash == null) {
+                status = "Görsel açılamadı veya dosya içeriği boş."
+                onFinished?.invoke()
+                return@launch
+            }
+
+            when (val quotaCheck = quotaManager.checkBeforeProcessing(documentHash)) {
+                is QuotaCheckResult.LimitReached -> {
+                    quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                        "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                is QuotaCheckResult.InvalidDocument -> {
+                    status = quotaCheck.reason
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                is QuotaCheckResult.Allowed -> {
+                    quotaNotice = null
+                }
+            }
+
+            if (activeOcrRequestId != ocrRequestId) {
+                onFinished?.invoke()
+                return@launch
+            }
+
+            activeAiRequestId += 1
+            aiJob?.cancel()
+            aiJob = null
+            activeChatSessionId += 1
+            chatJob?.cancel()
+            chatJob = null
+            chatMessages = emptyList()
+            isAnsweringQuestion = false
+            currentScreen = AnlaScreen.HOME
+            ttsController.stop()
+            isAnalyzingAi = false
+            aiResult = null
+            aiError = null
+            cameraNotice = null
+            documentDisplayName = sourceLabel ?: resolveDocumentDisplayName(context, uri)
+            status = "Belge inceleniyor..."
+            recognizedText = ""
+            summaryText = ""
+
+            try {
+                val image = InputImage.fromFilePath(context, uri)
+                val recognizer = TextRecognition.getClient(
+                    TextRecognizerOptions.DEFAULT_OPTIONS
+                )
+
+                recognizer.process(image)
+                    .addOnSuccessListener { visionText ->
                         val extractedText = visionText.text
+                        recognizer.close()
+                        onFinished?.invoke()
+
+                        if (activeOcrRequestId != ocrRequestId) {
+                            quotaManager.skipOnFailureOrCancel("Daha yeni bir belge seçildiği için kota düşülmedi.")
+                            return@addOnSuccessListener
+                        }
+
                         if (extractedText.isBlank()) {
+                            quotaManager.skipOnFailureOrCancel("Boş OCR çıktısı için kota düşülmedi.")
                             recognizedText = ""
                             status = "Görselde okunabilir bir yazı bulunamadı."
-                        } else {
-                            recognizedText = extractedText
-                            status = "Belgedeki yazılar başarıyla çıkarıldı."
+                            return@addOnSuccessListener
+                        }
+
+                        coroutineScope.launch {
+                            val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)
+                            if (activeOcrRequestId != ocrRequestId) return@launch
+
+                            when (commitResult) {
+                                is QuotaCommitResult.Consumed -> {
+                                    recognizedText = extractedText
+                                    status = "Belgedeki yazılar başarıyla çıkarıldı. " +
+                                        "(Kalan ücretsiz hak: ${commitResult.remainingDocuments}/${quotaState.maxFreeDocuments})"
+                                }
+
+                                is QuotaCommitResult.AlreadyCounted -> {
+                                    recognizedText = extractedText
+                                    status = "Belgedeki yazılar başarıyla çıkarıldı. " +
+                                        "(Daha önce işlenen belge — ek hak düşülmedi.)"
+                                }
+
+                                is QuotaCommitResult.LimitReached -> {
+                                    recognizedText = ""
+                                    status = ""
+                                    quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                        "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                }
+
+                                is QuotaCommitResult.NotConsumed -> {
+                                    recognizedText = extractedText
+                                    status = "Belgedeki yazılar başarıyla çıkarıldı."
+                                }
+                            }
                         }
                     }
-
-                    recognizer.close()
-                    onFinished?.invoke()
-                }
-                .addOnFailureListener {
-                    if (activeOcrRequestId == ocrRequestId) {
-                        status = "Belge okunurken bir hata oluştu."
+                    .addOnFailureListener {
+                        quotaManager.skipOnFailureOrCancel("OCR başarısız olduğu için kota düşülmedi.")
+                        if (activeOcrRequestId == ocrRequestId) {
+                            status = "Belge okunurken bir hata oluştu."
+                        }
+                        recognizer.close()
+                        onFinished?.invoke()
                     }
-                    recognizer.close()
-                    onFinished?.invoke()
+                    .addOnCanceledListener {
+                        quotaManager.skipOnFailureOrCancel("OCR iptal edildiği için kota düşülmedi.")
+                        recognizer.close()
+                        onFinished?.invoke()
+                    }
+            } catch (e: Exception) {
+                quotaManager.skipOnFailureOrCancel("Görsel açılamadığı için kota düşülmedi.")
+                if (activeOcrRequestId == ocrRequestId) {
+                    status = "Görsel açılamadı: ${e.localizedMessage}"
                 }
-                .addOnCanceledListener {
-                    recognizer.close()
-                    onFinished?.invoke()
-                }
-        } catch (e: Exception) {
-            if (activeOcrRequestId == ocrRequestId) {
-                status = "Görsel açılamadı: ${e.localizedMessage}"
+                onFinished?.invoke()
             }
-            onFinished?.invoke()
         }
     }
 
@@ -313,31 +407,19 @@ fun ANLAHomeScreen() {
         sourceLabel: String? = null,
         onFinished: (() -> Unit)? = null
     ) {
-        clearComparisonOutput()
-        cameraNotice = null
-        val displayName = sourceLabel ?: resolveDocumentDisplayName(context, uri)
-
         val requestId = if (slotIndex == 1) {
             val nextId = activeCompareDoc1OcrId + 1
             activeCompareDoc1OcrId = nextId
-            compareDoc1 = CompareDocumentSlot(
-                name = displayName,
-                text = "",
-                status = "Belge inceleniyor...",
-                isProcessingOcr = true
-            )
             nextId
         } else {
             val nextId = activeCompareDoc2OcrId + 1
             activeCompareDoc2OcrId = nextId
-            compareDoc2 = CompareDocumentSlot(
-                name = displayName,
-                text = "",
-                status = "Belge inceleniyor...",
-                isProcessingOcr = true
-            )
             nextId
         }
+
+        fun isCurrentRequest(): Boolean =
+            (slotIndex == 1 && activeCompareDoc1OcrId == requestId) ||
+                (slotIndex == 2 && activeCompareDoc2OcrId == requestId)
 
         fun updateSlotIfCurrent(updated: CompareDocumentSlot) {
             if (slotIndex == 1 && activeCompareDoc1OcrId == requestId) {
@@ -347,71 +429,190 @@ fun ANLAHomeScreen() {
             }
         }
 
-        try {
-            val image = InputImage.fromFilePath(context, uri)
-            val recognizer = TextRecognition.getClient(
-                TextRecognizerOptions.DEFAULT_OPTIONS
-            )
+        coroutineScope.launch {
+            val documentHash = DocumentFingerprint.sha256FromUri(context, uri)
+            if (!isCurrentRequest()) {
+                onFinished?.invoke()
+                return@launch
+            }
 
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val extracted = visionText.text
-                    if (extracted.isBlank()) {
-                        updateSlotIfCurrent(
-                            CompareDocumentSlot(
-                                name = displayName,
-                                text = "",
-                                status = "Görselde okunabilir bir yazı bulunamadı.",
-                                isProcessingOcr = false
-                            )
-                        )
-                    } else {
-                        updateSlotIfCurrent(
-                            CompareDocumentSlot(
-                                name = displayName,
-                                text = extracted,
-                                status = "Metin başarıyla çıkarıldı.",
-                                isProcessingOcr = false
-                            )
-                        )
-                    }
-                    recognizer.close()
+            if (documentHash == null) {
+                updateSlotIfCurrent(
+                    CompareDocumentSlot(
+                        name = sourceLabel ?: resolveDocumentDisplayName(context, uri),
+                        text = "",
+                        status = "Görsel açılamadı veya dosya boş.",
+                        isProcessingOcr = false
+                    )
+                )
+                onFinished?.invoke()
+                return@launch
+            }
+
+            when (val quotaCheck = quotaManager.checkBeforeProcessing(documentHash)) {
+                is QuotaCheckResult.LimitReached -> {
+                    quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                        "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
                     onFinished?.invoke()
+                    return@launch
                 }
-                .addOnFailureListener {
+
+                is QuotaCheckResult.InvalidDocument -> {
                     updateSlotIfCurrent(
                         CompareDocumentSlot(
-                            name = displayName,
+                            name = sourceLabel ?: resolveDocumentDisplayName(context, uri),
                             text = "",
-                            status = "Belge okunurken bir hata oluştu.",
+                            status = quotaCheck.reason,
                             isProcessingOcr = false
                         )
                     )
-                    recognizer.close()
                     onFinished?.invoke()
+                    return@launch
                 }
-                .addOnCanceledListener {
-                    updateSlotIfCurrent(
-                        CompareDocumentSlot(
-                            name = displayName,
-                            text = "",
-                            status = "Belge okuma iptal edildi.",
-                            isProcessingOcr = false
-                        )
-                    )
-                    recognizer.close()
-                    onFinished?.invoke()
+
+                is QuotaCheckResult.Allowed -> {
+                    quotaNotice = null
                 }
-        } catch (e: Exception) {
+            }
+
+            if (!isCurrentRequest()) {
+                onFinished?.invoke()
+                return@launch
+            }
+
+            clearComparisonOutput()
+            cameraNotice = null
+            val displayName = sourceLabel ?: resolveDocumentDisplayName(context, uri)
             updateSlotIfCurrent(
                 CompareDocumentSlot(
                     name = displayName,
                     text = "",
-                    status = "Görsel açılamadı: ${e.localizedMessage}",
-                    isProcessingOcr = false
+                    status = "Belge inceleniyor...",
+                    isProcessingOcr = true
                 )
             )
-            onFinished?.invoke()
+
+            try {
+                val image = InputImage.fromFilePath(context, uri)
+                val recognizer = TextRecognition.getClient(
+                    TextRecognizerOptions.DEFAULT_OPTIONS
+                )
+
+                recognizer.process(image)
+                    .addOnSuccessListener { visionText ->
+                        val extracted = visionText.text
+                        recognizer.close()
+                        onFinished?.invoke()
+
+                        if (!isCurrentRequest()) {
+                            quotaManager.skipOnFailureOrCancel("Daha yeni belge seçildiği için kota düşülmedi.")
+                            return@addOnSuccessListener
+                        }
+
+                        if (extracted.isBlank()) {
+                            quotaManager.skipOnFailureOrCancel("Boş OCR çıktısı için kota düşülmedi.")
+                            updateSlotIfCurrent(
+                                CompareDocumentSlot(
+                                    name = displayName,
+                                    text = "",
+                                    status = "Görselde okunabilir bir yazı bulunamadı.",
+                                    isProcessingOcr = false
+                                )
+                            )
+                            return@addOnSuccessListener
+                        }
+
+                        coroutineScope.launch {
+                            val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)
+                            if (!isCurrentRequest()) return@launch
+
+                            when (commitResult) {
+                                is QuotaCommitResult.Consumed -> {
+                                    updateSlotIfCurrent(
+                                        CompareDocumentSlot(
+                                            name = displayName,
+                                            text = extracted,
+                                            status = "Metin çıkarıldı (Kalan hak: ${commitResult.remainingDocuments}/${quotaState.maxFreeDocuments}).",
+                                            isProcessingOcr = false
+                                        )
+                                    )
+                                }
+
+                                is QuotaCommitResult.AlreadyCounted -> {
+                                    updateSlotIfCurrent(
+                                        CompareDocumentSlot(
+                                            name = displayName,
+                                            text = extracted,
+                                            status = "Metin çıkarıldı (Daha önce işlenen belge — ek hak düşülmedi).",
+                                            isProcessingOcr = false
+                                        )
+                                    )
+                                }
+
+                                is QuotaCommitResult.LimitReached -> {
+                                    updateSlotIfCurrent(
+                                        CompareDocumentSlot(
+                                            name = displayName,
+                                            text = "",
+                                            status = "Ücretsiz belge kotası dolduğu için işlenemedi.",
+                                            isProcessingOcr = false
+                                        )
+                                    )
+                                    quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                        "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                }
+
+                                is QuotaCommitResult.NotConsumed -> {
+                                    updateSlotIfCurrent(
+                                        CompareDocumentSlot(
+                                            name = displayName,
+                                            text = extracted,
+                                            status = "Metin başarıyla çıkarıldı.",
+                                            isProcessingOcr = false
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .addOnFailureListener {
+                        quotaManager.skipOnFailureOrCancel("OCR başarısız olduğu için kota düşülmedi.")
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = "Belge okunurken bir hata oluştu.",
+                                isProcessingOcr = false
+                            )
+                        )
+                        recognizer.close()
+                        onFinished?.invoke()
+                    }
+                    .addOnCanceledListener {
+                        quotaManager.skipOnFailureOrCancel("OCR iptal edildiği için kota düşülmedi.")
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = "Belge okuma iptal edildi.",
+                                isProcessingOcr = false
+                            )
+                        )
+                        recognizer.close()
+                        onFinished?.invoke()
+                    }
+            } catch (e: Exception) {
+                quotaManager.skipOnFailureOrCancel("Görsel açılamadığı için kota düşülmedi.")
+                updateSlotIfCurrent(
+                    CompareDocumentSlot(
+                        name = displayName,
+                        text = "",
+                        status = "Görsel açılamadı: ${e.localizedMessage}",
+                        isProcessingOcr = false
+                    )
+                )
+                onFinished?.invoke()
+            }
         }
     }
 
@@ -511,20 +712,30 @@ fun ANLAHomeScreen() {
 
     fun startDocumentCameraScan(target: CaptureTarget = CaptureTarget.HOME) {
         activeCaptureTargetName = target.name
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-            cameraNotice = "Bu cihazda kamera donanımı bulunamadı. Belgenizi galeriden seçerek devam edebilirsiniz."
-            return
-        }
+        coroutineScope.launch {
+            val latestQuota = quotaManager.getCurrentState()
+            if (latestQuota.isQuotaExhausted) {
+                quotaNotice = "Ücretsiz plandaki ${latestQuota.maxFreeDocuments} farklı belge işleme hakkınız doldu. " +
+                    "Yeni kamera taraması yerine daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                return@launch
+            }
+            quotaNotice = null
 
-        val hasPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
+            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                cameraNotice = "Bu cihazda kamera donanımı bulunamadı. Belgenizi galeriden seçerek devam edebilirsiniz."
+                return@launch
+            }
 
-        if (hasPermission) {
-            launchCameraCapture()
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (hasPermission) {
+                launchCameraCapture()
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
         }
     }
 
@@ -660,6 +871,17 @@ fun ANLAHomeScreen() {
         return
     }
 
+    if (currentScreen == AnlaScreen.PREMIUM) {
+        BackHandler {
+            currentScreen = previousScreenBeforePremium
+        }
+        PremiumPlanScreen(
+            quotaState = quotaState,
+            onBack = { currentScreen = previousScreenBeforePremium }
+        )
+        return
+    }
+
     if (currentScreen == AnlaScreen.DOCUMENT_COMPARE) {
         BackHandler {
             currentScreen = AnlaScreen.HOME
@@ -667,6 +889,8 @@ fun ANLAHomeScreen() {
         DocumentCompareScreen(
             doc1 = compareDoc1,
             doc2 = compareDoc2,
+            quotaState = quotaState,
+            quotaNotice = quotaNotice,
             cameraNotice = cameraNotice,
             isComparing = isComparing,
             comparisonError = comparisonError,
@@ -705,6 +929,7 @@ fun ANLAHomeScreen() {
                     showFeedback("Kopyalanacak karşılaştırma metni bulunamadı.")
                 }
             },
+            onOpenPremium = { openPremiumScreen() },
             onBack = { currentScreen = AnlaScreen.HOME }
         )
         return
@@ -779,7 +1004,59 @@ fun ANLAHomeScreen() {
                 lineHeight = 21.sp
             )
 
-            Spacer(modifier = Modifier.height(35.dp))
+            Spacer(modifier = Modifier.height(20.dp))
+
+            val remainingQuotaCount = quotaState.remainingDocuments.coerceAtMost(quotaState.maxFreeDocuments)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = colorScheme.primaryContainer,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (quotaState.isQuotaExhausted) colorScheme.error.copy(alpha = 0.6f)
+                    else colorScheme.primary.copy(alpha = 0.25f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ücretsiz Plan • Kalan Hak: $remainingQuotaCount / ${quotaState.maxFreeDocuments} belge",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = if (quotaState.isQuotaExhausted) {
+                                "Yeni belge hakkınız doldu; önceki belgeler açılabilir"
+                            } else {
+                                "Aynı belge tekrar işlendiğinde hak düşmez"
+                            },
+                            fontSize = 11.sp,
+                            color = colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+
+                    TextButton(
+                        onClick = { openPremiumScreen() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Premium",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.tertiary
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             Button(
                 onClick = { startDocumentCameraScan(CaptureTarget.HOME) },
@@ -854,6 +1131,52 @@ fun ANLAHomeScreen() {
                     fontWeight = FontWeight.Bold,
                     color = colorScheme.tertiary
                 )
+            }
+
+            quotaNotice?.let { limitMessage ->
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = colorScheme.errorContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = "Ücretsiz Belge Kotası Doldu",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.error
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = limitMessage,
+                            fontSize = 14.sp,
+                            color = colorScheme.onErrorContainer,
+                            lineHeight = 20.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        TextButton(
+                            onClick = { openPremiumScreen() },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Premium Planı İncele",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.error
+                            )
+                        }
+                    }
+                }
             }
 
             cameraNotice?.let { noticeText ->

@@ -74,4 +74,5 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation(libs.okhttp)
+    implementation(libs.androidx.datastore.preferences)
 }
