@@ -1,0 +1,1203 @@
+package com.nasrii0133.anla.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.nasrii0133.anla.analysis.AnalysisOutcome
+import com.nasrii0133.anla.analysis.DocumentAnalysisResult
+import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
+import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
+import com.nasrii0133.anla.auth.AuthActionResult
+import com.nasrii0133.anla.auth.AuthState
+import com.nasrii0133.anla.auth.AuthUser
+import com.nasrii0133.anla.auth.AuthUserActionResult
+import com.nasrii0133.anla.auth.FirebaseAuthRepository
+import com.nasrii0133.anla.auth.GoogleSignInCredentialResult
+import com.nasrii0133.anla.auth.GoogleSignInHelper
+import com.nasrii0133.anla.compare.CompareDocumentSlot
+import com.nasrii0133.anla.compare.DocumentComparisonOutcome
+import com.nasrii0133.anla.compare.DocumentComparisonResult
+import com.nasrii0133.anla.compare.DocumentComparisonService
+import com.nasrii0133.anla.document.DocumentProcessingResult
+import com.nasrii0133.anla.document.DocumentProcessorRegistry
+import com.nasrii0133.anla.document.DocumentSource
+import com.nasrii0133.anla.document.DocumentType
+import com.nasrii0133.anla.document.SelectedDocument
+import com.nasrii0133.anla.export.ClipboardHelper
+import com.nasrii0133.anla.export.DocumentPdfExporter
+import com.nasrii0133.anla.export.PdfExportResult
+import com.nasrii0133.anla.media.ImageFileValidator
+import com.nasrii0133.anla.media.ImageValidationResult
+import com.nasrii0133.anla.quota.DocumentFingerprint
+import com.nasrii0133.anla.quota.DocumentQuotaManager
+import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.quota.QuotaCheckResult
+import com.nasrii0133.anla.quota.QuotaCommitResult
+import com.nasrii0133.anla.rag.DocumentChatMessage
+import com.nasrii0133.anla.rag.DocumentChunker
+import com.nasrii0133.anla.rag.DocumentQaService
+import com.nasrii0133.anla.rag.RagAnswerOutcome
+import com.nasrii0133.anla.settings.AppThemeMode
+import com.nasrii0133.anla.settings.ThemePreferenceRepository
+import com.nasrii0133.anla.tts.TtsUiState
+import com.nasrii0133.anla.tts.TurkishTtsController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class CaptureTarget {
+    PRIMARY,
+    COMPARE_DOC_1,
+    COMPARE_DOC_2
+}
+
+data class PendingPdfExport(
+    val title: String,
+    val content: String
+)
+
+data class AnalysisUiState(
+    val documentDisplayName: String = "Yüklenen Belge",
+    val documentSource: DocumentSource? = null,
+    val documentType: DocumentType? = null,
+    val recognizedText: String = "",
+    val summaryText: String = "",
+    val status: String = "",
+    val isProcessingOcr: Boolean = false,
+    val isAnalyzingAi: Boolean = false,
+    val aiResult: DocumentAnalysisResult? = null,
+    val aiError: String? = null,
+    val cameraNotice: String? = null,
+    val quotaNotice: String? = null,
+    val isExportingPdf: Boolean = false
+) {
+    val hasActiveDocument: Boolean
+        get() = recognizedText.isNotBlank() || isProcessingOcr
+
+    val chunkCount: Int
+        get() = if (recognizedText.isBlank()) 0 else DocumentChunker.chunkDocument(recognizedText).size
+}
+
+data class ChatUiState(
+    val messages: List<DocumentChatMessage> = emptyList(),
+    val isAnswering: Boolean = false
+)
+
+data class ComparisonUiState(
+    val doc1: CompareDocumentSlot = CompareDocumentSlot(),
+    val doc2: CompareDocumentSlot = CompareDocumentSlot(),
+    val result: DocumentComparisonResult? = null,
+    val error: String? = null,
+    val isComparing: Boolean = false
+)
+
+data class AuthUiState(
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val forgotPasswordPrefillEmail: String = ""
+)
+
+sealed interface AnlaUiEvent {
+    data class ShowFeedback(val message: String) : AnlaUiEvent
+    data object NavigateToAnalysis : AnlaUiEvent
+    data object NavigateAfterAuthSuccess : AnlaUiEvent
+    data object NavigateToEmailVerification : AnlaUiEvent
+    data object NavigateAfterSignOut : AnlaUiEvent
+}
+
+class AnlaAppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext: Context = application.applicationContext
+
+    private val offlineAnalyzer = OfflineRuleBasedAnalyzer()
+    private val geminiAnalyzer = GeminiDocumentAnalyzer()
+    private val documentQaService = DocumentQaService()
+    private val comparisonService = DocumentComparisonService()
+    private val processorRegistry = DocumentProcessorRegistry()
+    private val quotaManager = DocumentQuotaManager.create(appContext)
+    private val authRepository = FirebaseAuthRepository.create()
+    private val themeRepository = ThemePreferenceRepository.create(appContext)
+    private val ttsController = TurkishTtsController(appContext)
+
+    val quotaState: StateFlow<DocumentQuotaState> = quotaManager.quotaStateFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = DocumentQuotaState()
+        )
+
+    val themeMode: StateFlow<AppThemeMode> = themeRepository.themeModeFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppThemeMode.SYSTEM
+        )
+
+    val ttsState: StateFlow<TtsUiState> = ttsController.uiState
+
+    private val refreshedAuthUser = MutableStateFlow<AuthUser?>(null)
+
+    val authState: StateFlow<AuthState> = authRepository.authState
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AuthState.SignedOut
+        )
+
+    val currentAuthUser: StateFlow<AuthUser?> = combine(authState, refreshedAuthUser) { state, overrideUser ->
+        val observed = (state as? AuthState.Authenticated)?.user
+        when {
+            observed == null -> null
+            overrideUser?.uid == observed.uid -> overrideUser
+            else -> observed
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = authRepository.getCurrentUser()
+    )
+
+    private val _analysisState = MutableStateFlow(AnalysisUiState())
+    val analysisState: StateFlow<AnalysisUiState> = _analysisState.asStateFlow()
+
+    private val _chatState = MutableStateFlow(ChatUiState())
+    val chatState: StateFlow<ChatUiState> = _chatState.asStateFlow()
+
+    private val _comparisonState = MutableStateFlow(ComparisonUiState())
+    val comparisonState: StateFlow<ComparisonUiState> = _comparisonState.asStateFlow()
+
+    private val _authUiState = MutableStateFlow(AuthUiState())
+    val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
+
+    private val _events = MutableSharedFlow<AnlaUiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<AnlaUiEvent> = _events.asSharedFlow()
+
+    var pendingPdfExport: PendingPdfExport? = null
+        private set
+
+    private var activeOcrRequestId: Long = 0L
+    private var primaryOcrJob: Job? = null
+    private var activeAiRequestId: Long = 0L
+    private var aiJob: Job? = null
+    private var activeChatSessionId: Long = 0L
+    private var chatJob: Job? = null
+    private var nextChatMessageId: Long = 1L
+
+    private var activeCompareDoc1OcrId: Long = 0L
+    private var activeCompareDoc2OcrId: Long = 0L
+    private var compareDoc1Job: Job? = null
+    private var compareDoc2Job: Job? = null
+    private var activeCompareRequestId: Long = 0L
+    private var compareJob: Job? = null
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            themeRepository.setThemeMode(mode)
+        }
+    }
+
+    fun emitFeedback(message: String) {
+        _events.tryEmit(AnlaUiEvent.ShowFeedback(message))
+    }
+
+    fun setCameraNotice(message: String?) {
+        _analysisState.update { it.copy(cameraNotice = message) }
+    }
+
+    fun clearQuotaNotice() {
+        _analysisState.update { it.copy(quotaNotice = null) }
+    }
+
+    suspend fun canStartCameraCapture(): Boolean {
+        val latestQuota = quotaManager.getCurrentState()
+        if (latestQuota.isQuotaExhausted) {
+            _analysisState.update {
+                it.copy(
+                    quotaNotice = "Ücretsiz plandaki ${latestQuota.maxFreeDocuments} farklı belge işleme hakkınız doldu. " +
+                        "Yeni kamera taraması yerine daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                )
+            }
+            return false
+        }
+        _analysisState.update { it.copy(quotaNotice = null) }
+        return true
+    }
+
+    fun preparePdfExport(title: String, content: String): Boolean {
+        if (_analysisState.value.isExportingPdf) return false
+        if (content.isBlank()) {
+            emitFeedback("Kaydedilecek metin bulunamadı.")
+            return false
+        }
+        pendingPdfExport = PendingPdfExport(title = title, content = content)
+        return true
+    }
+
+    fun clearPendingPdfExport() {
+        pendingPdfExport = null
+    }
+
+    fun completePdfExport(uri: Uri?) {
+        val exportRequest = pendingPdfExport
+        pendingPdfExport = null
+
+        if (uri == null) {
+            emitFeedback("PDF kaydetme iptal edildi.")
+            return
+        }
+        if (exportRequest == null || exportRequest.content.isBlank()) {
+            emitFeedback("Kaydedilecek metin bulunamadı.")
+            return
+        }
+
+        _analysisState.update { it.copy(isExportingPdf = true) }
+        viewModelScope.launch {
+            try {
+                when (
+                    val result = DocumentPdfExporter.exportToUri(
+                        context = appContext,
+                        uri = uri,
+                        title = exportRequest.title,
+                        content = exportRequest.content
+                    )
+                ) {
+                    is PdfExportResult.Success -> {
+                        val pageLabel = if (result.pageCount == 1) "1 sayfa" else "${result.pageCount} sayfa"
+                        emitFeedback("PDF başarıyla kaydedildi ($pageLabel).")
+                    }
+
+                    is PdfExportResult.Error -> {
+                        emitFeedback(result.message)
+                    }
+                }
+            } finally {
+                _analysisState.update { it.copy(isExportingPdf = false) }
+            }
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String, successMessage: String, emptyMessage: String) {
+        val copied = ClipboardHelper.copyText(
+            context = appContext,
+            label = label,
+            text = text
+        )
+        emitFeedback(if (copied) successMessage else emptyMessage)
+    }
+
+    fun speakText(targetId: String, text: String) {
+        ttsController.speak(targetId, text)
+    }
+
+    fun pauseTts() {
+        ttsController.pause()
+    }
+
+    fun resumeTts() {
+        ttsController.resume()
+    }
+
+    fun stopTts() {
+        ttsController.stop()
+    }
+
+    fun onActivityStopped() {
+        ttsController.pause()
+    }
+
+    fun processDocumentUri(
+        uri: Uri,
+        source: DocumentSource,
+        sourceLabel: String? = null,
+        onFinished: (() -> Unit)? = null
+    ) {
+        val ocrRequestId = activeOcrRequestId + 1
+        activeOcrRequestId = ocrRequestId
+        primaryOcrJob?.cancel()
+
+        primaryOcrJob = viewModelScope.launch {
+            try {
+                val displayName = sourceLabel ?: resolveDocumentDisplayName(appContext, uri)
+                val mimeType = resolveMimeType(appContext, uri)
+                val docType = DocumentType.fromMimeTypeAndName(mimeType, displayName)
+
+                if (!docType.isCurrentlySupported) {
+                    val unsupportedMsg = processorRegistry.unsupportedMessageFor(docType)
+                    if (activeOcrRequestId == ocrRequestId) {
+                        _analysisState.update { it.copy(status = unsupportedMsg, cameraNotice = null) }
+                        emitFeedback(unsupportedMsg)
+                    }
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                when (val validation = ImageFileValidator.validateImageUri(appContext, uri)) {
+                    is ImageValidationResult.Invalid -> {
+                        if (activeOcrRequestId == ocrRequestId) {
+                            _analysisState.update { it.copy(status = validation.message) }
+                            emitFeedback(validation.message)
+                        }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is ImageValidationResult.Valid -> Unit
+                }
+
+                if (activeOcrRequestId != ocrRequestId) {
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                val documentHash = DocumentFingerprint.sha256FromUri(appContext, uri)
+                if (activeOcrRequestId != ocrRequestId) {
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                if (documentHash == null) {
+                    val err = "Görsel açılamadı veya dosya içeriği boş."
+                    _analysisState.update { it.copy(status = err) }
+                    emitFeedback(err)
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                when (val quotaCheck = quotaManager.checkBeforeProcessing(documentHash)) {
+                    is QuotaCheckResult.LimitReached -> {
+                        _analysisState.update {
+                            it.copy(
+                                quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                    "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                            )
+                        }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaCheckResult.InvalidDocument -> {
+                        _analysisState.update { it.copy(status = quotaCheck.reason) }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaCheckResult.Allowed -> {
+                        _analysisState.update { it.copy(quotaNotice = null) }
+                    }
+                }
+
+                if (activeOcrRequestId != ocrRequestId) {
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                // Önceki AI, sohbet ve TTS işlemlerini temizle
+                activeAiRequestId += 1
+                aiJob?.cancel()
+                aiJob = null
+                activeChatSessionId += 1
+                chatJob?.cancel()
+                chatJob = null
+                _chatState.value = ChatUiState()
+                ttsController.stop()
+
+                _analysisState.update {
+                    it.copy(
+                        documentDisplayName = displayName,
+                        documentSource = source,
+                        documentType = docType,
+                        recognizedText = "",
+                        summaryText = "",
+                        status = "Belge inceleniyor...",
+                        isProcessingOcr = true,
+                        isAnalyzingAi = false,
+                        aiResult = null,
+                        aiError = null,
+                        cameraNotice = null,
+                        quotaNotice = null
+                    )
+                }
+                _events.tryEmit(AnlaUiEvent.NavigateToAnalysis)
+
+                val selectedDocument = SelectedDocument(
+                    uri = uri,
+                    displayName = displayName,
+                    mimeType = mimeType,
+                    type = docType,
+                    source = source
+                )
+
+                val result = processorRegistry.process(appContext, selectedDocument)
+                onFinished?.invoke()
+
+                if (activeOcrRequestId != ocrRequestId) {
+                    quotaManager.skipOnFailureOrCancel("Daha yeni bir belge seçildiği için kota düşülmedi.")
+                    return@launch
+                }
+
+                when (result) {
+                    is DocumentProcessingResult.UnsupportedFormat -> {
+                        quotaManager.skipOnFailureOrCancel("Desteklenmeyen dosya formatı için kota düşülmedi.")
+                        _analysisState.update {
+                            it.copy(
+                                isProcessingOcr = false,
+                                recognizedText = "",
+                                status = result.message
+                            )
+                        }
+                    }
+
+                    is DocumentProcessingResult.Failure -> {
+                        quotaManager.skipOnFailureOrCancel("OCR başarısız olduğu için kota düşülmedi.")
+                        _analysisState.update {
+                            it.copy(
+                                isProcessingOcr = false,
+                                recognizedText = "",
+                                status = result.message
+                            )
+                        }
+                    }
+
+                    is DocumentProcessingResult.ExtractedText -> {
+                        val maxDocs = quotaState.value.maxFreeDocuments
+                        when (val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)) {
+                            is QuotaCommitResult.Consumed -> {
+                                _analysisState.update {
+                                    it.copy(
+                                        isProcessingOcr = false,
+                                        recognizedText = result.text,
+                                        status = "Belgedeki yazılar başarıyla çıkarıldı. " +
+                                            "(Kalan ücretsiz hak: ${commitResult.remainingDocuments}/$maxDocs)"
+                                    )
+                                }
+                            }
+
+                            is QuotaCommitResult.AlreadyCounted -> {
+                                _analysisState.update {
+                                    it.copy(
+                                        isProcessingOcr = false,
+                                        recognizedText = result.text,
+                                        status = "Belgedeki yazılar başarıyla çıkarıldı. " +
+                                            "(Daha önce işlenen belge — ek hak düşülmedi.)"
+                                    )
+                                }
+                            }
+
+                            is QuotaCommitResult.LimitReached -> {
+                                _analysisState.update {
+                                    it.copy(
+                                        isProcessingOcr = false,
+                                        recognizedText = "",
+                                        status = "",
+                                        quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                            "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                    )
+                                }
+                            }
+
+                            is QuotaCommitResult.NotConsumed -> {
+                                _analysisState.update {
+                                    it.copy(
+                                        isProcessingOcr = false,
+                                        recognizedText = result.text,
+                                        status = "Belgedeki yazılar başarıyla çıkarıldı."
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                quotaManager.skipOnFailureOrCancel("OCR iptal edildiği için kota düşülmedi.")
+                onFinished?.invoke()
+                throw e
+            } catch (e: Exception) {
+                quotaManager.skipOnFailureOrCancel("Görsel açılamadığı için kota düşülmedi.")
+                if (activeOcrRequestId == ocrRequestId) {
+                    _analysisState.update {
+                        it.copy(
+                            isProcessingOcr = false,
+                            status = "Görsel açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+                        )
+                    }
+                }
+                onFinished?.invoke()
+            }
+        }
+    }
+
+    fun generateQuickSummary() {
+        val text = _analysisState.value.recognizedText
+        if (text.isBlank()) return
+        val quick = offlineAnalyzer.createQuickSummary(text)
+        _analysisState.update { it.copy(summaryText = quick) }
+    }
+
+    fun runGeminiAnalysis() {
+        val current = _analysisState.value
+        if (current.isAnalyzingAi || current.recognizedText.isBlank()) return
+
+        val requestId = activeAiRequestId + 1
+        activeAiRequestId = requestId
+        val textSnapshot = current.recognizedText
+
+        _analysisState.update { it.copy(isAnalyzingAi = true, aiError = null) }
+        aiJob = viewModelScope.launch {
+            try {
+                when (val outcome = geminiAnalyzer.analyze(textSnapshot)) {
+                    is AnalysisOutcome.Success -> {
+                        if (activeAiRequestId == requestId) {
+                            _analysisState.update {
+                                it.copy(aiResult = outcome.result, aiError = null)
+                            }
+                        }
+                    }
+
+                    is AnalysisOutcome.Failure -> {
+                        if (activeAiRequestId == requestId) {
+                            _analysisState.update {
+                                it.copy(aiResult = null, aiError = outcome.message)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (activeAiRequestId == requestId) {
+                    _analysisState.update { it.copy(isAnalyzingAi = false) }
+                    aiJob = null
+                }
+            }
+        }
+    }
+
+    fun askDocumentQuestion(question: String, appendUserMessage: Boolean = true) {
+        val trimmedQuestion = question.trim()
+        val currentDocText = _analysisState.value.recognizedText
+        if (trimmedQuestion.isBlank() || currentDocText.isBlank() || _chatState.value.isAnswering) return
+
+        val sessionId = activeChatSessionId
+        val historySnapshot = _chatState.value.messages
+
+        if (appendUserMessage) {
+            val userMsgId = nextChatMessageId++
+            _chatState.update {
+                it.copy(
+                    messages = it.messages + DocumentChatMessage(
+                        id = userMsgId,
+                        isUser = true,
+                        text = trimmedQuestion
+                    )
+                )
+            }
+        }
+
+        _chatState.update { it.copy(isAnswering = true) }
+        chatJob = viewModelScope.launch {
+            try {
+                val outcome = documentQaService.askQuestion(
+                    documentText = currentDocText,
+                    question = trimmedQuestion,
+                    recentHistory = historySnapshot
+                )
+                if (activeChatSessionId != sessionId) return@launch
+
+                val botMsgId = nextChatMessageId++
+                val botMessage = when (outcome) {
+                    is RagAnswerOutcome.Success -> DocumentChatMessage(
+                        id = botMsgId,
+                        isUser = false,
+                        text = outcome.answer.answerText,
+                        citedSections = outcome.answer.citedSections,
+                        foundInDocument = outcome.answer.foundInDocument,
+                        generalInfoNote = outcome.answer.generalInfoNote
+                    )
+
+                    is RagAnswerOutcome.Failure -> DocumentChatMessage(
+                        id = botMsgId,
+                        isUser = false,
+                        text = outcome.message,
+                        isError = true,
+                        retryQuestion = trimmedQuestion
+                    )
+                }
+                _chatState.update { it.copy(messages = it.messages + botMessage) }
+            } finally {
+                if (activeChatSessionId == sessionId) {
+                    _chatState.update { it.copy(isAnswering = false) }
+                    chatJob = null
+                }
+            }
+        }
+    }
+
+    fun prepareComparisonWithCurrentDocument() {
+        ttsController.stop()
+        setCameraNotice(null)
+        val current = _analysisState.value
+        val comp = _comparisonState.value
+        if (current.recognizedText.isNotBlank() && comp.doc1.text.isBlank()) {
+            _comparisonState.update {
+                it.copy(
+                    doc1 = CompareDocumentSlot(
+                        name = current.documentDisplayName,
+                        text = current.recognizedText,
+                        status = "Aktif belge Belge 1 olarak aktarıldı.",
+                        isProcessingOcr = false
+                    )
+                )
+            }
+        }
+    }
+
+    private fun clearComparisonOutput() {
+        activeCompareRequestId += 1
+        compareJob?.cancel()
+        compareJob = null
+        _comparisonState.update {
+            it.copy(isComparing = false, result = null, error = null)
+        }
+    }
+
+    fun processCompareDocumentUri(
+        slotIndex: Int,
+        uri: Uri,
+        source: DocumentSource,
+        sourceLabel: String? = null,
+        onFinished: (() -> Unit)? = null
+    ) {
+        val requestId = if (slotIndex == 1) {
+            activeCompareDoc1OcrId += 1
+            compareDoc1Job?.cancel()
+            activeCompareDoc1OcrId
+        } else {
+            activeCompareDoc2OcrId += 1
+            compareDoc2Job?.cancel()
+            activeCompareDoc2OcrId
+        }
+
+        fun isCurrentRequest(): Boolean =
+            (slotIndex == 1 && activeCompareDoc1OcrId == requestId) ||
+                (slotIndex == 2 && activeCompareDoc2OcrId == requestId)
+
+        fun updateSlotIfCurrent(updated: CompareDocumentSlot) {
+            if (!isCurrentRequest()) return
+            _comparisonState.update {
+                if (slotIndex == 1) it.copy(doc1 = updated) else it.copy(doc2 = updated)
+            }
+        }
+
+        val job = viewModelScope.launch {
+            try {
+                val displayName = sourceLabel ?: resolveDocumentDisplayName(appContext, uri)
+                val mimeType = resolveMimeType(appContext, uri)
+                val docType = DocumentType.fromMimeTypeAndName(mimeType, displayName)
+
+                if (!docType.isCurrentlySupported) {
+                    updateSlotIfCurrent(
+                        CompareDocumentSlot(
+                            name = displayName,
+                            text = "",
+                            status = processorRegistry.unsupportedMessageFor(docType),
+                            isProcessingOcr = false
+                        )
+                    )
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                when (val validation = ImageFileValidator.validateImageUri(appContext, uri)) {
+                    is ImageValidationResult.Invalid -> {
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = validation.message,
+                                isProcessingOcr = false
+                            )
+                        )
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is ImageValidationResult.Valid -> Unit
+                }
+
+                if (!isCurrentRequest()) {
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                val documentHash = DocumentFingerprint.sha256FromUri(appContext, uri)
+                if (!isCurrentRequest()) {
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                if (documentHash == null) {
+                    updateSlotIfCurrent(
+                        CompareDocumentSlot(
+                            name = displayName,
+                            text = "",
+                            status = "Görsel açılamadı veya dosya boş.",
+                            isProcessingOcr = false
+                        )
+                    )
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                when (val quotaCheck = quotaManager.checkBeforeProcessing(documentHash)) {
+                    is QuotaCheckResult.LimitReached -> {
+                        _analysisState.update {
+                            it.copy(
+                                quotaNotice = "Ücretsiz plandaki ${quotaCheck.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                    "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                            )
+                        }
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaCheckResult.InvalidDocument -> {
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = quotaCheck.reason,
+                                isProcessingOcr = false
+                            )
+                        )
+                        onFinished?.invoke()
+                        return@launch
+                    }
+
+                    is QuotaCheckResult.Allowed -> {
+                        _analysisState.update { it.copy(quotaNotice = null) }
+                    }
+                }
+
+                if (!isCurrentRequest()) {
+                    onFinished?.invoke()
+                    return@launch
+                }
+
+                clearComparisonOutput()
+                setCameraNotice(null)
+                updateSlotIfCurrent(
+                    CompareDocumentSlot(
+                        name = displayName,
+                        text = "",
+                        status = "Belge inceleniyor...",
+                        isProcessingOcr = true
+                    )
+                )
+
+                val selectedDoc = SelectedDocument(
+                    uri = uri,
+                    displayName = displayName,
+                    mimeType = mimeType,
+                    type = docType,
+                    source = source
+                )
+                val result = processorRegistry.process(appContext, selectedDoc)
+                onFinished?.invoke()
+
+                if (!isCurrentRequest()) {
+                    quotaManager.skipOnFailureOrCancel("Daha yeni belge seçildiği için kota düşülmedi.")
+                    return@launch
+                }
+
+                when (result) {
+                    is DocumentProcessingResult.UnsupportedFormat -> {
+                        quotaManager.skipOnFailureOrCancel("Desteklenmeyen format için kota düşülmedi.")
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = result.message,
+                                isProcessingOcr = false
+                            )
+                        )
+                    }
+
+                    is DocumentProcessingResult.Failure -> {
+                        quotaManager.skipOnFailureOrCancel("OCR başarısız olduğu için kota düşülmedi.")
+                        updateSlotIfCurrent(
+                            CompareDocumentSlot(
+                                name = displayName,
+                                text = "",
+                                status = result.message,
+                                isProcessingOcr = false
+                            )
+                        )
+                    }
+
+                    is DocumentProcessingResult.ExtractedText -> {
+                        val maxDocs = quotaState.value.maxFreeDocuments
+                        when (val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)) {
+                            is QuotaCommitResult.Consumed -> {
+                                updateSlotIfCurrent(
+                                    CompareDocumentSlot(
+                                        name = displayName,
+                                        text = result.text,
+                                        status = "Metin çıkarıldı (Kalan hak: ${commitResult.remainingDocuments}/$maxDocs).",
+                                        isProcessingOcr = false
+                                    )
+                                )
+                            }
+
+                            is QuotaCommitResult.AlreadyCounted -> {
+                                updateSlotIfCurrent(
+                                    CompareDocumentSlot(
+                                        name = displayName,
+                                        text = result.text,
+                                        status = "Metin çıkarıldı (Daha önce işlenen belge — ek hak düşülmedi).",
+                                        isProcessingOcr = false
+                                    )
+                                )
+                            }
+
+                            is QuotaCommitResult.LimitReached -> {
+                                updateSlotIfCurrent(
+                                    CompareDocumentSlot(
+                                        name = displayName,
+                                        text = "",
+                                        status = "Ücretsiz belge kotası dolduğu için işlenemedi.",
+                                        isProcessingOcr = false
+                                    )
+                                )
+                                _analysisState.update {
+                                    it.copy(
+                                        quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
+                                            "Daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                    )
+                                }
+                            }
+
+                            is QuotaCommitResult.NotConsumed -> {
+                                updateSlotIfCurrent(
+                                    CompareDocumentSlot(
+                                        name = displayName,
+                                        text = result.text,
+                                        status = "Metin başarıyla çıkarıldı.",
+                                        isProcessingOcr = false
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                quotaManager.skipOnFailureOrCancel("Karşılaştırma OCR iptal edildi.")
+                onFinished?.invoke()
+                throw e
+            } catch (e: Exception) {
+                quotaManager.skipOnFailureOrCancel("Görsel açılamadığı için kota düşülmedi.")
+                updateSlotIfCurrent(
+                    CompareDocumentSlot(
+                        name = sourceLabel ?: "Belge",
+                        text = "",
+                        status = "Görsel açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}",
+                        isProcessingOcr = false
+                    )
+                )
+                onFinished?.invoke()
+            }
+        }
+
+        if (slotIndex == 1) {
+            compareDoc1Job = job
+        } else {
+            compareDoc2Job = job
+        }
+    }
+
+    fun runDocumentComparison() {
+        val current = _comparisonState.value
+        if (current.isComparing || current.doc1.isProcessingOcr || current.doc2.isProcessingOcr) return
+        if (current.doc1.text.isBlank() || current.doc2.text.isBlank()) {
+            _comparisonState.update {
+                it.copy(error = "Karşılaştırma için her iki belgenin de seçilip okunmuş olması gerekir.")
+            }
+            return
+        }
+
+        val requestId = activeCompareRequestId + 1
+        activeCompareRequestId = requestId
+        _comparisonState.update { it.copy(isComparing = true, error = null) }
+
+        val doc1Text = current.doc1.text
+        val doc2Text = current.doc2.text
+        val doc1Name = current.doc1.name.ifBlank { "Belge 1" }
+        val doc2Name = current.doc2.name.ifBlank { "Belge 2" }
+
+        compareJob = viewModelScope.launch {
+            try {
+                val outcome = comparisonService.compare(
+                    document1Text = doc1Text,
+                    document2Text = doc2Text,
+                    document1Name = doc1Name,
+                    document2Name = doc2Name
+                )
+                if (activeCompareRequestId != requestId) return@launch
+                when (outcome) {
+                    is DocumentComparisonOutcome.Success -> {
+                        _comparisonState.update { it.copy(result = outcome.result, error = null) }
+                    }
+
+                    is DocumentComparisonOutcome.Failure -> {
+                        _comparisonState.update { it.copy(result = null, error = outcome.message) }
+                    }
+                }
+            } finally {
+                if (activeCompareRequestId == requestId) {
+                    _comparisonState.update { it.copy(isComparing = false) }
+                    compareJob = null
+                }
+            }
+        }
+    }
+
+    // --- Firebase Authentication akışları (mevcut AuthRepository ve AuthScreens korunur) ---
+
+    fun clearAuthMessages() {
+        _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
+    }
+
+    fun setForgotPasswordPrefillEmail(email: String) {
+        _authUiState.update {
+            it.copy(errorMessage = null, infoMessage = null, forgotPasswordPrefillEmail = email)
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val credResult = GoogleSignInHelper.requestGoogleIdToken(activityContext)) {
+                    is GoogleSignInCredentialResult.Success -> {
+                        when (val authResult = authRepository.signInWithGoogleIdToken(credResult.idToken)) {
+                            is AuthUserActionResult.Success -> {
+                                refreshedAuthUser.value = authResult.user
+                                _events.tryEmit(AnlaUiEvent.NavigateAfterAuthSuccess)
+                                emitFeedback("Google hesabıyla giriş yapıldı.")
+                            }
+
+                            is AuthUserActionResult.Failure -> {
+                                _authUiState.update { it.copy(errorMessage = authResult.message) }
+                            }
+                        }
+                    }
+
+                    GoogleSignInCredentialResult.Cancelled -> Unit
+
+                    is GoogleSignInCredentialResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = credResult.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = authRepository.signInWithEmail(email, password)) {
+                    is AuthUserActionResult.Success -> {
+                        refreshedAuthUser.value = result.user
+                        _events.tryEmit(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        emitFeedback("Giriş yapıldı.")
+                    }
+
+                    is AuthUserActionResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = result.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun signUpWithEmail(email: String, password: String, displayName: String) {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = authRepository.signUpWithEmail(email, password, displayName)) {
+                    is AuthUserActionResult.Success -> {
+                        refreshedAuthUser.value = result.user
+                        val info = if (result.verificationEmailSent) {
+                            "Doğrulama e-postası gönderildi. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                        } else {
+                            "Hesabınız oluşturuldu ancak doğrulama e-postası gönderilemedi. Aşağıdaki butondan tekrar gönderebilirsiniz."
+                        }
+                        _authUiState.update { it.copy(errorMessage = null, infoMessage = info) }
+                        _events.tryEmit(AnlaUiEvent.NavigateToEmailVerification)
+                    }
+
+                    is AuthUserActionResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = result.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun refreshEmailVerification() {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = authRepository.reloadCurrentUser()) {
+                    is AuthUserActionResult.Success -> {
+                        refreshedAuthUser.value = result.user
+                        val msg = if (result.user.isEmailVerified) {
+                            "E-posta adresiniz başarıyla doğrulandı."
+                        } else {
+                            "E-posta henüz doğrulanmamış görünüyor. Bağlantıya tıkladıktan sonra tekrar yenileyin."
+                        }
+                        _authUiState.update { it.copy(infoMessage = msg) }
+                    }
+
+                    is AuthUserActionResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = result.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun resendEmailVerification() {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = authRepository.sendEmailVerification()) {
+                    AuthActionResult.Success -> {
+                        _authUiState.update {
+                            it.copy(
+                                infoMessage = "Doğrulama e-postası tekrar gönderildi. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                            )
+                        }
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = result.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun sendPasswordResetEmail(email: String) {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = authRepository.sendPasswordResetEmail(email)) {
+                    AuthActionResult.Success -> {
+                        _authUiState.update {
+                            it.copy(
+                                infoMessage = "Bu e-posta adresi sistemde kayıtlıysa şifre sıfırlama bağlantısı gönderilmiştir. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                            )
+                        }
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = result.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun signOut() {
+        if (_authUiState.value.isLoading) return
+        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = authRepository.signOut()) {
+                    AuthActionResult.Success -> {
+                        GoogleSignInHelper.clearCredentialStateSafely(appContext)
+                        refreshedAuthUser.value = null
+                        _events.tryEmit(AnlaUiEvent.NavigateAfterSignOut)
+                        emitFeedback("Oturum kapatıldı. Misafir olarak devam edebilirsiniz.")
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        _authUiState.update { it.copy(errorMessage = result.message) }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        primaryOcrJob?.cancel()
+        aiJob?.cancel()
+        chatJob?.cancel()
+        compareDoc1Job?.cancel()
+        compareDoc2Job?.cancel()
+        compareJob?.cancel()
+        ttsController.release()
+    }
+
+    private fun resolveMimeType(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.getType(uri)?.trim()?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                } ?: "Seçilen Belge"
+        } catch (_: Exception) {
+            "Seçilen Belge"
+        }
+    }
+}

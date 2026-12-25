@@ -1,0 +1,472 @@
+package com.nasrii0133.anla.navigation
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.nasrii0133.anla.ui.AuthEmailVerificationScreen
+import com.nasrii0133.anla.ui.AuthForgotPasswordScreen
+import com.nasrii0133.anla.ui.AuthSignInScreen
+import com.nasrii0133.anla.ui.AuthSignUpScreen
+import com.nasrii0133.anla.ui.DocumentChatScreen
+import com.nasrii0133.anla.ui.DocumentCompareScreen
+import com.nasrii0133.anla.ui.PremiumPlanScreen
+import com.nasrii0133.anla.ui.components.AnlaBottomBar
+import com.nasrii0133.anla.ui.screens.analysis.AnalysisResultScreen
+import com.nasrii0133.anla.ui.screens.documents.DocumentsScreen
+import com.nasrii0133.anla.ui.screens.home.HomeScreen
+import com.nasrii0133.anla.ui.screens.profile.ProfileScreen
+import com.nasrii0133.anla.ui.screens.scan.ScanScreen
+import com.nasrii0133.anla.ui.screens.settings.SettingsScreen
+import com.nasrii0133.anla.viewmodel.AnlaAppViewModel
+import com.nasrii0133.anla.viewmodel.AnlaUiEvent
+import com.nasrii0133.anla.viewmodel.CaptureTarget
+import kotlinx.coroutines.flow.collectLatest
+
+const val ANLA_PRIVACY_POLICY_URL = "https://nasrii0133.github.io/ANLA-Android/privacy-policy.html"
+
+@Composable
+fun AnlaAppNavRoot(
+    viewModel: AnlaAppViewModel,
+    onStartCameraScan: (CaptureTarget) -> Unit,
+    onStartGalleryPick: (CaptureTarget) -> Unit,
+    onStartFilePick: (CaptureTarget) -> Unit,
+    onStartPdfExport: (filePrefix: String, title: String, content: String) -> Unit
+) {
+    val context = LocalContext.current
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val quotaState by viewModel.quotaState.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentAuthUser.collectAsStateWithLifecycle()
+    val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
+    val chatState by viewModel.chatState.collectAsStateWithLifecycle()
+    val comparisonState by viewModel.comparisonState.collectAsStateWithLifecycle()
+    val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
+    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
+    val showBottomBar = AnlaRoutes.shouldShowBottomBar(currentRoute)
+
+    LaunchedEffect(viewModel) {
+        viewModel.events.collectLatest { event ->
+            when (event) {
+                is AnlaUiEvent.ShowFeedback -> {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = event.message,
+                        duration = SnackbarDuration.Short
+                    )
+                }
+
+                AnlaUiEvent.NavigateToAnalysis -> {
+                    if (navController.currentDestination?.route != AnlaRoutes.ANALYSIS) {
+                        navController.navigate(AnlaRoutes.ANALYSIS) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+
+                AnlaUiEvent.NavigateAfterAuthSuccess -> {
+                    navController.popBackStack(
+                        route = AnlaRoutes.PROFILE,
+                        inclusive = false
+                    ).let { poppedToProfile ->
+                        if (!poppedToProfile) {
+                            navController.navigateSingleTopTab(AnlaRoutes.PROFILE)
+                        }
+                    }
+                }
+
+                AnlaUiEvent.NavigateToEmailVerification -> {
+                    navController.navigate(AnlaRoutes.EMAIL_VERIFICATION) {
+                        launchSingleTop = true
+                    }
+                }
+
+                AnlaUiEvent.NavigateAfterSignOut -> {
+                    navController.navigateSingleTopTab(AnlaRoutes.HOME)
+                }
+            }
+        }
+    }
+
+    fun openPrivacyPolicyExternal() {
+        openExternalPrivacyPolicy(
+            context = context,
+            onError = { viewModel.emitFeedback(it) }
+        )
+    }
+
+    fun navigateToSingleTop(route: String) {
+        viewModel.stopTts()
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            if (showBottomBar) {
+                SnackbarHost(hostState = snackbarHostState)
+            }
+        },
+        bottomBar = {
+            if (showBottomBar) {
+                AnlaBottomBar(
+                    currentRoute = currentRoute,
+                    onSelectTab = { tab ->
+                        if (currentRoute != tab.route) {
+                            viewModel.stopTts()
+                            navController.navigateSingleTopTab(tab.route)
+                        }
+                    }
+                )
+            }
+        }
+    ) { innerPadding ->
+        val tabContentModifier = if (showBottomBar) {
+            Modifier.padding(bottom = innerPadding.calculateBottomPadding())
+        } else {
+            Modifier
+        }
+
+        NavHost(
+            navController = navController,
+            startDestination = AnlaRoutes.HOME,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(tabContentModifier)
+        ) {
+            composable(AnlaRoutes.HOME) {
+                HomeScreen(
+                    currentUser = currentUser,
+                    quotaState = quotaState,
+                    analysisState = analysisState,
+                    onScanWithCamera = { onStartCameraScan(CaptureTarget.PRIMARY) },
+                    onPickFromGallery = { onStartGalleryPick(CaptureTarget.PRIMARY) },
+                    onPickFromFiles = { onStartFilePick(CaptureTarget.PRIMARY) },
+                    onOpenComparison = {
+                        viewModel.prepareComparisonWithCurrentDocument()
+                        navigateToSingleTop(AnlaRoutes.COMPARISON)
+                    },
+                    onOpenAnalysisResult = { navigateToSingleTop(AnlaRoutes.ANALYSIS) },
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
+                    onOpenSettings = { navigateToSingleTop(AnlaRoutes.SETTINGS) }
+                )
+            }
+
+            composable(AnlaRoutes.SCAN) {
+                ScanScreen(
+                    quotaState = quotaState,
+                    analysisState = analysisState,
+                    onScanWithCamera = { onStartCameraScan(CaptureTarget.PRIMARY) },
+                    onPickFromGallery = { onStartGalleryPick(CaptureTarget.PRIMARY) },
+                    onPickFromFiles = { onStartFilePick(CaptureTarget.PRIMARY) },
+                    onOpenAnalysisResult = { navigateToSingleTop(AnlaRoutes.ANALYSIS) },
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) }
+                )
+            }
+
+            composable(AnlaRoutes.DOCUMENTS) {
+                DocumentsScreen(
+                    analysisState = analysisState,
+                    onNavigateToScan = { navController.navigateSingleTopTab(AnlaRoutes.SCAN) },
+                    onOpenActiveAnalysis = { navigateToSingleTop(AnlaRoutes.ANALYSIS) }
+                )
+            }
+
+            composable(AnlaRoutes.PROFILE) {
+                ProfileScreen(
+                    currentUser = currentUser,
+                    quotaState = quotaState,
+                    authUiState = authUiState,
+                    onOpenLogin = {
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.LOGIN)
+                    },
+                    onOpenRegister = {
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.REGISTER)
+                    },
+                    onOpenEmailVerification = {
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.EMAIL_VERIFICATION)
+                    },
+                    onRefreshVerification = { viewModel.refreshEmailVerification() },
+                    onSignOut = { viewModel.signOut() },
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
+                    onOpenSettings = { navigateToSingleTop(AnlaRoutes.SETTINGS) },
+                    onOpenPrivacyPolicy = { openPrivacyPolicyExternal() }
+                )
+            }
+
+            composable(AnlaRoutes.ANALYSIS) {
+                AnalysisResultScreen(
+                    analysisState = analysisState,
+                    ttsState = ttsState,
+                    snackbarHostState = snackbarHostState,
+                    onBack = {
+                        viewModel.stopTts()
+                        navController.popBackStack()
+                    },
+                    onNavigateToScan = {
+                        viewModel.stopTts()
+                        navController.navigateSingleTopTab(AnlaRoutes.SCAN)
+                    },
+                    onGenerateQuickSummary = { viewModel.generateQuickSummary() },
+                    onRunGeminiAnalysis = { viewModel.runGeminiAnalysis() },
+                    onOpenDocumentChat = {
+                        if (analysisState.recognizedText.isNotBlank()) {
+                            navigateToSingleTop(AnlaRoutes.DOCUMENT_CHAT)
+                        }
+                    },
+                    onTransferToComparison = {
+                        viewModel.prepareComparisonWithCurrentDocument()
+                        navigateToSingleTop(AnlaRoutes.COMPARISON)
+                    },
+                    onExportPdf = { prefix, title, content ->
+                        onStartPdfExport(prefix, title, content)
+                    },
+                    onCopyText = { label, text, successMsg, emptyMsg ->
+                        viewModel.copyToClipboard(label, text, successMsg, emptyMsg)
+                    },
+                    onSpeakTts = { targetId, text -> viewModel.speakText(targetId, text) },
+                    onPauseTts = { viewModel.pauseTts() },
+                    onResumeTts = { viewModel.resumeTts() },
+                    onStopTts = { viewModel.stopTts() },
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) }
+                )
+            }
+
+            composable(AnlaRoutes.DOCUMENT_CHAT) {
+                DocumentChatScreen(
+                    documentName = analysisState.documentDisplayName,
+                    chunkCount = analysisState.chunkCount,
+                    messages = chatState.messages,
+                    isLoading = chatState.isAnswering,
+                    onSendQuestion = { question ->
+                        viewModel.askDocumentQuestion(question, appendUserMessage = true)
+                    },
+                    onRetryQuestion = { question ->
+                        viewModel.askDocumentQuestion(question, appendUserMessage = false)
+                    },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(AnlaRoutes.COMPARISON) {
+                DocumentCompareScreen(
+                    doc1 = comparisonState.doc1,
+                    doc2 = comparisonState.doc2,
+                    quotaState = quotaState,
+                    quotaNotice = analysisState.quotaNotice,
+                    cameraNotice = analysisState.cameraNotice,
+                    isComparing = comparisonState.isComparing,
+                    comparisonError = comparisonState.error,
+                    comparisonResult = comparisonState.result,
+                    isExportingPdf = analysisState.isExportingPdf,
+                    snackbarHostState = snackbarHostState,
+                    onScanDoc1 = { onStartCameraScan(CaptureTarget.COMPARE_DOC_1) },
+                    onPickDoc1 = { onStartGalleryPick(CaptureTarget.COMPARE_DOC_1) },
+                    onPickFileDoc1 = { onStartFilePick(CaptureTarget.COMPARE_DOC_1) },
+                    onScanDoc2 = { onStartCameraScan(CaptureTarget.COMPARE_DOC_2) },
+                    onPickDoc2 = { onStartGalleryPick(CaptureTarget.COMPARE_DOC_2) },
+                    onPickFileDoc2 = { onStartFilePick(CaptureTarget.COMPARE_DOC_2) },
+                    onCompare = { viewModel.runDocumentComparison() },
+                    onSavePdf = { result ->
+                        val exportText = result.toExportableText(
+                            document1Label = comparisonState.doc1.name.ifBlank { "Belge 1" },
+                            document2Label = comparisonState.doc2.name.ifBlank { "Belge 2" }
+                        )
+                        onStartPdfExport(
+                            "anla_karsilastirma",
+                            "İki Belge Karşılaştırma Raporu",
+                            exportText
+                        )
+                    },
+                    onCopyAll = { result ->
+                        val exportText = result.toExportableText(
+                            document1Label = comparisonState.doc1.name.ifBlank { "Belge 1" },
+                            document2Label = comparisonState.doc2.name.ifBlank { "Belge 2" }
+                        )
+                        viewModel.copyToClipboard(
+                            label = "ANLA Karşılaştırma Raporu",
+                            text = exportText,
+                            successMessage = "Karşılaştırma sonucu panoya kopyalandı.",
+                            emptyMessage = "Kopyalanacak karşılaştırma metni bulunamadı."
+                        )
+                    },
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(AnlaRoutes.SETTINGS) {
+                SettingsScreen(
+                    themeMode = themeMode,
+                    onSelectThemeMode = { viewModel.setThemeMode(it) },
+                    onOpenPrivacyPolicy = { openPrivacyPolicyExternal() },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(AnlaRoutes.PREMIUM) {
+                PremiumPlanScreen(
+                    quotaState = quotaState,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(AnlaRoutes.LOGIN) {
+                AuthSignInScreen(
+                    isLoading = authUiState.isLoading,
+                    errorMessage = authUiState.errorMessage,
+                    infoMessage = authUiState.infoMessage,
+                    onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                    onEmailSignIn = { email, password ->
+                        viewModel.signInWithEmail(email, password)
+                    },
+                    onNavigateToSignUp = {
+                        viewModel.clearAuthMessages()
+                        navController.navigate(AnlaRoutes.REGISTER) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToForgotPassword = { prefill ->
+                        viewModel.setForgotPasswordPrefillEmail(prefill)
+                        navController.navigate(AnlaRoutes.FORGOT_PASSWORD) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onContinueAsGuest = {
+                        viewModel.clearAuthMessages()
+                        navController.popBackStack()
+                    },
+                    onBack = {
+                        if (!authUiState.isLoading) {
+                            viewModel.clearAuthMessages()
+                            navController.popBackStack()
+                        }
+                    }
+                )
+            }
+
+            composable(AnlaRoutes.REGISTER) {
+                AuthSignUpScreen(
+                    isLoading = authUiState.isLoading,
+                    errorMessage = authUiState.errorMessage,
+                    onSignUp = { email, password, displayName ->
+                        viewModel.signUpWithEmail(email, password, displayName)
+                    },
+                    onNavigateToSignIn = {
+                        viewModel.clearAuthMessages()
+                        if (!navController.popBackStack(AnlaRoutes.LOGIN, inclusive = false)) {
+                            navController.navigate(AnlaRoutes.LOGIN) {
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    onBack = {
+                        if (!authUiState.isLoading) {
+                            viewModel.clearAuthMessages()
+                            navController.popBackStack()
+                        }
+                    }
+                )
+            }
+
+            composable(AnlaRoutes.FORGOT_PASSWORD) {
+                AuthForgotPasswordScreen(
+                    initialEmail = authUiState.forgotPasswordPrefillEmail,
+                    isLoading = authUiState.isLoading,
+                    errorMessage = authUiState.errorMessage,
+                    successMessage = authUiState.infoMessage,
+                    onSendResetEmail = { email -> viewModel.sendPasswordResetEmail(email) },
+                    onBackToSignIn = {
+                        if (!authUiState.isLoading) {
+                            viewModel.clearAuthMessages()
+                            navController.popBackStack()
+                        }
+                    }
+                )
+            }
+
+            composable(AnlaRoutes.EMAIL_VERIFICATION) {
+                val activeUser = currentUser
+                if (activeUser == null) {
+                    LaunchedEffect(Unit) {
+                        navController.popBackStack()
+                    }
+                } else {
+                    AuthEmailVerificationScreen(
+                        user = activeUser,
+                        isLoading = authUiState.isLoading,
+                        errorMessage = authUiState.errorMessage,
+                        infoMessage = authUiState.infoMessage,
+                        onRefreshStatus = { viewModel.refreshEmailVerification() },
+                        onResendVerification = { viewModel.resendEmailVerification() },
+                        onContinueToApp = {
+                            viewModel.clearAuthMessages()
+                            navController.navigateSingleTopTab(AnlaRoutes.HOME)
+                        },
+                        onBack = {
+                            if (!authUiState.isLoading) {
+                                viewModel.clearAuthMessages()
+                                navController.popBackStack()
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+fun NavHostController.navigateSingleTopTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) {
+            saveState = true
+        }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+private fun openExternalPrivacyPolicy(
+    context: Context,
+    onError: (String) -> Unit
+) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ANLA_PRIVACY_POLICY_URL))
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        onError("Cihazda gizlilik politikasını açabilecek bir tarayıcı bulunamadı.")
+    } catch (_: Exception) {
+        onError("Gizlilik politikası bağlantısı açılamadı.")
+    }
+}

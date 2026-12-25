@@ -1,3 +1,83 @@
 <resources>
     <string name="app_name">ANLA</string>
+    <string name="app_tagline">Belgelerinizi yapay zekâ ile anlayın.</string>
+    <string name="app_subtitle">Tarayın, analiz edin ve kolayca özetleyin.</string>
+
+    <!-- Alt gezinme çubuğu -->
+    <string name="nav_home">Ana Sayfa</string>
+    <string name="nav_scan">Tara</string>
+    <string name="nav_documents">Belgeler</string>
+    <string name="nav_profile">Profil</string>
+
+    <!-- Ortak navigasyon ve butonlar -->
+    <string name="action_back">Geri</string>
+    <string name="action_settings">Ayarlar</string>
+    <string name="action_scan_camera">Kamera ile Tara</string>
+    <string name="action_pick_gallery">Galeriden Seç</string>
+    <string name="action_pick_file">Dosya Seç</string>
+    <string name="action_compare_documents">Belge Karşılaştır</string>
+    <string name="action_view_analysis">Son Analiz Sonucunu Gör</string>
+    <string name="action_scan_document_cta">Belge Tara</string>
+    <string name="action_inspect_premium">Premium</string>
+
+    <!-- Ana Sayfa -->
+    <string name="home_greeting">Merhaba</string>
+    <string name="home_quick_actions_title">Hızlı İşlemler</string>
+    <string name="home_recent_docs_title">Son Belgeler</string>
+    <string name="home_recent_docs_empty_title">Henüz analiz edilmiş bir belge bulunmuyor.</string>
+    <string name="home_recent_docs_empty_desc">Kamera, galeri veya dosyalardan bir görsel seçtiğinizde analiz sonucunu burada görebileceksiniz.</string>
+    <string name="home_info_title">ANLA nasıl çalışır?</string>
+    <string name="home_info_desc">Görsellerdeki yazılar cihaz içinde OCR ile okunur. İsterseniz çevrimdışı hızlı özet alabilir, isterseniz Gemini AI ile sade Türkçe açıklama, soru-cevap ve belge karşılaştırma yapabilirsiniz.</string>
+
+    <!-- Tara Ekranı -->
+    <string name="scan_title">Belge Tara</string>
+    <string name="scan_subtitle">Belge görselini kamera, galeri veya dosyalardan seçin</string>
+    <string name="scan_camera_desc">Fiziksel belgenin fotoğrafını çekip anında metne çevirin</string>
+    <string name="scan_gallery_title">Galeriden Fotoğraf Seç</string>
+    <string name="scan_gallery_desc">Cihaz galerinizdeki kayıtlı belge fotoğrafını yükleyin</string>
+    <string name="scan_file_title">Cihazdan Dosya Seç</string>
+    <string name="scan_file_desc">İndirilenler veya Dosyalar uygulamasından görsel seçin</string>
+    <string name="scan_formats_title">Desteklenen Dosya Formatları</string>
+    <string name="scan_formats_supported">Şu anda aktif: JPG, JPEG ve PNG görsel dosyaları.</string>
+    <string name="scan_formats_upcoming">Yakında eklenecek: PDF, DOCX ve TXT belge girişi henüz desteklenmiyor.</string>
+
+    <!-- Belgeler Ekranı -->
+    <string name="documents_title">Belgelerim</string>
+    <string name="documents_subtitle">Analiz ettiğiniz belgeler burada listelenecek</string>
+    <string name="documents_empty_title">Henüz belgeniz yok.</string>
+    <string name="documents_empty_desc">Bir belge taradığınızda veya analiz ettiğinizde burada görüntüleyebilirsiniz. Kalıcı belge geçmişi sonraki aşamada eklenecektir.</string>
+    <string name="documents_active_session_label">Aktif Oturum Belgesi (Geçici)</string>
+    <string name="documents_active_session_note">Bu belge yalnızca mevcut uygulama oturumunda bellekte tutulur; uygulama kapandığında sıfırlanır.</string>
+
+    <!-- Profil Ekranı -->
+    <string name="profile_title">Profil</string>
+    <string name="profile_subtitle">Hesap, ücretsiz kota ve uygulama ayarları</string>
+    <string name="profile_guest_title">Misafir Kullanıcı</string>
+    <string name="profile_guest_desc">Hesap oluşturmadan 5 ücretsiz belge hakkınızı kullanabilirsiniz. İsteğe bağlı hesap girişi gelecekteki senkronizasyon ve Premium özellikleri için hazırlanmıştır.</string>
+    <string name="profile_section_account">Hesap</string>
+    <string name="profile_section_quota">Ücretsiz Kullanım Hakkı</string>
+    <string name="profile_section_premium">Premium</string>
+    <string name="profile_section_settings">Uygulama Ayarları</string>
+    <string name="profile_section_privacy">Gizlilik Politikası</string>
+    <string name="profile_section_about">Uygulama Hakkında</string>
+    <string name="profile_premium_desc">ANLA Premium abonelik ve ödeme sistemi henüz aktif değildir; planlanan özellikleri inceleyebilirsiniz.</string>
+    <string name="profile_privacy_desc">Veri işleme, OCR, Gemini AI ve Firebase gizlilik ilkelerini inceleyin.</string>
+
+    <!-- Analiz Sonucu Ekranı -->
+    <string name="analysis_title">Analiz Sonucu</string>
+    <string name="analysis_empty_title">Henüz seçili bir belge yok</string>
+    <string name="analysis_empty_desc">Analiz sonucunu görmek için Tara ekranından yeni bir belge görseli seçin.</string>
+
+    <!-- Ayarlar Ekranı -->
+    <string name="settings_title">Uygulama Ayarları</string>
+    <string name="settings_subtitle">Tema ve gizlilik tercihleri</string>
+    <string name="settings_theme_title">Görünüm Teması</string>
+    <string name="settings_theme_system">Sistem Varsayılanı</string>
+    <string name="settings_theme_light">Açık Tema</string>
+    <string name="settings_theme_dark">Koyu Tema</string>
+
+    <!-- Kota -->
+    <string name="quota_title">Ücretsiz belge hakkı</string>
+    <string name="quota_same_doc_hint">Aynı belge tekrar işlendiğinde hak düşmez.</string>
+    <string name="quota_exhausted_hint">Yeni belge hakkınız doldu; önceki belgeler tekrar açılabilir.</string>
 </resources>

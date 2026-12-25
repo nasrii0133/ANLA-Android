@@ -1,0 +1,696 @@
+package com.nasrii0133.anla.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nasrii0133.anla.R
+import com.nasrii0133.anla.navigation.BottomNavigationItem
+import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.tts.TtsPlaybackState
+import com.nasrii0133.anla.tts.TtsUiState
+
+object AnlaSpacing {
+    val Xs = 4.dp
+    val Sm = 8.dp
+    val Md = 12.dp
+    val Lg = 16.dp
+    val Xl = 24.dp
+    val Xxl = 32.dp
+}
+
+object AnlaCorners {
+    val Sm = 12.dp
+    val Md = 16.dp
+    val Lg = 24.dp
+}
+
+@Composable
+fun AnlaBottomBar(
+    currentRoute: String?,
+    onSelectTab: (BottomNavigationItem) -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    NavigationBar(
+        containerColor = colorScheme.surface,
+        contentColor = colorScheme.onSurface,
+        tonalElevation = 3.dp
+    ) {
+        BottomNavigationItem.entries.forEach { item ->
+            val selected = currentRoute == item.route
+            val label = stringResource(item.labelRes)
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onSelectTab(item) },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                        contentDescription = label
+                    )
+                },
+                label = {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colorScheme.primary,
+                    selectedTextColor = colorScheme.primary,
+                    indicatorColor = colorScheme.primaryContainer,
+                    unselectedIconColor = colorScheme.onSurfaceVariant,
+                    unselectedTextColor = colorScheme.onSurfaceVariant
+                )
+            )
+        }
+    }
+}
+
+@Composable
+fun AnlaTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = colorScheme.surface,
+        shadowElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = AnlaSpacing.Md, vertical = AnlaSpacing.Sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = "Önceki ekrana geri dön" }
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = colorScheme.primary
+                    )
+                }
+                Spacer(modifier = Modifier.width(AnlaSpacing.Xs))
+            } else {
+                Spacer(modifier = Modifier.width(AnlaSpacing.Xs))
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() }
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (trailingContent != null) {
+                Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
+                trailingContent()
+            }
+        }
+    }
+}
+
+@Composable
+fun AnlaActionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accentContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    accentContentColor: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(
+            containerColor = colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AnlaSpacing.Lg),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(AnlaCorners.Sm))
+                    .background(accentContainerColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentContentColor,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(AnlaSpacing.Md))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AnlaQuotaCard(
+    quotaState: DocumentQuotaState,
+    onInspectPremium: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val maxDocs = quotaState.maxFreeDocuments.coerceAtLeast(1)
+    val remaining = quotaState.remainingDocuments.coerceIn(0, maxDocs)
+    val used = quotaState.usedDocuments.coerceIn(0, maxDocs)
+    val progress = used.toFloat() / maxDocs.toFloat()
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        color = colorScheme.primaryContainer,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (quotaState.isQuotaExhausted) {
+                colorScheme.error.copy(alpha = 0.6f)
+            } else {
+                colorScheme.primary.copy(alpha = 0.25f)
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AnlaSpacing.Lg)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.quota_title),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                    Text(
+                        text = "Kalan: $remaining / $maxDocs belge",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onPrimaryContainer
+                    )
+                }
+
+                TextButton(
+                    onClick = onInspectPremium,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_inspect_premium),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.tertiary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = if (quotaState.isQuotaExhausted) colorScheme.error else colorScheme.primary,
+                trackColor = colorScheme.surface.copy(alpha = 0.6f)
+            )
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+            Text(
+                text = if (quotaState.isQuotaExhausted) {
+                    stringResource(R.string.quota_exhausted_hint)
+                } else {
+                    stringResource(R.string.quota_same_doc_hint)
+                },
+                fontSize = 12.sp,
+                color = colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                lineHeight = 17.sp
+            )
+        }
+    }
+}
+
+@Composable
+fun AnlaEmptyState(
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Outlined.FolderOpen,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AnlaSpacing.Xl),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(AnlaCorners.Md))
+                    .background(colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Xs))
+
+            Text(
+                text = description,
+                fontSize = 13.sp,
+                color = colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp
+            )
+
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Spacer(modifier = Modifier.height(AnlaSpacing.Lg))
+                Button(
+                    onClick = onAction,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
+                    )
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AnlaLoadingState(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.3f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AnlaSpacing.Lg),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                color = colorScheme.primary,
+                strokeWidth = 2.5.dp
+            )
+            Text(
+                text = message,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colorScheme.onBackground
+            )
+        }
+    }
+}
+
+@Composable
+fun AnlaErrorState(
+    title: String,
+    message: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.errorContainer)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AnlaSpacing.Lg)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.error
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = message,
+                fontSize = 14.sp,
+                color = colorScheme.onErrorContainer,
+                lineHeight = 20.sp
+            )
+
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TtsControlSection(
+    label: String,
+    targetId: String,
+    textToSpeak: String,
+    ttsState: TtsUiState,
+    onSpeak: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isThisTarget = ttsState.activeTargetId == targetId
+    val isPlayingThis = isThisTarget && ttsState.playbackState == TtsPlaybackState.PLAYING
+    val isPausedThis = isThisTarget && ttsState.playbackState == TtsPlaybackState.PAUSED
+    val hasContent = textToSpeak.isNotBlank()
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Sm),
+        color = colorScheme.background,
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(AnlaSpacing.Md)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onBackground
+                )
+
+                val statusBadge = when {
+                    isPlayingThis && ttsState.progressPercent > 0 ->
+                        "Okunuyor (%${ttsState.progressPercent})"
+                    isPlayingThis && ttsState.totalChunks > 1 ->
+                        "Okunuyor (${ttsState.currentChunkNumber}/${ttsState.totalChunks})"
+                    isPlayingThis -> "Okunuyor"
+                    isPausedThis && ttsState.progressPercent > 0 ->
+                        "Duraklatıldı (%${ttsState.progressPercent})"
+                    isPausedThis && ttsState.totalChunks > 1 ->
+                        "Duraklatıldı (${ttsState.currentChunkNumber}/${ttsState.totalChunks})"
+                    isPausedThis -> "Duraklatıldı"
+                    else -> ""
+                }
+
+                if (statusBadge.isNotEmpty()) {
+                    Text(
+                        text = statusBadge,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.tertiary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+            ) {
+                if (isPausedThis) {
+                    Button(
+                        onClick = onResume,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary
+                        )
+                    ) {
+                        Text(
+                            text = "Devam Et",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onSpeak,
+                        enabled = hasContent && !isPlayingThis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary,
+                            disabledContainerColor = colorScheme.primary.copy(alpha = 0.45f),
+                            disabledContentColor = colorScheme.onPrimary
+                        )
+                    ) {
+                        Text(
+                            text = "Dinlet",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onPause,
+                    enabled = isPlayingThis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPlayingThis) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground,
+                        disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Text(
+                        text = "Duraklat",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onStop,
+                    enabled = isPlayingThis || isPausedThis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPlayingThis || isPausedThis) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground,
+                        disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Text(
+                        text = "Durdur",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (!ttsState.errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+                Text(
+                    text = ttsState.errorMessage,
+                    fontSize = 12.sp,
+                    color = colorScheme.error,
+                    lineHeight = 17.sp
+                )
+            }
+        }
+    }
+}
