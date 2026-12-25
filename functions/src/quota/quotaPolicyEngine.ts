@@ -10,6 +10,7 @@ import {
 } from "../shared/types";
 
 export interface QuotaPolicyCheckInput {
+  readonly uid: string;
   readonly nowMs: number;
   readonly config: CostGuardConfig;
   readonly aiControl: SystemAiControlDoc;
@@ -17,6 +18,7 @@ export interface QuotaPolicyCheckInput {
   readonly userQuota: UserQuotaDoc;
   readonly entitlement: UserEntitlementDoc;
   readonly isKnownDocumentFingerprint: boolean;
+  readonly isIntermediateChunk?: boolean;
   readonly estimatedInputTokens: number;
 }
 
@@ -68,8 +70,10 @@ export function createDefaultFreeEntitlementDoc(uid: string): UserEntitlementDoc
 
 export function resolveEffectivePlan(
   entitlement: UserEntitlementDoc,
+  expectedUid: string,
   nowMs: number
 ): PlanTier {
+  if (!entitlement || entitlement.uid !== expectedUid) return "FREE";
   if (entitlement.tier === "FREE") return "FREE";
   if (entitlement.source !== "SERVER_VERIFIED") return "FREE";
 
@@ -117,7 +121,7 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
-  const effectivePlan = resolveEffectivePlan(entitlement, nowMs);
+  const effectivePlan = resolveEffectivePlan(entitlement, input.uid, nowMs);
 
   if (effectivePlan === "FREE" && !aiControl.freeAnalysisEnabled) {
     throw new GatewayError({
@@ -203,11 +207,13 @@ export function evaluateServerQuotaPolicy(
   }
 
   // 6. Benzersiz belge kotası (FREE = 5 benzersiz belge; aynı belge tekrarında tüketilmez)
-  const willConsumeUniqueDocumentSlot =
+  // Uzun belgelerde ara parçalar kotanın dolmadığını doğrular ancak belge hakkını yalnızca
+  // son birleştirme (veya tek parça) tamamlandığında 1 kez tüketir.
+  const needsUniqueDocumentEligibility =
     effectivePlan === "FREE" && !isKnownDocumentFingerprint;
 
   if (
-    willConsumeUniqueDocumentSlot &&
+    needsUniqueDocumentEligibility &&
     normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
   ) {
     throw new GatewayError({
@@ -216,6 +222,9 @@ export function evaluateServerQuotaPolicy(
       retryable: false
     });
   }
+
+  const willConsumeUniqueDocumentSlot =
+    needsUniqueDocumentEligibility && !input.isIntermediateChunk;
 
   return {
     effectivePlan,

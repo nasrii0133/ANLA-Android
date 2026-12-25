@@ -21,24 +21,43 @@ if (getApps().length === 0) {
   initializeApp();
 }
 
+function resolveRuntimeProjectId(): string | undefined {
+  if (process.env.GCLOUD_PROJECT) return process.env.GCLOUD_PROJECT;
+  if (process.env.FIREBASE_CONFIG) {
+    try {
+      const parsed = JSON.parse(process.env.FIREBASE_CONFIG) as { projectId?: string };
+      return parsed.projectId;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+const IS_SAFE_LOCAL_DEMO_EMULATOR =
+  isEmulatorEnvironment() && isSafeDemoProjectId(resolveRuntimeProjectId());
+
 function createGatewayService(): AnalysisGatewayService {
   const db = getFirestore();
   const store = new FirestoreReservationStore(db, DEFAULT_COST_GUARD_CONFIG);
-  const projectId = process.env.GCLOUD_PROJECT ?? process.env.FIREBASE_CONFIG;
 
-  // Güvenlik kilidi: Faz 5.3'te yalnızca yerel emülatörde MockGeminiProvider kullanılır.
+  // Güvenlik kilidi: Faz 5.4'te yalnızca izole demo-anla-local emülatöründe MockGeminiProvider kullanılır.
   // Üretim ortamında canlı ücretli Gemini çağrısı açık onay olmadan çalışmaz.
-  const provider: ServerAiProvider =
-    isEmulatorEnvironment() && isSafeDemoProjectId(projectId)
-      ? new MockGeminiProvider("SUCCESS")
-      : new DisabledLiveGeminiProvider(DEFAULT_COST_GUARD_CONFIG);
+  const provider: ServerAiProvider = IS_SAFE_LOCAL_DEMO_EMULATOR
+    ? new MockGeminiProvider("SUCCESS")
+    : new DisabledLiveGeminiProvider(DEFAULT_COST_GUARD_CONFIG);
 
   return new AnalysisGatewayService(store, provider, DEFAULT_COST_GUARD_CONFIG);
 }
 
+// NOT: Firebase Local Emulator Suite yerel App Check emülatörü sunmadığından,
+// enforceAppCheck üretimde (anla-f9e70) HER ZAMAN true kalır; yalnızca izole
+// demo-anla-local yerel emülatör testlerinde Auth Emulator çağrılarını sınamak için gevşetilir.
 const CALLABLE_OPTIONS = {
   region: DEFAULT_COST_GUARD_CONFIG.region,
-  enforceAppCheck: DEFAULT_COST_GUARD_CONFIG.enforceAppCheck,
+  enforceAppCheck: IS_SAFE_LOCAL_DEMO_EMULATOR
+    ? false
+    : DEFAULT_COST_GUARD_CONFIG.enforceAppCheck,
   minInstances: DEFAULT_COST_GUARD_CONFIG.minInstances,
   maxInstances: DEFAULT_COST_GUARD_CONFIG.maxInstances,
   concurrency: DEFAULT_COST_GUARD_CONFIG.concurrency,

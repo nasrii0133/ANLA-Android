@@ -2,11 +2,13 @@ import { CostGuardConfig } from "../config/costGuardConfig";
 import { estimateInputTokens } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import { ReservationStore } from "../operations/reservationService";
-import { ServerAiProvider } from "../providers/aiProvider";
+import { ProviderGenerationResult, ServerAiProvider } from "../providers/aiProvider";
 import {
+  AnalysisOperationType,
   AnalysisRequestPayload,
   AnalysisResponsePayload,
-  QuotaSnapshotResponse
+  QuotaSnapshotResponse,
+  TokenUsageMetadata
 } from "../shared/types";
 import { validateAnalysisRequest } from "../validation/requestValidator";
 
@@ -14,6 +16,16 @@ export interface GatewayAuthContext {
   readonly uid: string;
   readonly appCheckVerified: boolean;
 }
+
+export interface AnalyzeExecutionOptions {
+  readonly signal?: AbortSignal;
+}
+
+const REQUIRED_JSON_KEYS: Record<AnalysisOperationType, readonly string[]> = {
+  DOCUMENT_ANALYSIS: ["summary"],
+  DOCUMENT_RAG: ["answer"],
+  DOCUMENT_COMPARE: ["generalSummary"]
+};
 
 export class AnalysisGatewayService {
   constructor(
@@ -32,7 +44,8 @@ export class AnalysisGatewayService {
 
   async analyzeDocument(
     auth: GatewayAuthContext,
-    payload: AnalysisRequestPayload
+    payload: AnalysisRequestPayload,
+    options?: AnalyzeExecutionOptions
   ): Promise<AnalysisResponsePayload> {
     this.assertSecurityContext(auth);
     const nowMs = this.clock();
@@ -44,7 +57,8 @@ export class AnalysisGatewayService {
       validated.totalInputChars
     );
 
-    // 2. Atomik Firestore/Store rezervasyonu (kill switch, rate limit, idempotency, kota)
+    // 2. Süresi dolmuş eski rezervasyonları kurtar ve atomik rezervasyon oluştur
+    await this.store.recoverExpiredReservations(auth.uid, nowMs);
     const reservation = await this.store.reserveAtomically({
       uid: auth.uid,
       operationId: validated.operationId,
@@ -52,6 +66,7 @@ export class AnalysisGatewayService {
       requestFingerprint: validated.requestFingerprint,
       documentFingerprint: validated.serverDocumentFingerprint,
       clientReportedHash: validated.clientReportedHash,
+      isIntermediateChunk: validated.isIntermediateChunk,
       estimatedInputTokens,
       providerName: this.provider.providerName,
       modelName: this.config.economicModel,
@@ -83,24 +98,38 @@ export class AnalysisGatewayService {
       };
     }
 
-    // 3. Transaction DIŞINDA AI sağlayıcı çağrısı
+    // 3. Transaction DIŞINDA AI sağlayıcı çağrısı (timeout + iptal destekli)
     try {
-      const aiResult = await this.provider.generateStructured({
-        operationId: validated.operationId,
-        operationType: validated.operationType,
-        text: validated.normalizedText,
-        secondaryText: validated.normalizedSecondaryText,
-        question: validated.normalizedQuestion,
-        model: this.config.economicModel,
-        maxOutputTokens: this.config.maxOutputTokens,
-        thinkingBudgetTokens: this.config.thinkingBudgetTokens
-      });
+      const aiResult = await this.runProviderWithTimeout(
+        {
+          operationId: validated.operationId,
+          operationType: validated.operationType,
+          text: validated.normalizedText,
+          secondaryText: validated.normalizedSecondaryText,
+          question: validated.normalizedQuestion,
+          model: this.config.economicModel,
+          maxOutputTokens: this.config.maxOutputTokens,
+          thinkingBudgetTokens: this.config.thinkingBudgetTokens,
+          signal: options?.signal
+        },
+        this.config.providerTimeoutMs
+      );
+
+      // Sağlayıcı çıktısı boş veya bozuk JSON ise belge hakkı tüketilmez
+      this.validateStructuredJsonOutput(validated.operationType, aiResult.structuredJson);
+
+      // usageMetadata eksikse muhafazakâr tahmin kullanılarak token takibi korunur
+      const effectiveUsage = this.reconcileUsageMetadata(
+        aiResult.usage,
+        estimatedInputTokens,
+        aiResult.structuredJson.length
+      );
 
       // 4. Atomik commit: benzersiz belge hakkı (gerekirse) + token/istek sayaçları güncellenir
       const updatedQuota = await this.store.commitCompleted({
         uid: auth.uid,
         operationId: validated.operationId,
-        usage: aiResult.usage,
+        usage: effectiveUsage,
         provider: aiResult.provider,
         model: aiResult.model,
         nowMs: this.clock()
@@ -114,10 +143,11 @@ export class AnalysisGatewayService {
         documentFingerprint: validated.serverDocumentFingerprint,
         reusedExistingResult: false,
         structuredJson: aiResult.structuredJson,
-        usage: aiResult.usage,
+        usage: effectiveUsage,
         quotaSnapshot: updatedQuota
       };
     } catch (err) {
+      const isCancelled = Boolean(options?.signal?.aborted);
       const gatewayErr =
         err instanceof GatewayError
           ? err
@@ -126,17 +156,104 @@ export class AnalysisGatewayService {
               userMessage: "Belge analizi sırasında beklenmeyen bir sunucu hatası oluştu."
             });
 
-      // Başarısız işlemde benzersiz belge hakkı tüketilmez ve eşzamanlılık kilidi serbest bırakılır
+      // Başarısız veya iptal edilen işlemde benzersiz belge hakkı tüketilmez ve kilit serbest bırakılır
       await this.store.releaseFailedOrCancelled({
         uid: auth.uid,
         operationId: validated.operationId,
-        status: "FAILED",
+        status: isCancelled ? "CANCELLED" : "FAILED",
         errorCategory: gatewayErr.code,
         nowMs: this.clock()
       });
 
       throw gatewayErr;
     }
+  }
+
+  private async runProviderWithTimeout(
+    req: Parameters<ServerAiProvider["generateStructured"]>[0],
+    timeoutMs: number
+  ): Promise<ProviderGenerationResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new GatewayError({
+            code: "PROVIDER_TIMEOUT",
+            userMessage: "Yapay zekâ yanıt süresi aşıldı. Lütfen tekrar deneyin.",
+            retryable: false
+          })
+        );
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([this.provider.generateStructured(req), timeoutPromise]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private validateStructuredJsonOutput(
+    operationType: AnalysisOperationType,
+    rawJson: string
+  ): void {
+    const trimmed = (rawJson ?? "").trim();
+    if (!trimmed) {
+      throw new GatewayError({
+        code: "PROVIDER_UNAVAILABLE",
+        userMessage: "Yapay zekâ servisinden boş yanıt alındı. Lütfen tekrar deneyin.",
+        retryable: true
+      });
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new GatewayError({
+        code: "PROVIDER_UNAVAILABLE",
+        userMessage: "Yapay zekâ yanıtı geçerli JSON biçiminde değil. Lütfen tekrar deneyin.",
+        retryable: false
+      });
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new GatewayError({
+        code: "PROVIDER_UNAVAILABLE",
+        userMessage: "Yapay zekâ yanıt şeması beklenen biçimde değil.",
+        retryable: false
+      });
+    }
+
+    const record = parsed as Record<string, unknown>;
+    const requiredKeys = REQUIRED_JSON_KEYS[operationType];
+    for (const key of requiredKeys) {
+      const value = record[key];
+      if (typeof value !== "string" || !value.trim()) {
+        throw new GatewayError({
+          code: "PROVIDER_UNAVAILABLE",
+          userMessage: "Yapay zekâ yanıtında zorunlu analiz alanı eksik.",
+          retryable: false
+        });
+      }
+    }
+  }
+
+  private reconcileUsageMetadata(
+    usage: TokenUsageMetadata | null,
+    estimatedInputTokens: number,
+    outputCharLength: number
+  ): TokenUsageMetadata {
+    if (usage && usage.totalTokenCount > 0) {
+      return usage;
+    }
+    const fallbackOutput = Math.max(50, Math.ceil(outputCharLength / 3.3));
+    return {
+      promptTokenCount: estimatedInputTokens,
+      candidatesTokenCount: fallbackOutput,
+      thoughtsTokenCount: 0,
+      totalTokenCount: estimatedInputTokens + fallbackOutput
+    };
   }
 
   private assertSecurityContext(auth: GatewayAuthContext): void {

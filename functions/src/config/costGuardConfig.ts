@@ -27,7 +27,10 @@ export interface CostGuardConfig {
   readonly maxGlobalDailyTokens: number;
   readonly maxOutputTokens: number;
   readonly thinkingBudgetTokens: number;
+  readonly providerTimeoutMs: number;
   readonly reservationTtlMs: number;
+  readonly maxChunksPerLongDocument: number;
+  readonly failClosedOnMissingConfig: boolean;
   readonly primaryModel: string;
   readonly economicModel: string;
 }
@@ -52,10 +55,74 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   maxGlobalDailyTokens: 500_000,
   maxOutputTokens: 2_048,
   thinkingBudgetTokens: 0,
+  providerTimeoutMs: 50_000,
   reservationTtlMs: 90_000,
+  maxChunksPerLongDocument: 10,
+  failClosedOnMissingConfig: false,
   primaryModel: "gemini-3.5-flash-lite",
   economicModel: "gemini-2.5-flash-lite"
 };
+
+export function createFailClosedAiControlDoc(nowMs: number): SystemAiControlDoc {
+  return {
+    aiEnabled: false,
+    freeAnalysisEnabled: false,
+    premiumAnalysisEnabled: false,
+    maintenanceMode: true,
+    maxGlobalDailyRequests: 0,
+    maxGlobalDailyTokens: 0,
+    updatedAtMs: nowMs
+  };
+}
+
+/**
+ * systemConfig/aiControl belgesini bozuk/eksik alanlara karşı fail-closed olarak doğrular.
+ * Bozuk veya geçersiz konfigürasyonda ücretli AI çağrısına izin verilmez.
+ */
+export function parseSystemAiControlSafely(
+  raw: unknown,
+  nowMs: number,
+  failClosedOnMissing: boolean
+): SystemAiControlDoc {
+  if (raw === null || raw === undefined) {
+    return failClosedOnMissing
+      ? createFailClosedAiControlDoc(nowMs)
+      : createDefaultAiControlDoc(nowMs);
+  }
+  if (typeof raw !== "object") {
+    return createFailClosedAiControlDoc(nowMs);
+  }
+  const rec = raw as Record<string, unknown>;
+  const validBooleans =
+    typeof rec.aiEnabled === "boolean" &&
+    typeof rec.freeAnalysisEnabled === "boolean" &&
+    typeof rec.premiumAnalysisEnabled === "boolean" &&
+    typeof rec.maintenanceMode === "boolean";
+  const validNumbers =
+    typeof rec.maxGlobalDailyRequests === "number" &&
+    Number.isFinite(rec.maxGlobalDailyRequests) &&
+    rec.maxGlobalDailyRequests >= 0 &&
+    typeof rec.maxGlobalDailyTokens === "number" &&
+    Number.isFinite(rec.maxGlobalDailyTokens) &&
+    rec.maxGlobalDailyTokens >= 0;
+
+  if (!validBooleans || !validNumbers) {
+    return createFailClosedAiControlDoc(nowMs);
+  }
+
+  return {
+    aiEnabled: rec.aiEnabled as boolean,
+    freeAnalysisEnabled: rec.freeAnalysisEnabled as boolean,
+    premiumAnalysisEnabled: rec.premiumAnalysisEnabled as boolean,
+    maintenanceMode: rec.maintenanceMode as boolean,
+    maxGlobalDailyRequests: Math.floor(rec.maxGlobalDailyRequests as number),
+    maxGlobalDailyTokens: Math.floor(rec.maxGlobalDailyTokens as number),
+    updatedAtMs:
+      typeof rec.updatedAtMs === "number" && Number.isFinite(rec.updatedAtMs)
+        ? (rec.updatedAtMs as number)
+        : nowMs
+  };
+}
 
 export function createDefaultAiControlDoc(nowMs: number): SystemAiControlDoc {
   return {

@@ -5,14 +5,19 @@ import { createHash } from "crypto";
  * - İstemciden gelen SHA-256 ham dosya hash'i tek başına körü körüne kabul edilmez.
  * - Sunucu, gelen normalize edilmiş metin üzerinden deterministik SHA-256 içerik
  *   parmak izi üretir ve kota/deduplication kararında bunu esas alır.
+ * - Görünmez sıfır genişlikli karakterler (ZWSP/ZWNJ/ZWJ/BOM/soft-hyphen) temizlenir.
  * - Ham belge metni Firestore'a asla yazılmaz; yalnızca tek yönlü hash saklanır.
  */
+const INVISIBLE_CHARS_REGEX = /[\u200B-\u200D\uFEFF\u00AD]/g;
+
 export function normalizeTextForFingerprint(raw: string): string {
   return raw
     .normalize("NFC")
+    .replace(INVISIBLE_CHARS_REGEX, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

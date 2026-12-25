@@ -1,5 +1,9 @@
 import type { Firestore } from "firebase-admin/firestore";
-import { CostGuardConfig, createDefaultAiControlDoc } from "../config/costGuardConfig";
+import {
+  CostGuardConfig,
+  createDefaultAiControlDoc,
+  parseSystemAiControlSafely
+} from "../config/costGuardConfig";
 import { utcDayKey } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import {
@@ -28,6 +32,7 @@ export interface ReserveOperationInput {
   readonly requestFingerprint: string;
   readonly documentFingerprint: string;
   readonly clientReportedHash: string | null;
+  readonly isIntermediateChunk?: boolean;
   readonly estimatedInputTokens: number;
   readonly providerName: string;
   readonly modelName: string;
@@ -97,7 +102,7 @@ function buildQuotaSnapshot(
 /**
  * Saf TypeScript birim testleri için atomik bellek içi işlem deposu.
  * Firestore transaction semantiğini (idempotency, eşzamanlılık kilidi,
- * stale reservation kurtarma, benzersiz belge deduplication) birebir uygular.
+ * stale reservation kurtarma, geç gelen cevap koruması, benzersiz belge deduplication) uygular.
  */
 export class InMemoryReservationStore implements ReservationStore {
   public readonly quotas = new Map<string, UserQuotaDoc>();
@@ -105,10 +110,22 @@ export class InMemoryReservationStore implements ReservationStore {
   public readonly operations = new Map<string, UserOperationDoc>();
   public readonly fingerprints = new Map<string, DocumentFingerprintDoc>();
   public readonly dailyUsage = new Map<string, SystemUsageDailyDoc>();
-  public aiControl: SystemAiControlDoc;
+  public aiControl: unknown;
+  public simulateConfigReadError = false;
 
   constructor(private readonly config: CostGuardConfig, initialNowMs = Date.now()) {
     this.aiControl = createDefaultAiControlDoc(initialNowMs);
+  }
+
+  private readSafeAiControl(nowMs: number): SystemAiControlDoc {
+    if (this.simulateConfigReadError) {
+      return parseSystemAiControlSafely(null, nowMs, true);
+    }
+    return parseSystemAiControlSafely(
+      this.aiControl,
+      nowMs,
+      this.config.failClosedOnMissingConfig
+    );
   }
 
   private fpKey(uid: string, fingerprint: string): string {
@@ -165,6 +182,7 @@ export class InMemoryReservationStore implements ReservationStore {
 
     await this.recoverExpiredReservations(uid, nowMs);
 
+    const safeAiControl = this.readSafeAiControl(nowMs);
     const existingOp = this.operations.get(operationId);
     const currentQuota =
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
@@ -189,7 +207,7 @@ export class InMemoryReservationStore implements ReservationStore {
           quotaSnapshot: buildQuotaSnapshot(
             currentQuota,
             entitlement,
-            this.aiControl,
+            safeAiControl,
             this.config,
             nowMs
           )
@@ -218,13 +236,15 @@ export class InMemoryReservationStore implements ReservationStore {
     );
 
     const evaluation = evaluateServerQuotaPolicy({
+      uid,
       nowMs,
       config: this.config,
-      aiControl: this.aiControl,
+      aiControl: safeAiControl,
       globalUsage,
       userQuota: normalizedQuota,
       entitlement,
       isKnownDocumentFingerprint: isKnownDocument,
+      isIntermediateChunk: input.isIntermediateChunk,
       estimatedInputTokens: input.estimatedInputTokens
     });
 
@@ -277,6 +297,29 @@ export class InMemoryReservationStore implements ReservationStore {
       });
     }
 
+    // Geç gelen cevap / yarış koruması: rezervasyon süresi dolduysa veya iptal/hata
+    // durumuna geçtiyse kilit ikinci kez azaltılmaz ve benzersiz belge hakkı tüketilmez.
+    if (op.status !== "RESERVED" && op.status !== "PROCESSING") {
+      throw new GatewayError({
+        code: "PROVIDER_TIMEOUT",
+        userMessage: "İşlem süresi dolduğu veya iptal edildiği için geç gelen yanıt uygulanmadı."
+      });
+    }
+    if (params.nowMs >= op.expirationAtMs) {
+      await this.releaseFailedOrCancelled({
+        uid: params.uid,
+        operationId: params.operationId,
+        status: "EXPIRED",
+        errorCategory: "PROVIDER_TIMEOUT",
+        nowMs: params.nowMs
+      });
+      throw new GatewayError({
+        code: "PROVIDER_TIMEOUT",
+        userMessage: "Rezervasyon süresi dolduğu için geç gelen yanıt iptal edildi."
+      });
+    }
+
+    const safeAiControl = this.readSafeAiControl(params.nowMs);
     const quota =
       this.quotas.get(params.uid) ??
       createInitialUserQuotaDoc(params.uid, params.nowMs, this.config);
@@ -288,7 +331,7 @@ export class InMemoryReservationStore implements ReservationStore {
     const existingFp = this.fingerprints.get(fpLookupKey);
     let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
 
-    if (!existingFp) {
+    if (!existingFp && op.consumesUniqueDocumentSlot) {
       this.fingerprints.set(fpLookupKey, {
         uid: params.uid,
         fingerprint: op.documentFingerprint,
@@ -297,13 +340,11 @@ export class InMemoryReservationStore implements ReservationStore {
         lastAnalyzedAtMs: params.nowMs,
         analysisCount: 1
       });
-      if (op.consumesUniqueDocumentSlot) {
-        consumedUniqueDocuments = Math.min(
-          normalizedQuota.freeUniqueDocumentLimit,
-          consumedUniqueDocuments + 1
-        );
-      }
-    } else {
+      consumedUniqueDocuments = Math.min(
+        normalizedQuota.freeUniqueDocumentLimit,
+        consumedUniqueDocuments + 1
+      );
+    } else if (existingFp) {
       this.fingerprints.set(fpLookupKey, {
         ...existingFp,
         lastAnalyzedAtMs: params.nowMs,
@@ -353,7 +394,7 @@ export class InMemoryReservationStore implements ReservationStore {
     return buildQuotaSnapshot(
       updatedQuota,
       entitlement,
-      this.aiControl,
+      safeAiControl,
       this.config,
       params.nowMs
     );
@@ -388,11 +429,12 @@ export class InMemoryReservationStore implements ReservationStore {
   }
 
   async getQuotaSnapshot(uid: string, nowMs: number): Promise<QuotaSnapshotResponse> {
+    const safeAiControl = this.readSafeAiControl(nowMs);
     const quota =
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
     const entitlement =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
-    return buildQuotaSnapshot(quota, entitlement, this.aiControl, this.config, nowMs);
+    return buildQuotaSnapshot(quota, entitlement, safeAiControl, this.config, nowMs);
   }
 }
 
@@ -456,9 +498,11 @@ export class FirestoreReservationStore implements ReservationStore {
           tx.get(globalUsageRef)
         ]);
 
-      const aiControl: SystemAiControlDoc = controlSnap.exists
-        ? (controlSnap.data() as SystemAiControlDoc)
-        : createDefaultAiControlDoc(nowMs);
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        nowMs,
+        this.config.failClosedOnMissingConfig
+      );
 
       const globalUsage: SystemUsageDailyDoc = globalSnap.exists
         ? (globalSnap.data() as SystemUsageDailyDoc)
@@ -520,6 +564,7 @@ export class FirestoreReservationStore implements ReservationStore {
 
       const normalizedQuota = normalizeQuotaWindows(quota, nowMs);
       const evaluation = evaluateServerQuotaPolicy({
+        uid,
         nowMs,
         config: this.config,
         aiControl,
@@ -527,6 +572,7 @@ export class FirestoreReservationStore implements ReservationStore {
         userQuota: normalizedQuota,
         entitlement,
         isKnownDocumentFingerprint: fpSnap.exists,
+        isIntermediateChunk: input.isIntermediateChunk,
         estimatedInputTokens: input.estimatedInputTokens
       });
 
@@ -599,6 +645,39 @@ export class FirestoreReservationStore implements ReservationStore {
       }
 
       const op = opSnap.data() as UserOperationDoc;
+      if (op.uid !== params.uid) {
+        throw new GatewayError({
+          code: "INTERNAL_ERROR",
+          userMessage: "İşlem sahipliği doğrulanamadı."
+        });
+      }
+
+      // Geç gelen cevap / TTL yarış koruması
+      if (op.status !== "RESERVED" && op.status !== "PROCESSING") {
+        throw new GatewayError({
+          code: "PROVIDER_TIMEOUT",
+          userMessage: "İşlem süresi dolduğu veya iptal edildiği için geç gelen yanıt uygulanmadı."
+        });
+      }
+      if (params.nowMs >= op.expirationAtMs) {
+        tx.update(operationRef, {
+          status: "EXPIRED",
+          completedAtMs: params.nowMs,
+          errorCategory: "PROVIDER_TIMEOUT"
+        });
+        if (quotaSnap.exists) {
+          const q = quotaSnap.data() as UserQuotaDoc;
+          tx.update(quotaRef, {
+            activeOperationsCount: Math.max(0, q.activeOperationsCount - 1),
+            lastUpdatedAtMs: params.nowMs
+          });
+        }
+        throw new GatewayError({
+          code: "PROVIDER_TIMEOUT",
+          userMessage: "Rezervasyon süresi dolduğu için geç gelen yanıt iptal edildi."
+        });
+      }
+
       const fpRef = this.db
         .collection("userDocumentFingerprints")
         .doc(params.uid)
@@ -613,12 +692,14 @@ export class FirestoreReservationStore implements ReservationStore {
       const entitlement = entitlementSnap.exists
         ? (entitlementSnap.data() as UserEntitlementDoc)
         : createDefaultFreeEntitlementDoc(params.uid);
-      const aiControl = controlSnap.exists
-        ? (controlSnap.data() as SystemAiControlDoc)
-        : createDefaultAiControlDoc(params.nowMs);
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        params.nowMs,
+        this.config.failClosedOnMissingConfig
+      );
 
       let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
-      if (!fpSnap.exists) {
+      if (!fpSnap.exists && op.consumesUniqueDocumentSlot) {
         const fpDoc: DocumentFingerprintDoc = {
           uid: params.uid,
           fingerprint: op.documentFingerprint,
@@ -628,13 +709,11 @@ export class FirestoreReservationStore implements ReservationStore {
           analysisCount: 1
         };
         tx.set(fpRef, fpDoc);
-        if (op.consumesUniqueDocumentSlot) {
-          consumedUniqueDocuments = Math.min(
-            normalizedQuota.freeUniqueDocumentLimit,
-            consumedUniqueDocuments + 1
-          );
-        }
-      } else {
+        consumedUniqueDocuments = Math.min(
+          normalizedQuota.freeUniqueDocumentLimit,
+          consumedUniqueDocuments + 1
+        );
+      } else if (fpSnap.exists) {
         const existingFp = fpSnap.data() as DocumentFingerprintDoc;
         tx.update(fpRef, {
           lastAnalyzedAtMs: params.nowMs,
@@ -750,9 +829,11 @@ export class FirestoreReservationStore implements ReservationStore {
     const entitlement = entitlementSnap.exists
       ? (entitlementSnap.data() as UserEntitlementDoc)
       : createDefaultFreeEntitlementDoc(uid);
-    const aiControl = controlSnap.exists
-      ? (controlSnap.data() as SystemAiControlDoc)
-      : createDefaultAiControlDoc(nowMs);
+    const aiControl = parseSystemAiControlSafely(
+      controlSnap.exists ? controlSnap.data() : null,
+      nowMs,
+      this.config.failClosedOnMissingConfig
+    );
 
     return buildQuotaSnapshot(quota, entitlement, aiControl, this.config, nowMs);
   }

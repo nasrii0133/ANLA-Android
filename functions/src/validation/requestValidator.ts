@@ -9,6 +9,18 @@ import {
 import { AnalysisOperationType, AnalysisRequestPayload } from "../shared/types";
 
 const OPERATION_ID_REGEX = /^[A-Za-z0-9_-]{12,128}$/;
+const DOCUMENT_GROUP_ID_REGEX = /^[a-f0-9]{64}$/i;
+const FORBIDDEN_PRIVILEGE_KEYS = new Set([
+  "planTier",
+  "tier",
+  "isPremium",
+  "premium",
+  "entitlement",
+  "quotaOverride",
+  "freeUniqueDocumentLimit",
+  "role",
+  "isAdmin"
+]);
 const ALLOWED_TYPES: ReadonlySet<AnalysisOperationType> = new Set([
   "DOCUMENT_ANALYSIS",
   "DOCUMENT_RAG",
@@ -25,6 +37,7 @@ export interface ValidatedAnalysisRequest {
   readonly clientReportedHash: string | null;
   readonly requestFingerprint: string;
   readonly totalInputChars: number;
+  readonly isIntermediateChunk: boolean;
 }
 
 export function validateAnalysisRequest(
@@ -40,7 +53,25 @@ export function validateAnalysisRequest(
     });
   }
 
-  const operationId = (payload.operationId ?? "").trim();
+  if (!payload || typeof payload !== "object") {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz istek gövdesi gönderildi."
+    });
+  }
+
+  // İstemci kaynaklı yetki / kota manipülasyonu alanlarını açıkça reddet
+  const rawRecord = payload as unknown as Record<string, unknown>;
+  for (const forbiddenKey of FORBIDDEN_PRIVILEGE_KEYS) {
+    if (forbiddenKey in rawRecord && rawRecord[forbiddenKey] !== undefined) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "İstek güvenlik kurallarına aykırı yetki alanı içeriyor."
+      });
+    }
+  }
+
+  const operationId = typeof payload.operationId === "string" ? payload.operationId.trim() : "";
   if (!OPERATION_ID_REGEX.test(operationId)) {
     throw new GatewayError({
       code: "INVALID_REQUEST",
@@ -55,7 +86,8 @@ export function validateAnalysisRequest(
     });
   }
 
-  const normalizedText = normalizeTextForFingerprint(payload.text ?? "");
+  const normalizedText =
+    typeof payload.text === "string" ? normalizeTextForFingerprint(payload.text) : "";
   if (!normalizedText) {
     throw new GatewayError({
       code: "INVALID_REQUEST",
@@ -63,12 +95,14 @@ export function validateAnalysisRequest(
     });
   }
 
-  const normalizedSecondaryText = payload.secondaryText
-    ? normalizeTextForFingerprint(payload.secondaryText)
-    : undefined;
-  const normalizedQuestion = payload.question
-    ? normalizeTextForFingerprint(payload.question)
-    : undefined;
+  const normalizedSecondaryText =
+    typeof payload.secondaryText === "string"
+      ? normalizeTextForFingerprint(payload.secondaryText)
+      : undefined;
+  const normalizedQuestion =
+    typeof payload.question === "string"
+      ? normalizeTextForFingerprint(payload.question)
+      : undefined;
 
   if (payload.operationType === "DOCUMENT_COMPARE" && !normalizedSecondaryText) {
     throw new GatewayError({
@@ -96,10 +130,39 @@ export function validateAnalysisRequest(
     });
   }
 
-  const serverDocumentFingerprint = computeServerDocumentFingerprint(
+  // Çoklu parça (uzun belge) doğrulaması: tek benzersiz belge = 1 belge hakkı,
+  // ancak her parça ayrı maliyet ve rate limit kontrolünden geçer.
+  let isIntermediateChunk = false;
+  let effectiveGroupFingerprint: string | null = null;
+  if (payload.documentGroupId !== undefined || payload.totalChunks !== undefined) {
+    const groupId =
+      typeof payload.documentGroupId === "string" ? payload.documentGroupId.trim().toLowerCase() : "";
+    const totalChunks = payload.totalChunks ?? 1;
+    const chunkIndex = payload.chunkIndex ?? 0;
+
+    if (
+      !DOCUMENT_GROUP_ID_REGEX.test(groupId) ||
+      !Number.isInteger(totalChunks) ||
+      totalChunks < 1 ||
+      totalChunks > config.maxChunksPerLongDocument ||
+      !Number.isInteger(chunkIndex) ||
+      chunkIndex < 0 ||
+      chunkIndex > totalChunks
+    ) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "Geçersiz uzun belge parça bilgisi gönderildi."
+      });
+    }
+    effectiveGroupFingerprint = groupId;
+    isIntermediateChunk = totalChunks > 1 && payload.isFinalSynthesis !== true;
+  }
+
+  const contentFingerprint = computeServerDocumentFingerprint(
     normalizedText,
     normalizedSecondaryText
   );
+  const serverDocumentFingerprint = effectiveGroupFingerprint ?? contentFingerprint;
 
   const clientReportedHash = isValidSha256Hex(payload.clientDocumentHash)
     ? payload.clientDocumentHash!.trim().toLowerCase()
@@ -108,7 +171,7 @@ export function validateAnalysisRequest(
   const requestFingerprint = computeCanonicalRequestFingerprint({
     uid: cleanUid,
     operationType: payload.operationType,
-    documentFingerprint: serverDocumentFingerprint,
+    documentFingerprint: contentFingerprint,
     question: normalizedQuestion
   });
 
@@ -121,6 +184,7 @@ export function validateAnalysisRequest(
     serverDocumentFingerprint,
     clientReportedHash,
     requestFingerprint,
-    totalInputChars
+    totalInputChars,
+    isIntermediateChunk
   };
 }

@@ -137,6 +137,11 @@ export interface AnalysisRequestPayload {
   secondaryText?: string;
   question?: string;
   locale?: string;
+  /** Çoklu parça (uzun belge) akışlarında tek belge hakkı politikası için opsiyonel grup bilgisi */
+  documentGroupId?: string;
+  chunkIndex?: number;
+  totalChunks?: number;
+  isFinalSynthesis?: boolean;
 }
 
 export interface TokenUsageMetadata {
