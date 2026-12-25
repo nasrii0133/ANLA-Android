@@ -1,0 +1,224 @@
+import { CostGuardConfig } from "../config/costGuardConfig";
+import { utcDayKey, utcMonthKey } from "../cost/tokenBudget";
+import { GatewayError } from "../errors/gatewayErrors";
+import {
+  PlanTier,
+  SystemAiControlDoc,
+  SystemUsageDailyDoc,
+  UserEntitlementDoc,
+  UserQuotaDoc
+} from "../shared/types";
+
+export interface QuotaPolicyCheckInput {
+  readonly nowMs: number;
+  readonly config: CostGuardConfig;
+  readonly aiControl: SystemAiControlDoc;
+  readonly globalUsage: SystemUsageDailyDoc;
+  readonly userQuota: UserQuotaDoc;
+  readonly entitlement: UserEntitlementDoc;
+  readonly isKnownDocumentFingerprint: boolean;
+  readonly estimatedInputTokens: number;
+}
+
+export interface QuotaPolicyEvaluation {
+  readonly effectivePlan: PlanTier;
+  readonly willConsumeUniqueDocumentSlot: boolean;
+}
+
+export function createInitialUserQuotaDoc(
+  uid: string,
+  nowMs: number,
+  config: CostGuardConfig
+): UserQuotaDoc {
+  return {
+    uid,
+    planTier: "FREE",
+    quotaVersion: 1,
+    freeUniqueDocumentLimit: config.freeUniqueDocumentLimit,
+    consumedUniqueDocuments: 0,
+    remainingUniqueDocuments: config.freeUniqueDocumentLimit,
+    activeOperationsCount: 0,
+    minuteWindowStartMs: nowMs,
+    minuteRequestCount: 0,
+    dayKeyUtc: utcDayKey(nowMs),
+    dailyRequestCount: 0,
+    dailyTokenCount: 0,
+    monthKeyUtc: utcMonthKey(nowMs),
+    monthlyRequestCount: 0,
+    monthlyTokenCount: 0,
+    quotaPeriodStartMs: nowMs,
+    quotaPeriodEndMs: null,
+    lastUpdatedAtMs: nowMs,
+    createdAtMs: nowMs
+  };
+}
+
+export function createDefaultFreeEntitlementDoc(uid: string): UserEntitlementDoc {
+  return {
+    uid,
+    tier: "FREE",
+    status: "NONE",
+    source: "SERVER_VERIFIED",
+    verifiedAtMs: null,
+    validUntilMs: null,
+    provider: "NONE",
+    revision: 1
+  };
+}
+
+export function resolveEffectivePlan(
+  entitlement: UserEntitlementDoc,
+  nowMs: number
+): PlanTier {
+  if (entitlement.tier === "FREE") return "FREE";
+  if (entitlement.source !== "SERVER_VERIFIED") return "FREE";
+
+  const activeStatuses = new Set(["ACTIVE", "GRACE_PERIOD", "CANCELLED"]);
+  if (!activeStatuses.has(entitlement.status)) return "FREE";
+
+  if (entitlement.validUntilMs !== null && nowMs >= entitlement.validUntilMs) {
+    return "FREE";
+  }
+
+  return entitlement.tier;
+}
+
+export function normalizeQuotaWindows(
+  quota: UserQuotaDoc,
+  nowMs: number
+): UserQuotaDoc {
+  const currentDay = utcDayKey(nowMs);
+  const currentMonth = utcMonthKey(nowMs);
+  const minuteExpired = nowMs - quota.minuteWindowStartMs >= 60_000;
+
+  return {
+    ...quota,
+    minuteWindowStartMs: minuteExpired ? nowMs : quota.minuteWindowStartMs,
+    minuteRequestCount: minuteExpired ? 0 : quota.minuteRequestCount,
+    dayKeyUtc: currentDay,
+    dailyRequestCount: quota.dayKeyUtc === currentDay ? quota.dailyRequestCount : 0,
+    dailyTokenCount: quota.dayKeyUtc === currentDay ? quota.dailyTokenCount : 0,
+    monthKeyUtc: currentMonth,
+    monthlyRequestCount: quota.monthKeyUtc === currentMonth ? quota.monthlyRequestCount : 0,
+    monthlyTokenCount: quota.monthKeyUtc === currentMonth ? quota.monthlyTokenCount : 0
+  };
+}
+
+export function evaluateServerQuotaPolicy(
+  input: QuotaPolicyCheckInput
+): QuotaPolicyEvaluation {
+  const { nowMs, config, aiControl, globalUsage, entitlement, isKnownDocumentFingerprint } = input;
+
+  // 1. Global acil durum kill switch ve bakım modu kontrolü (Gemini çağrısı sıfır maliyetle engellenir)
+  if (aiControl.maintenanceMode || !aiControl.aiEnabled) {
+    throw new GatewayError({
+      code: "KILL_SWITCH_ACTIVE",
+      userMessage: "Yapay zekâ analizi şu anda geçici olarak bakım modunda duraklatılmıştır."
+    });
+  }
+
+  const effectivePlan = resolveEffectivePlan(entitlement, nowMs);
+
+  if (effectivePlan === "FREE" && !aiControl.freeAnalysisEnabled) {
+    throw new GatewayError({
+      code: "KILL_SWITCH_ACTIVE",
+      userMessage: "Ücretsiz yapay zekâ analizi şu anda geçici olarak duraklatılmıştır."
+    });
+  }
+
+  if (effectivePlan !== "FREE" && !aiControl.premiumAnalysisEnabled) {
+    throw new GatewayError({
+      code: "KILL_SWITCH_ACTIVE",
+      userMessage: "Ücretli plan yapay zekâ servisi henüz etkinleştirilmemiştir."
+    });
+  }
+
+  // 2. Global günlük istek ve token tavanı
+  const effectiveGlobalReqLimit = Math.min(
+    aiControl.maxGlobalDailyRequests,
+    config.maxGlobalDailyRequests
+  );
+  if (globalUsage.totalRequests >= effectiveGlobalReqLimit) {
+    throw new GatewayError({
+      code: "GLOBAL_LIMIT_EXCEEDED",
+      userMessage: "Sistem günlük yapay zekâ işlem kapasitesine ulaştı. Lütfen daha sonra tekrar deneyin.",
+      retryable: true,
+      retryAfterSeconds: 3600
+    });
+  }
+
+  const effectiveGlobalTokenLimit = Math.min(
+    aiControl.maxGlobalDailyTokens,
+    config.maxGlobalDailyTokens
+  );
+  if (globalUsage.totalTokens + input.estimatedInputTokens > effectiveGlobalTokenLimit) {
+    throw new GatewayError({
+      code: "GLOBAL_LIMIT_EXCEEDED",
+      userMessage: "Sistem günlük yapay zekâ token bütçesine ulaştı. Lütfen daha sonra tekrar deneyin.",
+      retryable: true,
+      retryAfterSeconds: 3600
+    });
+  }
+
+  // 3. Kullanıcı pencerelerini normalize et
+  const normalizedQuota = normalizeQuotaWindows(input.userQuota, nowMs);
+
+  // 4. Eşzamanlı işlem limiti
+  if (normalizedQuota.activeOperationsCount >= config.maxConcurrentPerUser) {
+    throw new GatewayError({
+      code: "RATE_LIMITED",
+      userMessage: "Aynı anda yalnızca bir yapay zekâ analizi çalıştırabilirsiniz.",
+      retryable: true,
+      retryAfterSeconds: 5
+    });
+  }
+
+  // 5. Dakikalık ve günlük hız / token limitleri (aynı belge tekrarında dahi geçerlidir)
+  if (normalizedQuota.minuteRequestCount >= config.maxRequestsPerMinutePerUser) {
+    throw new GatewayError({
+      code: "RATE_LIMITED",
+      userMessage: "Çok hızlı yapay zekâ isteği gönderdiniz. Lütfen bir dakika bekleyip tekrar deneyin.",
+      retryable: true,
+      retryAfterSeconds: 60
+    });
+  }
+
+  if (normalizedQuota.dailyRequestCount >= config.maxDailyRequestsPerUser) {
+    throw new GatewayError({
+      code: "RATE_LIMITED",
+      userMessage: "Günlük yapay zekâ istek limitinize ulaştınız. Lütfen yarın tekrar deneyin.",
+      retryable: false
+    });
+  }
+
+  if (
+    normalizedQuota.dailyTokenCount + input.estimatedInputTokens >
+    config.maxDailyInputTokensPerUser
+  ) {
+    throw new GatewayError({
+      code: "TOKEN_BUDGET_EXCEEDED",
+      userMessage: "Günlük yapay zekâ token bütçenize ulaştınız. Daha kısa bir belge deneyin veya yarın tekrar deneyin.",
+      retryable: false
+    });
+  }
+
+  // 6. Benzersiz belge kotası (FREE = 5 benzersiz belge; aynı belge tekrarında tüketilmez)
+  const willConsumeUniqueDocumentSlot =
+    effectivePlan === "FREE" && !isKnownDocumentFingerprint;
+
+  if (
+    willConsumeUniqueDocumentSlot &&
+    normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
+  ) {
+    throw new GatewayError({
+      code: "QUOTA_EXHAUSTED",
+      userMessage: `Ücretsiz plandaki ${normalizedQuota.freeUniqueDocumentLimit} benzersiz belge hakkınız doldu.`,
+      retryable: false
+    });
+  }
+
+  return {
+    effectivePlan,
+    willConsumeUniqueDocumentSlot
+  };
+}

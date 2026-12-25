@@ -17,3 +17,19 @@ local.properties
 .idea/
 **/.idea/
 
+# Firebase Functions, Emulators & Secrets (Faz 5.3)
+functions/node_modules/
+functions/lib/
+.firebase/
+emulator-data/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+pubsub-debug.log*
+.env
+.env.*
+functions/.env
+functions/.env.*
+*firebase-adminsdk*.json
+*service-account*.json
+

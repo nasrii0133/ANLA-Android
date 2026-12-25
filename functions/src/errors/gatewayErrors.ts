@@ -1,0 +1,64 @@
+import { GatewayErrorCode } from "../shared/types";
+
+export class GatewayError extends Error {
+  public readonly code: GatewayErrorCode;
+  public readonly userMessage: string;
+  public readonly retryable: boolean;
+  public readonly retryAfterSeconds?: number;
+
+  constructor(params: {
+    code: GatewayErrorCode;
+    userMessage: string;
+    retryable?: boolean;
+    retryAfterSeconds?: number;
+  }) {
+    super(`${params.code}: ${params.userMessage}`);
+    this.name = "GatewayError";
+    this.code = params.code;
+    this.userMessage = params.userMessage;
+    this.retryable = params.retryable ?? false;
+    this.retryAfterSeconds = params.retryAfterSeconds;
+  }
+}
+
+export function toHttpsErrorCode(
+  code: GatewayErrorCode
+):
+  | "unauthenticated"
+  | "failed-precondition"
+  | "invalid-argument"
+  | "resource-exhausted"
+  | "already-exists"
+  | "aborted"
+  | "unavailable"
+  | "deadline-exceeded"
+  | "permission-denied"
+  | "internal" {
+  switch (code) {
+    case "UNAUTHENTICATED":
+      return "unauthenticated";
+    case "APP_CHECK_FAILED":
+      return "permission-denied";
+    case "INVALID_REQUEST":
+      return "invalid-argument";
+    case "QUOTA_EXHAUSTED":
+    case "RATE_LIMITED":
+    case "TOKEN_BUDGET_EXCEEDED":
+    case "GLOBAL_LIMIT_EXCEEDED":
+      return "resource-exhausted";
+    case "KILL_SWITCH_ACTIVE":
+      return "failed-precondition";
+    case "IDEMPOTENCY_CONFLICT":
+      return "already-exists";
+    case "OPERATION_IN_PROGRESS":
+      return "aborted";
+    case "PROVIDER_UNAVAILABLE":
+      return "unavailable";
+    case "PROVIDER_TIMEOUT":
+      return "deadline-exceeded";
+    case "SAFETY_BLOCKED":
+      return "failed-precondition";
+    case "INTERNAL_ERROR":
+      return "internal";
+  }
+}

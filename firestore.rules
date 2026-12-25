@@ -1,0 +1,72 @@
+rules_version = '2';
+
+// ANLA Firestore Security Rules (Faz 5.3 Taslak - Yalnızca Yerel Emülatör Doğrulaması İçin)
+// UYARI: Kullanıcı onayı olmadan production ortamına deploy edilmemelidir.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null && request.auth.uid != '';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Kullanıcı profil meta verisi:
+    // Kullanıcı yalnızca kendi profil belgesini okuyabilir.
+    // Yetki yükseltme veya rol sahteciliğini (role spoofing) önlemek için tüm yazmalar
+    // sunucu (Firebase Admin SDK / Cloud Functions) üzerinden yapılır.
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update, delete: if false;
+    }
+
+    // Sunucu yetkili kullanıcı kota durumu:
+    // İstemci yalnızca kendi kotasını okuyabilir; ASLA yazamaz veya sıfırlayamaz.
+    match /userQuotas/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update, delete: if false;
+    }
+
+    // Sunucu yetkili üyelik/abonelik durumu:
+    // İstemci yalnızca kendi üyelik durumunu okuyabilir; ASLA Plus/Pro yazamaz.
+    match /userEntitlements/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update, delete: if false;
+    }
+
+    // Kullanıcı belge parmak izleri (yalnızca SHA-256 hash meta verisi; ham metin içermez):
+    // İstemci yalnızca kendi parmak izi kayıtlarını okuyabilir; yazma yalnızca sunucudadır.
+    match /userDocumentFingerprints/{uid}/items/{fingerprint} {
+      allow read: if isOwner(uid);
+      allow create, update, delete: if false;
+    }
+
+    // İşlem kayıtları (idempotency ve kota rezervasyonu):
+    // İstemci yalnızca kendi uid alanına ait tekil işlem kaydını okuyabilir;
+    // toplu listeleme ve her türlü istemci yazması engellenmiştir.
+    match /userOperations/{operationId} {
+      allow get: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Sistem yapılandırması ve acil durum kill switch:
+    // İstemci erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
+    match /systemConfig/{docId} {
+      allow read, write: if false;
+    }
+
+    // Günlük global kullanım sayaçları:
+    // İstemci erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
+    match /systemUsage/{dateKey} {
+      allow read, write: if false;
+    }
+
+    // Varsayılan reddetme kuralı: Açıkça izin verilmeyen her yol kapalıdır.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
