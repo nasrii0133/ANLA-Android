@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -53,9 +55,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthInputValidator
 import com.nasrii0133.anla.auth.AuthUser
-import com.nasrii0133.anla.quota.DocumentQuotaState
 
 @Composable
 fun AuthSignInScreen(
@@ -94,59 +96,42 @@ fun AuthSignInScreen(
     }
 
     AuthScaffold(
-        title = "Giriş Yap",
-        subtitle = "ANLA hesabınla devam et veya misafir kal",
+        title = stringResource(R.string.auth_login_title),
+        subtitle = stringResource(R.string.auth_login_subtitle),
         onBack = onBack
     ) {
-        OutlinedButton(
-            onClick = {
-                if (!isLoading) {
-                    focusManager.clearFocus()
-                    localError = null
-                    onGoogleSignIn()
-                }
-            },
-            enabled = !isLoading,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 54.dp)
-                .semantics { contentDescription = "Google hesabı ile devam et" },
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.5.dp, colorScheme.outline),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = colorScheme.surface,
-                contentColor = colorScheme.onBackground
-            )
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Google ile devam et",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.onBackground
+                text = stringResource(R.string.app_name),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 2.sp,
+                color = colorScheme.primary
+            )
+            Text(
+                text = stringResource(R.string.auth_login_heading),
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() }
+            )
+            Text(
+                text = stringResource(R.string.auth_login_subtitle),
+                fontSize = 14.sp,
+                color = colorScheme.onSurfaceVariant
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            HorizontalDivider(
-                modifier = Modifier.weight(1f),
-                color = colorScheme.outline.copy(alpha = 0.35f)
-            )
-            Text(
-                text = "veya e-posta ile",
-                fontSize = 12.sp,
-                color = colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
-            HorizontalDivider(
-                modifier = Modifier.weight(1f),
-                color = colorScheme.outline.copy(alpha = 0.35f)
-            )
-        }
+        AuthGoogleButton(
+            isLoading = isLoading,
+            onClick = {
+                focusManager.clearFocus()
+                localError = null
+                onGoogleSignIn()
+            }
+        )
+
+        AuthDividerRow(text = stringResource(R.string.auth_or_with_email))
 
         AuthEmailField(
             value = email,
@@ -164,7 +149,7 @@ fun AuthSignInScreen(
                 password = it
                 localError = null
             },
-            label = "Şifre",
+            label = stringResource(R.string.auth_password_label),
             passwordVisible = passwordVisible,
             onToggleVisibility = { passwordVisible = !passwordVisible },
             enabled = !isLoading,
@@ -188,7 +173,7 @@ fun AuthSignInScreen(
                     .semantics { contentDescription = "Şifre sıfırlama ekranını aç" }
             ) {
                 Text(
-                    text = "Şifremi unuttum",
+                    text = stringResource(R.string.auth_forgot_password),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colorScheme.tertiary
@@ -214,8 +199,8 @@ fun AuthSignInScreen(
         }
 
         AuthPrimaryActionButton(
-            text = "E-posta ile giriş yap",
-            loadingText = "Giriş yapılıyor...",
+            text = stringResource(R.string.auth_sign_in_cta),
+            loadingText = stringResource(R.string.auth_signing_in),
             isLoading = isLoading,
             onClick = { submitEmailSignIn() }
         )
@@ -237,8 +222,8 @@ fun AuthSignInScreen(
             )
         ) {
             Text(
-                text = "Hesap oluştur",
-                fontSize = 15.sp,
+                text = stringResource(R.string.auth_no_account_register),
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = colorScheme.primary
             )
@@ -255,7 +240,7 @@ fun AuthSignInScreen(
                 .semantics { contentDescription = "Giriş yapmadan misafir olarak devam et" }
         ) {
             Text(
-                text = "Misafir olarak devam et",
+                text = stringResource(R.string.auth_continue_guest),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colorScheme.onSurfaceVariant
@@ -263,7 +248,7 @@ fun AuthSignInScreen(
         }
 
         Text(
-            text = "Hesap oluşturmadan da 5 ücretsiz belge işleme hakkınızı kullanmaya devam edebilirsiniz.",
+            text = stringResource(R.string.auth_guest_quota_note),
             fontSize = 12.sp,
             color = colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -278,6 +263,8 @@ fun AuthSignUpScreen(
     isLoading: Boolean,
     errorMessage: String?,
     onSignUp: (email: String, password: String, displayName: String) -> Unit,
+    onGoogleSignIn: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
     onNavigateToSignIn: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -309,14 +296,25 @@ fun AuthSignUpScreen(
     }
 
     AuthScaffold(
-        title = "Hesap Oluştur",
-        subtitle = "E-posta ve şifre ile yeni ANLA hesabı aç",
+        title = stringResource(R.string.auth_register_title),
+        subtitle = stringResource(R.string.auth_register_subtitle),
         onBack = onBack
     ) {
+        AuthGoogleButton(
+            isLoading = isLoading,
+            onClick = {
+                focusManager.clearFocus()
+                localError = null
+                onGoogleSignIn()
+            }
+        )
+
+        AuthDividerRow(text = stringResource(R.string.auth_or_with_email))
+
         OutlinedTextField(
             value = displayName,
             onValueChange = { displayName = it },
-            label = { Text("Ad Soyad (İsteğe bağlı)") },
+            label = { Text(stringResource(R.string.auth_display_name_label)) },
             singleLine = true,
             enabled = !isLoading,
             keyboardOptions = KeyboardOptions(
@@ -346,7 +344,7 @@ fun AuthSignUpScreen(
                 password = it
                 localError = null
             },
-            label = "Şifre (En az 6 karakter)",
+            label = stringResource(R.string.auth_password_min_label),
             passwordVisible = passwordVisible,
             onToggleVisibility = { passwordVisible = !passwordVisible },
             enabled = !isLoading,
@@ -360,7 +358,7 @@ fun AuthSignUpScreen(
                 confirmPassword = it
                 localError = null
             },
-            label = "Şifre Tekrar",
+            label = stringResource(R.string.auth_confirm_password_label),
             passwordVisible = confirmVisible,
             onToggleVisibility = { confirmVisible = !confirmVisible },
             enabled = !isLoading,
@@ -378,8 +376,8 @@ fun AuthSignUpScreen(
         }
 
         AuthPrimaryActionButton(
-            text = "Kayıt Ol",
-            loadingText = "Hesap oluşturuluyor...",
+            text = stringResource(R.string.auth_register_cta),
+            loadingText = stringResource(R.string.auth_registering),
             isLoading = isLoading,
             onClick = { submitSignUp() }
         )
@@ -394,15 +392,33 @@ fun AuthSignUpScreen(
                 .heightIn(min = 48.dp)
         ) {
             Text(
-                text = "Zaten hesabın var mı? Giriş yap",
+                text = stringResource(R.string.auth_have_account_login),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colorScheme.tertiary
             )
         }
 
+        TextButton(
+            onClick = {
+                if (!isLoading) onOpenPrivacyPolicy()
+            },
+            enabled = !isLoading,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .semantics { contentDescription = "Gizlilik politikasını tarayıcıda aç" }
+        ) {
+            Text(
+                text = stringResource(R.string.auth_privacy_policy_link),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = colorScheme.primary
+            )
+        }
+
         Text(
-            text = "Kayıt sonrası e-posta adresinizi doğrulamanız için standart bir doğrulama bağlantısı gönderilir. Mevcut ücretsiz belge kotanız sıfırlanmaz.",
+            text = stringResource(R.string.auth_register_quota_note),
             fontSize = 12.sp,
             color = colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -426,8 +442,8 @@ fun AuthEmailVerificationScreen(
     val colorScheme = MaterialTheme.colorScheme
 
     AuthScaffold(
-        title = "E-posta Doğrulama",
-        subtitle = "Hesap güvenliği için e-postanı doğrula",
+        title = stringResource(R.string.auth_email_verification_title),
+        subtitle = stringResource(R.string.auth_email_verification_subtitle),
         onBack = onBack
     ) {
         Card(
@@ -452,7 +468,7 @@ fun AuthEmailVerificationScreen(
                     color = colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = user.email.orEmpty().ifBlank { "E-posta bilgisi bulunamadı" },
+                    text = user.email.orEmpty().ifBlank { stringResource(R.string.auth_email_not_provided) },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colorScheme.onPrimaryContainer
@@ -488,8 +504,8 @@ fun AuthEmailVerificationScreen(
 
         if (!user.isEmailVerified) {
             AuthPrimaryActionButton(
-                text = "Doğrulama Durumunu Yenile",
-                loadingText = "Kontrol ediliyor...",
+                text = stringResource(R.string.auth_refresh_status_cta),
+                loadingText = stringResource(R.string.auth_checking_status),
                 isLoading = isLoading,
                 onClick = onRefreshStatus
             )
@@ -511,7 +527,7 @@ fun AuthEmailVerificationScreen(
                 )
             ) {
                 Text(
-                    text = "Doğrulama E-postasını Tekrar Gönder",
+                    text = stringResource(R.string.auth_resend_verification_cta),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colorScheme.onBackground,
@@ -536,7 +552,7 @@ fun AuthEmailVerificationScreen(
             )
         ) {
             Text(
-                text = "Uygulamaya Devam Et",
+                text = stringResource(R.string.auth_continue_to_app),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = colorScheme.primary
@@ -572,12 +588,12 @@ fun AuthForgotPasswordScreen(
     }
 
     AuthScaffold(
-        title = "Şifremi Unuttum",
-        subtitle = "Kayıtlı e-postana şifre sıfırlama bağlantısı gönder",
+        title = stringResource(R.string.auth_forgot_password_title),
+        subtitle = stringResource(R.string.auth_forgot_password_subtitle),
         onBack = onBackToSignIn
     ) {
         Text(
-            text = "ANLA hesabınıza kayıtlı e-posta adresini girin. Şifrenizi yenilemeniz için sıfırlama bağlantısı gönderilecektir.",
+            text = stringResource(R.string.auth_forgot_password_desc),
             fontSize = 14.sp,
             color = colorScheme.onSurface,
             lineHeight = 20.sp
@@ -605,15 +621,15 @@ fun AuthForgotPasswordScreen(
 
         if (!successMessage.isNullOrBlank()) {
             AuthBannerCard(
-                title = "Bağlantı Gönderildi",
+                title = "Bilgilendirme",
                 message = successMessage,
                 isError = false
             )
         }
 
         AuthPrimaryActionButton(
-            text = "Şifre Sıfırlama Bağlantısı Gönder",
-            loadingText = "Gönderiliyor...",
+            text = stringResource(R.string.auth_send_reset_link),
+            loadingText = stringResource(R.string.auth_sending),
             isLoading = isLoading,
             onClick = { submitReset() }
         )
@@ -628,7 +644,7 @@ fun AuthForgotPasswordScreen(
                 .heightIn(min = 48.dp)
         ) {
             Text(
-                text = "Giriş ekranına dön",
+                text = stringResource(R.string.auth_back_to_login),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colorScheme.tertiary
@@ -638,241 +654,57 @@ fun AuthForgotPasswordScreen(
 }
 
 @Composable
-fun AccountProfileScreen(
-    user: AuthUser,
-    quotaState: DocumentQuotaState,
+private fun AuthGoogleButton(
     isLoading: Boolean,
-    errorMessage: String?,
-    infoMessage: String?,
-    onOpenEmailVerification: () -> Unit,
-    onRefreshVerification: () -> Unit,
-    onOpenPremium: () -> Unit,
-    onSignOut: () -> Unit,
-    onBack: () -> Unit
+    onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val remainingCount = quotaState.remainingDocuments.coerceAtMost(quotaState.maxFreeDocuments)
-
-    AuthScaffold(
-        title = "Hesabım",
-        subtitle = "Hesap bilgileri ve ücretsiz belge kotası",
-        onBack = onBack
+    OutlinedButton(
+        onClick = { if (!isLoading) onClick() },
+        enabled = !isLoading,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .semantics { contentDescription = "Google hesabı ile devam et" },
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.5.dp, colorScheme.outline),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = colorScheme.surface,
+            contentColor = colorScheme.onBackground
+        )
     ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-            border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.4f))
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Kullanıcı Bilgileri",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onBackground,
-                    modifier = Modifier.semantics { heading() }
-                )
+        Text(
+            text = stringResource(R.string.auth_google_continue),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = colorScheme.onBackground
+        )
+    }
+}
 
-                if (!user.displayName.isNullOrBlank()) {
-                    ProfileDetailRow(
-                        label = "Kullanıcı Adı",
-                        value = user.displayName
-                    )
-                }
-
-                ProfileDetailRow(
-                    label = "E-posta",
-                    value = user.email.orEmpty().ifBlank { "Belirtilmedi" }
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "E-posta Doğrulama",
-                        fontSize = 13.sp,
-                        color = colorScheme.onSurfaceVariant
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (user.isEmailVerified) {
-                            colorScheme.primaryContainer
-                        } else {
-                            colorScheme.errorContainer
-                        }
-                    ) {
-                        Text(
-                            text = if (user.isEmailVerified) "Doğrulandı" else "Doğrulanmadı",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (user.isEmailVerified) {
-                                colorScheme.onPrimaryContainer
-                            } else {
-                                colorScheme.error
-                            },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                if (!user.isEmailVerified) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { if (!isLoading) onOpenEmailVerification() },
-                            enabled = !isLoading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colorScheme.primary),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "E-postayı Doğrula",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.primary,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { if (!isLoading) onRefreshVerification() },
-                            enabled = !isLoading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colorScheme.outline),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Durumu Yenile",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colorScheme.onBackground,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = colorScheme.primaryContainer)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Üyelik ve Kullanım Hakkı",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onPrimaryContainer,
-                    modifier = Modifier.semantics { heading() }
-                )
-
-                ProfileDetailRow(
-                    label = "Mevcut Üyelik",
-                    value = "Ücretsiz",
-                    labelColor = colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                    valueColor = colorScheme.onPrimaryContainer
-                )
-
-                ProfileDetailRow(
-                    label = "Kalan Ücretsiz Belge Hakkı",
-                    value = "$remainingCount / ${quotaState.maxFreeDocuments} belge",
-                    labelColor = colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                    valueColor = colorScheme.onPrimaryContainer
-                )
-
-                Text(
-                    text = "Belge kotanız cihaz üzerinde güvenle korunur; giriş veya çıkış yapmanız kalan hakkınızı sıfırlamaz.",
-                    fontSize = 12.sp,
-                    color = colorScheme.onPrimaryContainer.copy(alpha = 0.9f),
-                    lineHeight = 18.sp
-                )
-
-                TextButton(
-                    onClick = { if (!isLoading) onOpenPremium() },
-                    enabled = !isLoading,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
-                ) {
-                    Text(
-                        text = "Planlar ve ANLA Premium'u İncele",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.tertiary
-                    )
-                }
-            }
-        }
-
-        if (!errorMessage.isNullOrBlank()) {
-            AuthBannerCard(
-                title = "Hata",
-                message = errorMessage,
-                isError = true
-            )
-        }
-
-        if (!infoMessage.isNullOrBlank()) {
-            AuthBannerCard(
-                title = "Bilgilendirme",
-                message = infoMessage,
-                isError = false
-            )
-        }
-
-        OutlinedButton(
-            onClick = { if (!isLoading) onSignOut() },
-            enabled = !isLoading,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .semantics { contentDescription = "ANLA hesabından çıkış yap" },
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.5.dp, colorScheme.error),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = colorScheme.surface,
-                contentColor = colorScheme.error
-            )
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = colorScheme.error,
-                    strokeWidth = 2.dp
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Çıkış yapılıyor...",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.error
-                )
-            } else {
-                Text(
-                    text = "Çıkış Yap",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.error
-                )
-            }
-        }
+@Composable
+private fun AuthDividerRow(text: String) {
+    val colorScheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = colorScheme.outline.copy(alpha = 0.35f)
+        )
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            color = colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = colorScheme.outline.copy(alpha = 0.35f)
+        )
     }
 }
 
@@ -897,7 +729,8 @@ private fun AuthScaffold(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 36.dp, bottom = 10.dp, start = 12.dp, end = 16.dp),
+                        .statusBarsPadding()
+                        .padding(top = 8.dp, bottom = 10.dp, start = 12.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
@@ -908,7 +741,7 @@ private fun AuthScaffold(
                             .semantics { contentDescription = "Önceki ekrana geri dön" }
                     ) {
                         Text(
-                            text = "← Geri",
+                            text = "← ${stringResource(R.string.action_back)}",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.tertiary
@@ -964,8 +797,8 @@ private fun AuthEmailField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text("E-posta adresi") },
-        placeholder = { Text("ornek@eposta.com") },
+        label = { Text(stringResource(R.string.auth_email_label)) },
+        placeholder = { Text(stringResource(R.string.auth_email_placeholder)) },
         singleLine = true,
         enabled = enabled,
         keyboardOptions = KeyboardOptions(
@@ -993,6 +826,11 @@ private fun AuthPasswordField(
     onDone: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val toggleLabel = if (passwordVisible) {
+        stringResource(R.string.auth_hide_password)
+    } else {
+        stringResource(R.string.auth_show_password)
+    }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1015,7 +853,7 @@ private fun AuthPasswordField(
                     }
             ) {
                 Text(
-                    text = if (passwordVisible) "Gizle" else "Göster",
+                    text = toggleLabel,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colorScheme.tertiary
@@ -1110,28 +948,6 @@ private fun AuthBannerCard(
                 lineHeight = 19.sp
             )
         }
-    }
-}
-
-@Composable
-private fun ProfileDetailRow(
-    label: String,
-    value: String,
-    labelColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onBackground
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            color = labelColor
-        )
-        Text(
-            text = value,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = valueColor
-        )
     }
 }
 

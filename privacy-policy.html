@@ -343,12 +343,14 @@
             yerel kayıtlar silinir.
         </li>
         <li>
-            <strong>Hesap Kayıtları (Firebase Authentication):</strong> İsteğe bağlı olarak oluşturduğunuz hesap
-            bilgileri (e-posta adresi, Firebase UID, varsa görünen ad ve e-posta doğrulama durumu) Google Firebase
-            Authentication altyapısında saklanır. Mevcut sürümde uygulama içi otomatik hesap silme özelliği henüz
-            eklenmemiştir; hesap silme veya verilerinize ilişkin talepleriniz için aşağıdaki geliştirici e-posta adresi
-            üzerinden iletişime geçebilirsiniz (uygulama içi hesap silme akışı üretime çıkış öncesi ayrı bir aşamada
-            eklenecektir).
+            <strong>Hesap Kayıtları (Firebase Authentication) ve Hesap Silme:</strong> İsteğe bağlı olarak
+            oluşturduğunuz hesap bilgileri (e-posta adresi, Firebase UID, varsa görünen ad, giriş sağlayıcı bilgisi ve
+            e-posta doğrulama durumu) Google Firebase Authentication altyapısında saklanır. Dilediğiniz zaman
+            uygulamadaki <em>"Profil"</em> sekmesinden <em>"Hesabı Sil"</em> seçeneğini kullanarak (güvenlik gereği
+            gerekirse yeniden kimlik doğrulaması yaptıktan sonra) Firebase Authentication hesabınızı kalıcı olarak
+            silebilirsiniz. Uygulamada bulut belge depolaması bulunmadığından hesap silme işlemi yalnızca Firebase
+            kimlik doğrulama kaydını siler; cihazdaki yerel kota kayıtları ve kaydettiğiniz PDF dosyaları otomatik
+            olarak silinmez ve cihazınız üzerinden sizin kontrolünüzde kalır.
         </li>
         <li>
             Kendi isteğinizle PDF olarak dışa aktardığınız dosyalar cihazınızda seçtiğiniz klasörde saklanır ve bu
@@ -366,9 +368,9 @@
     <p>Kullanıcı olarak verileriniz üzerinde şu doğrudan kontrollere sahipsiniz:</p>
     <ul>
         <li>
-            <strong>Misafir Kullanımı ve Oturum Kontrolü:</strong> Uygulamayı hiç hesap oluşturmadan misafir olarak
-            kullanmaya devam edebilir, giriş yaptıysanız <em>"Hesabım"</em> ekranından dilediğiniz zaman çıkış
-            yapabilirsiniz.
+            <strong>Misafir Kullanımı, Oturum ve Hesap Kontrolü:</strong> Uygulamayı hiç hesap oluşturmadan misafir
+            olarak kullanmaya devam edebilir, giriş yaptıysanız <em>"Profil"</em> sekmesinden dilediğiniz zaman çıkış
+            yapabilir veya <em>"Hesabı Sil"</em> seçeneğiyle Firebase hesabınızı kalıcı olarak silebilirsiniz.
         </li>
         <li>
             <strong>Seçimli Paylaşım ve İzin Kontrolü:</strong> Uygulamaya yalnızca kendi seçtiğiniz veya kamerayla

@@ -19,14 +19,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -35,17 +38,28 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,15 +80,51 @@ fun ProfileScreen(
     authUiState: AuthUiState,
     onOpenLogin: () -> Unit,
     onOpenRegister: () -> Unit,
+    onGoogleSignIn: () -> Unit,
     onOpenEmailVerification: () -> Unit,
     onRefreshVerification: () -> Unit,
     onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit,
+    onReauthenticateEmailAndDelete: (password: String) -> Unit,
+    onReauthenticateGoogleAndDelete: () -> Unit,
+    onDismissReauthDialog: () -> Unit,
     onOpenPremium: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    var showDeleteConfirmDialog by rememberSaveable { mutableStateOf(false) }
+
+    if (showDeleteConfirmDialog && currentUser != null) {
+        DeleteAccountConfirmDialog(
+            isDeleting = authUiState.isDeletingAccount,
+            onDismiss = {
+                if (!authUiState.isDeletingAccount) {
+                    showDeleteConfirmDialog = false
+                }
+            },
+            onConfirmDelete = {
+                showDeleteConfirmDialog = false
+                onDeleteAccount()
+            }
+        )
+    }
+
+    if (authUiState.requiresReauthForDelete && currentUser != null) {
+        ReauthenticateForDeleteDialog(
+            user = currentUser,
+            isDeleting = authUiState.isDeletingAccount,
+            errorMessage = authUiState.errorMessage,
+            onDismiss = {
+                if (!authUiState.isDeletingAccount) {
+                    onDismissReauthDialog()
+                }
+            },
+            onConfirmPassword = onReauthenticateEmailAndDelete,
+            onConfirmGoogle = onReauthenticateGoogleAndDelete
+        )
+    }
 
     Column(
         modifier = modifier
@@ -103,20 +153,24 @@ fun ProfileScreen(
         SectionTitle(text = stringResource(R.string.profile_section_account))
         if (currentUser == null) {
             GuestAccountCard(
+                isLoading = authUiState.isLoading,
                 onOpenLogin = onOpenLogin,
-                onOpenRegister = onOpenRegister
+                onOpenRegister = onOpenRegister,
+                onGoogleSignIn = onGoogleSignIn
             )
         } else {
             AuthenticatedAccountCard(
                 user = currentUser,
                 isLoading = authUiState.isLoading,
+                isDeleting = authUiState.isDeletingAccount,
                 onOpenEmailVerification = onOpenEmailVerification,
                 onRefreshVerification = onRefreshVerification,
-                onSignOut = onSignOut
+                onSignOut = onSignOut,
+                onRequestDeleteAccount = { showDeleteConfirmDialog = true }
             )
         }
 
-        if (!authUiState.errorMessage.isNullOrBlank()) {
+        if (!authUiState.errorMessage.isNullOrBlank() && !authUiState.requiresReauthForDelete) {
             AnlaErrorState(
                 title = "Hesap İşlemi Tamamlanamadı",
                 message = authUiState.errorMessage
@@ -146,7 +200,7 @@ fun ProfileScreen(
             onInspectPremium = onOpenPremium
         )
 
-        // 3. Premium
+        // 3. Premium (Planlanan)
         SectionTitle(text = stringResource(R.string.profile_section_premium))
         ProfileMenuCard(
             title = "ANLA Premium (Planlanan)",
@@ -227,8 +281,10 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun GuestAccountCard(
+    isLoading: Boolean,
     onOpenLogin: () -> Unit,
-    onOpenRegister: () -> Unit
+    onOpenRegister: () -> Unit,
+    onGoogleSignIn: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     Card(
@@ -269,7 +325,7 @@ private fun GuestAccountCard(
                         color = colorScheme.onBackground
                     )
                     Text(
-                        text = "Mevcut Üyelik: Ücretsiz",
+                        text = stringResource(R.string.profile_guest_subtitle),
                         fontSize = 12.sp,
                         color = colorScheme.onSurfaceVariant
                     )
@@ -289,9 +345,11 @@ private fun GuestAccountCard(
             ) {
                 Button(
                     onClick = onOpenLogin,
+                    enabled = !isLoading,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Giriş ekranını aç" },
                     shape = RoundedCornerShape(AnlaCorners.Sm),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colorScheme.primary,
@@ -299,7 +357,7 @@ private fun GuestAccountCard(
                     )
                 ) {
                     Text(
-                        text = "Giriş Yap",
+                        text = stringResource(R.string.auth_sign_in_cta),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -307,19 +365,47 @@ private fun GuestAccountCard(
 
                 OutlinedButton(
                     onClick = onOpenRegister,
+                    enabled = !isLoading,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Hesap oluşturma ekranını aç" },
                     shape = RoundedCornerShape(AnlaCorners.Sm),
                     border = BorderStroke(1.dp, colorScheme.outline)
                 ) {
                     Text(
-                        text = "Kayıt Ol",
+                        text = stringResource(R.string.auth_register_cta),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colorScheme.onBackground
                     )
                 }
+            }
+
+            OutlinedButton(
+                onClick = onGoogleSignIn,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Google hesabı ile devam et" },
+                shape = RoundedCornerShape(AnlaCorners.Sm),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = colorScheme.primary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(
+                    text = stringResource(R.string.auth_google_continue),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onBackground
+                )
             }
         }
     }
@@ -329,12 +415,14 @@ private fun GuestAccountCard(
 private fun AuthenticatedAccountCard(
     user: AuthUser,
     isLoading: Boolean,
+    isDeleting: Boolean,
     onOpenEmailVerification: () -> Unit,
     onRefreshVerification: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onRequestDeleteAccount: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val initial = (user.displayName?.firstOrNull() ?: user.email?.firstOrNull() ?: 'A').uppercaseChar()
+    val busy = isLoading || isDeleting
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -360,7 +448,7 @@ private fun AuthenticatedAccountCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = initial.toString(),
+                        text = user.avatarInitial.toString(),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = colorScheme.onPrimaryContainer
@@ -368,20 +456,28 @@ private fun AuthenticatedAccountCard(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-                    if (!user.displayName.isNullOrBlank()) {
-                        Text(
-                            text = user.displayName,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                     Text(
-                        text = user.email.orEmpty().ifBlank { "E-posta belirtilmedi" },
+                        text = user.resolvedDisplayName,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = user.email.orEmpty().ifBlank {
+                            stringResource(R.string.auth_email_not_provided)
+                        },
                         fontSize = 13.sp,
                         color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = user.providerSummaryLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colorScheme.tertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -396,7 +492,11 @@ private fun AuthenticatedAccountCard(
                     }
                 ) {
                     Text(
-                        text = if (user.isEmailVerified) "Doğrulandı" else "Doğrulanmadı",
+                        text = if (user.isEmailVerified) {
+                            stringResource(R.string.auth_verified_badge)
+                        } else {
+                            stringResource(R.string.auth_unverified_badge)
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (user.isEmailVerified) {
@@ -410,7 +510,7 @@ private fun AuthenticatedAccountCard(
             }
 
             Text(
-                text = "Mevcut Üyelik: Ücretsiz • Giriş/çıkış yapmanız yerel belge kotanızı sıfırlamaz.",
+                text = stringResource(R.string.auth_free_plan_note),
                 fontSize = 12.sp,
                 color = colorScheme.onSurfaceVariant,
                 lineHeight = 17.sp
@@ -423,7 +523,7 @@ private fun AuthenticatedAccountCard(
                 ) {
                     OutlinedButton(
                         onClick = onOpenEmailVerification,
-                        enabled = !isLoading,
+                        enabled = !busy,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
@@ -432,7 +532,7 @@ private fun AuthenticatedAccountCard(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "E-postayı Doğrula",
+                            text = stringResource(R.string.auth_verify_email_cta),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.primary
@@ -440,7 +540,7 @@ private fun AuthenticatedAccountCard(
                     }
                     OutlinedButton(
                         onClick = onRefreshVerification,
-                        enabled = !isLoading,
+                        enabled = !busy,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
@@ -449,7 +549,7 @@ private fun AuthenticatedAccountCard(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "Durumu Yenile",
+                            text = stringResource(R.string.auth_refresh_status_cta),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colorScheme.onBackground
@@ -460,24 +560,68 @@ private fun AuthenticatedAccountCard(
 
             OutlinedButton(
                 onClick = onSignOut,
-                enabled = !isLoading,
+                enabled = !busy,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Oturumu kapat" },
+                shape = RoundedCornerShape(AnlaCorners.Sm),
+                border = BorderStroke(1.dp, colorScheme.outline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.onBackground)
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = colorScheme.primary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(
+                    text = if (isLoading) {
+                        stringResource(R.string.auth_logging_out)
+                    } else {
+                        stringResource(R.string.auth_logout)
+                    },
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onBackground
+                )
+            }
+
+            OutlinedButton(
+                onClick = onRequestDeleteAccount,
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Firebase hesabını kalıcı olarak sil" },
                 shape = RoundedCornerShape(AnlaCorners.Sm),
                 border = BorderStroke(1.dp, colorScheme.error),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.error)
             ) {
-                if (isLoading) {
+                if (isDeleting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         color = colorScheme.error,
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
                 Text(
-                    text = if (isLoading) "Çıkış yapılıyor..." else "Çıkış Yap",
+                    text = if (isDeleting) {
+                        stringResource(R.string.auth_deleting_account)
+                    } else {
+                        stringResource(R.string.auth_delete_account)
+                    },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = colorScheme.error
@@ -485,6 +629,184 @@ private fun AuthenticatedAccountCard(
             }
         }
     }
+}
+
+@Composable
+private fun DeleteAccountConfirmDialog(
+    isDeleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.auth_delete_dialog_title),
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onSurface
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.auth_delete_dialog_message),
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                color = colorScheme.onSurfaceVariant
+            )
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isDeleting
+            ) {
+                Text(
+                    text = stringResource(R.string.auth_cancel),
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmDelete,
+                enabled = !isDeleting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorScheme.error,
+                    contentColor = colorScheme.onError
+                )
+            ) {
+                Text(
+                    text = stringResource(R.string.auth_delete_confirm),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun ReauthenticateForDeleteDialog(
+    user: AuthUser,
+    isDeleting: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirmPassword: (String) -> Unit,
+    onConfirmGoogle: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    var password by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
+    val showPasswordOption = user.hasEmailPasswordProvider || !user.hasGoogleProvider
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.auth_reauth_title),
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.auth_reauth_message),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = colorScheme.onSurfaceVariant
+                )
+
+                if (showPasswordOption) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.auth_password_label)) },
+                        singleLine = true,
+                        enabled = !isDeleting,
+                        visualTransformation = if (passwordVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            TextButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                enabled = !isDeleting
+                            ) {
+                                Text(
+                                    text = if (passwordVisible) {
+                                        stringResource(R.string.auth_hide_password)
+                                    } else {
+                                        stringResource(R.string.auth_show_password)
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (user.hasGoogleProvider) {
+                    OutlinedButton(
+                        onClick = onConfirmGoogle,
+                        enabled = !isDeleting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auth_reauth_google_confirm),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        fontSize = 12.sp,
+                        color = colorScheme.error,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isDeleting
+            ) {
+                Text(
+                    text = stringResource(R.string.auth_cancel),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        confirmButton = {
+            if (showPasswordOption) {
+                Button(
+                    onClick = { onConfirmPassword(password) },
+                    enabled = !isDeleting && password.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colorScheme.error,
+                        contentColor = colorScheme.onError
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.auth_reauth_password_confirm),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    )
 }
 
 @Composable

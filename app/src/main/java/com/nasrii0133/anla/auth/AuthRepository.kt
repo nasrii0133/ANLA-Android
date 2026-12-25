@@ -20,4 +20,7 @@ interface AuthRepository {
     suspend fun reloadCurrentUser(): AuthUserActionResult
     suspend fun sendPasswordResetEmail(email: String): AuthActionResult
     suspend fun signOut(): AuthActionResult
+    suspend fun reauthenticateWithEmail(password: String): AuthActionResult
+    suspend fun reauthenticateWithGoogleIdToken(idToken: String): AuthActionResult
+    suspend fun deleteCurrentAccount(): AuthDeleteResult
 }

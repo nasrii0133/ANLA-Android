@@ -5,8 +5,33 @@ data class AuthUser(
     val email: String?,
     val isEmailVerified: Boolean,
     val displayName: String? = null,
-    val isAnonymous: Boolean = false
-)
+    val isAnonymous: Boolean = false,
+    val providerIds: List<String> = emptyList()
+) {
+    val hasEmailPasswordProvider: Boolean
+        get() = providerIds.any { it.equals("password", ignoreCase = true) }
+
+    val hasGoogleProvider: Boolean
+        get() = providerIds.any { it.equals("google.com", ignoreCase = true) }
+
+    val resolvedDisplayName: String
+        get() = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: email?.substringBefore('@')?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "ANLA Kullanıcısı"
+
+    val avatarInitial: Char
+        get() = (displayName?.trim()?.firstOrNull()
+            ?: email?.trim()?.firstOrNull()
+            ?: 'A').uppercaseChar()
+
+    val providerSummaryLabel: String
+        get() = when {
+            hasGoogleProvider && hasEmailPasswordProvider -> "Google ve E-posta"
+            hasGoogleProvider -> "Google Hesabı"
+            hasEmailPasswordProvider -> "E-posta ve Şifre"
+            else -> "Firebase Hesabı"
+        }
+}
 
 sealed interface AuthState {
     data object Loading : AuthState
@@ -36,4 +61,13 @@ sealed interface AuthUserActionResult {
         val message: String,
         val cause: Throwable? = null
     ) : AuthUserActionResult
+}
+
+sealed interface AuthDeleteResult {
+    data object Success : AuthDeleteResult
+    data class RequiresRecentLogin(val message: String) : AuthDeleteResult
+    data class Failure(
+        val message: String,
+        val cause: Throwable? = null
+    ) : AuthDeleteResult
 }

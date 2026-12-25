@@ -11,6 +11,7 @@ import com.nasrii0133.anla.analysis.DocumentAnalysisResult
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.auth.AuthActionResult
+import com.nasrii0133.anla.auth.AuthDeleteResult
 import com.nasrii0133.anla.auth.AuthState
 import com.nasrii0133.anla.auth.AuthUser
 import com.nasrii0133.anla.auth.AuthUserActionResult
@@ -128,6 +129,8 @@ data class ComparisonUiState(
 
 data class AuthUiState(
     val isLoading: Boolean = false,
+    val isDeletingAccount: Boolean = false,
+    val requiresReauthForDelete: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val forgotPasswordPrefillEmail: String = ""
@@ -139,6 +142,7 @@ sealed interface AnlaUiEvent {
     data object NavigateAfterAuthSuccess : AnlaUiEvent
     data object NavigateToEmailVerification : AnlaUiEvent
     data object NavigateAfterSignOut : AnlaUiEvent
+    data object NavigateAfterAccountDeleted : AnlaUiEvent
 }
 
 class AnlaAppViewModel(application: Application) : AndroidViewModel(application) {
@@ -177,7 +181,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AuthState.SignedOut
+            initialValue = authRepository.getCurrentUser()
+                ?.let { AuthState.Authenticated(it) }
+                ?: AuthState.SignedOut
         )
 
     val currentAuthUser: StateFlow<AuthUser?> = combine(authState, refreshedAuthUser) { state, overrideUser ->
@@ -1091,7 +1097,22 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     // --- Firebase Authentication akışları (mevcut AuthRepository ve AuthScreens korunur) ---
 
     fun clearAuthMessages() {
-        _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
+        _authUiState.update {
+            it.copy(
+                errorMessage = null,
+                infoMessage = null,
+                requiresReauthForDelete = false
+            )
+        }
+    }
+
+    fun dismissReauthForDelete() {
+        _authUiState.update {
+            it.copy(
+                requiresReauthForDelete = false,
+                errorMessage = null
+            )
+        }
     }
 
     fun setForgotPasswordPrefillEmail(email: String) {
@@ -1240,7 +1261,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     AuthActionResult.Success -> {
                         _authUiState.update {
                             it.copy(
-                                infoMessage = "Bu e-posta adresi sistemde kayıtlıysa şifre sıfırlama bağlantısı gönderilmiştir. Gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                                infoMessage = "Eğer bu e-posta adresiyle kayıtlı bir hesabın varsa, şifre sıfırlama bağlantısını gelen kutunda kontrol edebilirsin."
                             )
                         }
                     }
@@ -1256,8 +1277,15 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun signOut() {
-        if (_authUiState.value.isLoading) return
-        _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        _authUiState.update {
+            it.copy(
+                isLoading = true,
+                errorMessage = null,
+                infoMessage = null,
+                requiresReauthForDelete = false
+            )
+        }
         viewModelScope.launch {
             try {
                 when (val result = authRepository.signOut()) {
@@ -1274,6 +1302,134 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 }
             } finally {
                 _authUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun deleteAccount() {
+        if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        _authUiState.update {
+            it.copy(
+                isDeletingAccount = true,
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+        viewModelScope.launch {
+            try {
+                handleDeleteAccountResult(authRepository.deleteCurrentAccount())
+            } finally {
+                _authUiState.update { it.copy(isDeletingAccount = false) }
+            }
+        }
+    }
+
+    fun reauthenticateWithEmailAndDeleteAccount(password: String) {
+        if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        _authUiState.update {
+            it.copy(
+                isDeletingAccount = true,
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+        viewModelScope.launch {
+            try {
+                when (val reauth = authRepository.reauthenticateWithEmail(password)) {
+                    AuthActionResult.Success -> {
+                        handleDeleteAccountResult(authRepository.deleteCurrentAccount())
+                    }
+
+                    is AuthActionResult.Failure -> {
+                        _authUiState.update {
+                            it.copy(
+                                requiresReauthForDelete = true,
+                                errorMessage = reauth.message
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isDeletingAccount = false) }
+            }
+        }
+    }
+
+    fun reauthenticateWithGoogleAndDeleteAccount(activityContext: Context) {
+        if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        _authUiState.update {
+            it.copy(
+                isDeletingAccount = true,
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+        viewModelScope.launch {
+            try {
+                when (val cred = GoogleSignInHelper.requestGoogleIdToken(activityContext)) {
+                    is GoogleSignInCredentialResult.Success -> {
+                        when (val reauth = authRepository.reauthenticateWithGoogleIdToken(cred.idToken)) {
+                            AuthActionResult.Success -> {
+                                handleDeleteAccountResult(authRepository.deleteCurrentAccount())
+                            }
+
+                            is AuthActionResult.Failure -> {
+                                _authUiState.update {
+                                    it.copy(
+                                        requiresReauthForDelete = true,
+                                        errorMessage = reauth.message
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    GoogleSignInCredentialResult.Cancelled -> Unit
+
+                    is GoogleSignInCredentialResult.Failure -> {
+                        _authUiState.update {
+                            it.copy(
+                                requiresReauthForDelete = true,
+                                errorMessage = cred.message
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _authUiState.update { it.copy(isDeletingAccount = false) }
+            }
+        }
+    }
+
+    private suspend fun handleDeleteAccountResult(result: AuthDeleteResult) {
+        when (result) {
+            AuthDeleteResult.Success -> {
+                GoogleSignInHelper.clearCredentialStateSafely(appContext)
+                refreshedAuthUser.value = null
+                _authUiState.update {
+                    it.copy(
+                        requiresReauthForDelete = false,
+                        errorMessage = null,
+                        infoMessage = "Firebase hesabınız kalıcı olarak silindi. Misafir olarak devam edebilirsiniz."
+                    )
+                }
+                _events.tryEmit(AnlaUiEvent.NavigateAfterAccountDeleted)
+                emitFeedback("Hesabınız silindi. Misafir olarak devam edebilirsiniz.")
+            }
+
+            is AuthDeleteResult.RequiresRecentLogin -> {
+                _authUiState.update {
+                    it.copy(
+                        requiresReauthForDelete = true,
+                        errorMessage = result.message
+                    )
+                }
+            }
+
+            is AuthDeleteResult.Failure -> {
+                _authUiState.update {
+                    it.copy(errorMessage = result.message)
+                }
             }
         }
     }

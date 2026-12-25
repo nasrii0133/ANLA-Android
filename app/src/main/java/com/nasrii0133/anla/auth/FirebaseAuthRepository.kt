@@ -2,6 +2,7 @@ package com.nasrii0133.anla.auth
 
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -26,6 +27,9 @@ internal interface AuthBackend {
     suspend fun reloadCurrentUser(): AuthUser
     suspend fun sendPasswordResetEmail(email: String)
     fun signOut()
+    suspend fun reauthenticateWithEmail(password: String)
+    suspend fun reauthenticateWithGoogleIdToken(idToken: String)
+    suspend fun deleteCurrentAccount()
 }
 
 internal class FirebaseAuthBackend(
@@ -149,18 +153,51 @@ internal class FirebaseAuthBackend(
         auth.signOut()
     }
 
+    override suspend fun reauthenticateWithEmail(password: String) {
+        val auth = requireAuth()
+        val user = auth.currentUser
+            ?: throw IllegalStateException("Yeniden doğrulama için aktif bir kullanıcı oturumu bulunamadı.")
+        val email = user.email?.trim().orEmpty()
+        if (email.isEmpty()) {
+            throw IllegalStateException("Bu hesap için e-posta bilgisi bulunamadı.")
+        }
+        val credential = EmailAuthProvider.getCredential(email, password)
+        user.reauthenticate(credential).awaitTask()
+    }
+
+    override suspend fun reauthenticateWithGoogleIdToken(idToken: String) {
+        val auth = requireAuth()
+        val user = auth.currentUser
+            ?: throw IllegalStateException("Yeniden doğrulama için aktif bir kullanıcı oturumu bulunamadı.")
+        val credential = GoogleAuthProvider.getCredential(idToken, null)
+        user.reauthenticate(credential).awaitTask()
+    }
+
+    override suspend fun deleteCurrentAccount() {
+        val auth = requireAuth()
+        val user = auth.currentUser
+            ?: throw IllegalStateException("Silinecek aktif bir kullanıcı oturumu bulunamadı.")
+        user.delete().awaitTask()
+    }
+
     private fun requireAuth(): FirebaseAuth {
         return getFirebaseAuthOrNull()
             ?: throw IllegalStateException("Firebase Authentication kullanılamıyor.")
     }
 
     private fun FirebaseUser.toAuthUser(): AuthUser {
+        val providers = providerData
+            .mapNotNull { info ->
+                info.providerId?.takeIf { id -> id.isNotBlank() && id != "firebase" }
+            }
+            .distinct()
         return AuthUser(
             uid = uid,
             email = email,
             isEmailVerified = isEmailVerified,
             displayName = displayName,
-            isAnonymous = isAnonymous
+            isAnonymous = isAnonymous,
+            providerIds = providers
         )
     }
 
@@ -417,6 +454,94 @@ class FirebaseAuthRepository internal constructor(
                 message = "Oturum kapatılırken bir hata oluştu.",
                 cause = e
             )
+        }
+    }
+
+    override suspend fun reauthenticateWithEmail(password: String): AuthActionResult {
+        AuthInputValidator.validateSignInPassword(password)?.let { err ->
+            return AuthActionResult.Failure(err)
+        }
+        if (!isInitialized()) {
+            return AuthActionResult.Failure("Kimlik doğrulama servisi şu anda kullanılamıyor.")
+        }
+        if (getCurrentUser() == null) {
+            return AuthActionResult.Failure("Yeniden doğrulama için aktif bir oturum bulunamadı.")
+        }
+
+        return try {
+            backend.reauthenticateWithEmail(password)
+            AuthActionResult.Success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AuthActionResult.Failure(
+                message = AuthErrorMapper.mapExceptionToMessage(
+                    throwable = e,
+                    fallbackMessage = "Kimlik doğrulaması yenilenemedi. Şifrenizi kontrol edip tekrar deneyin."
+                ),
+                cause = e
+            )
+        }
+    }
+
+    override suspend fun reauthenticateWithGoogleIdToken(idToken: String): AuthActionResult {
+        val cleanToken = idToken.trim()
+        if (cleanToken.isEmpty()) {
+            return AuthActionResult.Failure("Google kimlik belirteci alınamadı. Lütfen tekrar deneyin.")
+        }
+        if (!isInitialized()) {
+            return AuthActionResult.Failure("Kimlik doğrulama servisi şu anda kullanılamıyor.")
+        }
+        if (getCurrentUser() == null) {
+            return AuthActionResult.Failure("Yeniden doğrulama için aktif bir oturum bulunamadı.")
+        }
+
+        return try {
+            backend.reauthenticateWithGoogleIdToken(cleanToken)
+            AuthActionResult.Success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AuthActionResult.Failure(
+                message = AuthErrorMapper.mapExceptionToMessage(
+                    throwable = e,
+                    fallbackMessage = "Google hesabı yeniden doğrulanamadı. Lütfen tekrar deneyin."
+                ),
+                cause = e
+            )
+        }
+    }
+
+    override suspend fun deleteCurrentAccount(): AuthDeleteResult {
+        if (!isInitialized()) {
+            return AuthDeleteResult.Failure("Kimlik doğrulama servisi şu anda kullanılamıyor.")
+        }
+        if (getCurrentUser() == null) {
+            return AuthDeleteResult.Failure("Silinecek aktif bir oturum bulunamadı.")
+        }
+
+        return try {
+            backend.deleteCurrentAccount()
+            AuthDeleteResult.Success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (AuthErrorMapper.isRequiresRecentLogin(e)) {
+                AuthDeleteResult.RequiresRecentLogin(
+                    message = AuthErrorMapper.mapExceptionToMessage(
+                        throwable = e,
+                        fallbackMessage = "Güvenlik nedeniyle hesabınızı silmeden önce yeniden doğrulama yapmanız gerekiyor."
+                    )
+                )
+            } else {
+                AuthDeleteResult.Failure(
+                    message = AuthErrorMapper.mapExceptionToMessage(
+                        throwable = e,
+                        fallbackMessage = "Hesap silinemedi. İnternet bağlantınızı kontrol edip tekrar deneyin."
+                    ),
+                    cause = e
+                )
+            }
         }
     }
 

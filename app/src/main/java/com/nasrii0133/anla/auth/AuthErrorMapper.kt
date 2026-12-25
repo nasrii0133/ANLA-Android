@@ -5,6 +5,7 @@ import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 
@@ -41,6 +42,10 @@ object AuthErrorMapper {
                     ?: "E-posta adresi veya şifre hatalı. Bilgilerinizi kontrol edip tekrar deneyin."
             }
 
+            is FirebaseAuthRecentLoginRequiredException -> {
+                "Güvenlik nedeniyle bu işlem için yeniden giriş yapmanız gerekiyor."
+            }
+
             is FirebaseAuthException -> {
                 mapErrorCode(throwable.errorCode) ?: fallbackMessage
             }
@@ -54,10 +59,26 @@ object AuthErrorMapper {
                     msg.contains("too-many-requests") || msg.contains("too many requests") ->
                         "Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin."
 
+                    msg.contains("requires-recent-login") || msg.contains("recent login") ->
+                        "Güvenlik nedeniyle bu işlem için yeniden giriş yapmanız gerekiyor."
+
                     else -> fallbackMessage
                 }
             }
         }
+    }
+
+    fun isRequiresRecentLogin(throwable: Throwable): Boolean {
+        if (throwable is FirebaseAuthRecentLoginRequiredException) return true
+        if (throwable is FirebaseAuthException &&
+            throwable.errorCode.equals("ERROR_REQUIRES_RECENT_LOGIN", ignoreCase = true)
+        ) {
+            return true
+        }
+        val msg = throwable.message.orEmpty().lowercase()
+        return msg.contains("requires-recent-login") ||
+            msg.contains("error_requires_recent_login") ||
+            msg.contains("recent login")
     }
 
     internal fun mapErrorCode(errorCode: String?): String? {

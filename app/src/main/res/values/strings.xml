@@ -52,8 +52,9 @@
     <!-- Profil Ekranı -->
     <string name="profile_title">Profil</string>
     <string name="profile_subtitle">Hesap, ücretsiz kota ve uygulama ayarları</string>
-    <string name="profile_guest_title">Misafir Kullanıcı</string>
-    <string name="profile_guest_desc">Hesap oluşturmadan 5 ücretsiz belge hakkınızı kullanabilirsiniz. İsteğe bağlı hesap girişi gelecekteki senkronizasyon ve Premium özellikleri için hazırlanmıştır.</string>
+    <string name="profile_guest_title">ANLA\'ya Hoş Geldin</string>
+    <string name="profile_guest_subtitle">Misafir olarak devam ediyorsun.</string>
+    <string name="profile_guest_desc">Hesap oluşturmadan 5 ücretsiz belge hakkınızı kullanabilirsiniz. İsterseniz isteğe bağlı ANLA hesabınızla profil deneyiminizi kişiselleştirebilirsiniz.</string>
     <string name="profile_section_account">Hesap</string>
     <string name="profile_section_quota">Ücretsiz Kullanım Hakkı</string>
     <string name="profile_section_premium">Premium</string>
@@ -62,6 +63,63 @@
     <string name="profile_section_about">Uygulama Hakkında</string>
     <string name="profile_premium_desc">ANLA Premium abonelik ve ödeme sistemi henüz aktif değildir; planlanan özellikleri inceleyebilirsiniz.</string>
     <string name="profile_privacy_desc">Veri işleme, OCR, Gemini AI ve Firebase gizlilik ilkelerini inceleyin.</string>
+
+    <!-- Kimlik Doğrulama ve Hesap Yönetimi -->
+    <string name="auth_login_title">Giriş Yap</string>
+    <string name="auth_login_heading">Tekrar Hoş Geldin</string>
+    <string name="auth_login_subtitle">ANLA hesabınla devam et veya misafir kal</string>
+    <string name="auth_register_title">Hesap Oluştur</string>
+    <string name="auth_register_subtitle">E-posta ve şifre ile yeni ANLA hesabı aç</string>
+    <string name="auth_forgot_password_title">Şifremi Unuttum</string>
+    <string name="auth_forgot_password_subtitle">Kayıtlı e-postana şifre sıfırlama bağlantısı gönder</string>
+    <string name="auth_forgot_password_desc">ANLA hesabınıza kayıtlı e-posta adresini girin. Şifrenizi yenilemeniz için sıfırlama bağlantısı gönderilecektir.</string>
+    <string name="auth_email_verification_title">E-posta Doğrulama</string>
+    <string name="auth_email_verification_subtitle">Hesap güvenliği için e-postanı doğrula</string>
+    <string name="auth_display_name_label">Ad Soyad (İsteğe bağlı)</string>
+    <string name="auth_email_label">E-posta adresi</string>
+    <string name="auth_email_placeholder">ornek@eposta.com</string>
+    <string name="auth_password_label">Şifre</string>
+    <string name="auth_password_min_label">Şifre (En az 6 karakter)</string>
+    <string name="auth_confirm_password_label">Şifre Tekrar</string>
+    <string name="auth_show_password">Göster</string>
+    <string name="auth_hide_password">Gizle</string>
+    <string name="auth_google_continue">Google ile devam et</string>
+    <string name="auth_or_with_email">veya e-posta ile</string>
+    <string name="auth_sign_in_cta">Giriş Yap</string>
+    <string name="auth_signing_in">Giriş yapılıyor…</string>
+    <string name="auth_register_cta">Hesap Oluştur</string>
+    <string name="auth_registering">Hesap oluşturuluyor…</string>
+    <string name="auth_forgot_password">Şifremi Unuttum</string>
+    <string name="auth_no_account_register">Hesabın yok mu? Kayıt Ol</string>
+    <string name="auth_have_account_login">Zaten hesabın var mı? Giriş Yap</string>
+    <string name="auth_continue_guest">Misafir olarak devam et</string>
+    <string name="auth_guest_quota_note">Hesap oluşturmadan da 5 ücretsiz belge işleme hakkınızı kullanmaya devam edebilirsiniz.</string>
+    <string name="auth_register_quota_note">Kayıt sonrası e-posta adresinizi doğrulamanız için doğrulama bağlantısı gönderilir. Mevcut ücretsiz belge kotanız sıfırlanmaz.</string>
+    <string name="auth_send_reset_link">Sıfırlama Bağlantısı Gönder</string>
+    <string name="auth_sending">Gönderiliyor…</string>
+    <string name="auth_back_to_login">Giriş ekranına dön</string>
+    <string name="auth_privacy_policy_link">Gizlilik Politikasını İncele</string>
+    <string name="auth_verified_badge">Doğrulandı</string>
+    <string name="auth_unverified_badge">Doğrulanmadı</string>
+    <string name="auth_verify_email_cta">E-postayı Doğrula</string>
+    <string name="auth_refresh_status_cta">Durumu Yenile</string>
+    <string name="auth_resend_verification_cta">Doğrulama E-postasını Tekrar Gönder</string>
+    <string name="auth_checking_status">Kontrol ediliyor…</string>
+    <string name="auth_continue_to_app">Uygulamaya Devam Et</string>
+    <string name="auth_logout">Çıkış Yap</string>
+    <string name="auth_logging_out">Çıkış yapılıyor…</string>
+    <string name="auth_delete_account">Hesabı Sil</string>
+    <string name="auth_deleting_account">Hesap siliniyor…</string>
+    <string name="auth_delete_dialog_title">Hesabını silmek istiyor musun?</string>
+    <string name="auth_delete_dialog_message">Bu işlem Firebase hesabını kalıcı olarak siler ve geri alınamaz. Uygulamada bulut belge depolaması bulunmaz; cihazdaki yerel kota veya kaydettiğin PDF dosyaları otomatik silinmez.</string>
+    <string name="auth_delete_confirm">Hesabımı Sil</string>
+    <string name="auth_cancel">Vazgeç</string>
+    <string name="auth_reauth_title">Yeniden Kimlik Doğrulama Gerekli</string>
+    <string name="auth_reauth_message">Güvenlik nedeniyle hesabını silmeden önce oturumunu doğrulaman gerekiyor.</string>
+    <string name="auth_reauth_password_confirm">Doğrula ve Hesabı Sil</string>
+    <string name="auth_reauth_google_confirm">Google ile Doğrula ve Sil</string>
+    <string name="auth_free_plan_note">Mevcut Üyelik: Ücretsiz • Giriş, çıkış veya hesap silme yerel belge kotanızı sıfırlamaz.</string>
+    <string name="auth_email_not_provided">E-posta belirtilmedi</string>
 
     <!-- Analiz Sonucu Ekranı -->
     <string name="analysis_title">Analiz Sonucu</string>

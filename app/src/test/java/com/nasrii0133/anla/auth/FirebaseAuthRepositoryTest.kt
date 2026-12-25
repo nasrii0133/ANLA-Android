@@ -39,6 +39,9 @@ class FirebaseAuthRepositoryTest {
         var sendVerificationException: Exception? = null,
         var reloadException: Exception? = null,
         var passwordResetException: Exception? = null,
+        var reauthEmailException: Exception? = null,
+        var reauthGoogleException: Exception? = null,
+        var deleteAccountException: Exception? = null,
         var reloadedUserOverride: AuthUser? = null
     ) : AuthBackend {
 
@@ -47,6 +50,9 @@ class FirebaseAuthRepositoryTest {
         var lastSignInEmail: String? = null
         var lastPasswordResetEmail: String? = null
         var lastGoogleToken: String? = null
+        var lastReauthPassword: String? = null
+        var lastReauthGoogleToken: String? = null
+        var deleteCallCount: Int = 0
         var sendVerificationCallCount: Int = 0
 
         override fun isAvailable(): Boolean = available
@@ -130,6 +136,31 @@ class FirebaseAuthRepositoryTest {
             if (throwOnSignOut) {
                 throw RuntimeException("SignOut hatası")
             }
+            emitUser(null)
+        }
+
+        override suspend fun reauthenticateWithEmail(password: String) {
+            reauthEmailException?.let { throw it }
+            if (user == null) {
+                throw IllegalStateException("Aktif oturum yok")
+            }
+            lastReauthPassword = password
+        }
+
+        override suspend fun reauthenticateWithGoogleIdToken(idToken: String) {
+            reauthGoogleException?.let { throw it }
+            if (user == null) {
+                throw IllegalStateException("Aktif oturum yok")
+            }
+            lastReauthGoogleToken = idToken
+        }
+
+        override suspend fun deleteCurrentAccount() {
+            deleteAccountException?.let { throw it }
+            if (user == null) {
+                throw IllegalStateException("Aktif oturum yok")
+            }
+            deleteCallCount++
             emitUser(null)
         }
 
@@ -359,5 +390,153 @@ class FirebaseAuthRepositoryTest {
         val throwingBackend = FakeAuthBackend(available = true, throwOnObserve = true)
         val throwingRepo = FirebaseAuthRepository(throwingBackend)
         assertTrue(throwingRepo.authState.first() is AuthState.Error)
+    }
+
+    @Test
+    fun deleteCurrentAccount_succeedsAndTransitionsToSignedOut() = runBlocking {
+        val activeUser = AuthUser(
+            uid = "uid-del-1",
+            email = "silinecek@example.com",
+            isEmailVerified = true,
+            displayName = "Silinecek Kullanıcı",
+            providerIds = listOf("password")
+        )
+        val backend = FakeAuthBackend(available = true, user = activeUser)
+        val repository = FirebaseAuthRepository(backend)
+
+        val deleteResult = repository.deleteCurrentAccount()
+        assertEquals(AuthDeleteResult.Success, deleteResult)
+        assertEquals(1, backend.deleteCallCount)
+        assertNull(repository.getCurrentUser())
+        assertEquals(AuthState.SignedOut, repository.authState.first())
+    }
+
+    @Test
+    fun deleteCurrentAccount_whenRequiresRecentLogin_returnsRequiresRecentLoginWithoutDeleting() = runBlocking {
+        val activeUser = AuthUser(
+            uid = "uid-del-2",
+            email = "eski.oturum@example.com",
+            isEmailVerified = true,
+            providerIds = listOf("password")
+        )
+        val backend = FakeAuthBackend(
+            available = true,
+            user = activeUser,
+            deleteAccountException = IllegalStateException("ERROR_REQUIRES_RECENT_LOGIN")
+        )
+        val repository = FirebaseAuthRepository(backend)
+
+        val result = repository.deleteCurrentAccount()
+        assertTrue(result is AuthDeleteResult.RequiresRecentLogin)
+        assertNotNull(repository.getCurrentUser())
+        assertEquals(0, backend.deleteCallCount)
+    }
+
+    @Test
+    fun reauthenticateWithEmailAndGoogle_enableSubsequentAccountDeletion() = runBlocking {
+        val activeUser = AuthUser(
+            uid = "uid-reauth-3",
+            email = "reauth@example.com",
+            isEmailVerified = true,
+            providerIds = listOf("password", "google.com")
+        )
+        val backend = FakeAuthBackend(available = true, user = activeUser)
+        val repository = FirebaseAuthRepository(backend)
+
+        val blankPass = repository.reauthenticateWithEmail("")
+        assertTrue(blankPass is AuthActionResult.Failure)
+
+        val emailReauth = repository.reauthenticateWithEmail("GucluSifre1")
+        assertEquals(AuthActionResult.Success, emailReauth)
+        assertEquals("GucluSifre1", backend.lastReauthPassword)
+
+        val blankToken = repository.reauthenticateWithGoogleIdToken("  ")
+        assertTrue(blankToken is AuthActionResult.Failure)
+
+        val googleReauth = repository.reauthenticateWithGoogleIdToken("fresh-google-token")
+        assertEquals(AuthActionResult.Success, googleReauth)
+        assertEquals("fresh-google-token", backend.lastReauthGoogleToken)
+
+        assertEquals(AuthDeleteResult.Success, repository.deleteCurrentAccount())
+        assertNull(repository.getCurrentUser())
+    }
+
+    @Test
+    fun deleteCurrentAccount_whenSignedOutOrUnavailable_returnsFailure() = runBlocking {
+        val signedOutRepo = FirebaseAuthRepository(FakeAuthBackend(available = true, user = null))
+        assertTrue(signedOutRepo.deleteCurrentAccount() is AuthDeleteResult.Failure)
+        assertTrue(signedOutRepo.reauthenticateWithEmail("123456") is AuthActionResult.Failure)
+
+        val unavailableRepo = FirebaseAuthRepository(FakeAuthBackend(available = false, user = null))
+        assertTrue(unavailableRepo.deleteCurrentAccount() is AuthDeleteResult.Failure)
+    }
+
+    @Test
+    fun accountDeletion_doesNotResetFreeDocumentQuota() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore = createTestPreferencesDataStore(
+                file = File(tempFolder.root, "auth_delete_quota_preservation.preferences_pb"),
+                scope = scope
+            )
+            val quotaManager = DocumentQuotaManager(DataStoreDocumentQuotaRepository(dataStore))
+            val docHash = requireNotNull(DocumentFingerprint.sha256FromText("Silme testi belgesi"))
+            assertTrue(quotaManager.processDocumentWithQuota(docHash) { true } is QuotaCommitResult.Consumed)
+            assertEquals(4, quotaManager.getCurrentState().remainingDocuments)
+
+            val backend = FakeAuthBackend(
+                available = true,
+                user = AuthUser(uid = "uid-q-1", email = "kota@example.com", isEmailVerified = true)
+            )
+            val repository = FirebaseAuthRepository(backend)
+
+            assertEquals(AuthDeleteResult.Success, repository.deleteCurrentAccount())
+            assertEquals(4, quotaManager.getCurrentState().remainingDocuments)
+            assertEquals(1, quotaManager.getCurrentState().usedDocuments)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun authUserHelpersAndErrorMapper_coverNullFieldsProvidersAndAllErrorCodes() {
+        val nullUser = AuthUser(uid = "u1", email = null, isEmailVerified = false, displayName = null)
+        assertEquals("ANLA Kullanıcısı", nullUser.resolvedDisplayName)
+        assertEquals('A', nullUser.avatarInitial)
+        assertEquals("Firebase Hesabı", nullUser.providerSummaryLabel)
+
+        val emailOnlyUser = AuthUser(
+            uid = "u2",
+            email = "nasri@example.com",
+            isEmailVerified = true,
+            displayName = "  ",
+            providerIds = listOf("password")
+        )
+        assertEquals("nasri", emailOnlyUser.resolvedDisplayName)
+        assertEquals('N', emailOnlyUser.avatarInitial)
+        assertTrue(emailOnlyUser.hasEmailPasswordProvider)
+        assertFalse(emailOnlyUser.hasGoogleProvider)
+        assertEquals("E-posta ve Şifre", emailOnlyUser.providerSummaryLabel)
+
+        val googleUser = AuthUser(
+            uid = "u3",
+            email = "g@example.com",
+            isEmailVerified = true,
+            displayName = "Zeynep",
+            providerIds = listOf("google.com")
+        )
+        assertEquals("Zeynep", googleUser.resolvedDisplayName)
+        assertEquals('Z', googleUser.avatarInitial)
+        assertTrue(googleUser.hasGoogleProvider)
+        assertEquals("Google Hesabı", googleUser.providerSummaryLabel)
+
+        assertTrue(AuthErrorMapper.mapErrorCode("ERROR_INVALID_EMAIL")!!.contains("Geçersiz"))
+        assertTrue(AuthErrorMapper.mapErrorCode("ERROR_WRONG_PASSWORD")!!.contains("hatalı"))
+        assertTrue(AuthErrorMapper.mapErrorCode("ERROR_USER_NOT_FOUND")!!.contains("bulunamadı"))
+        assertTrue(AuthErrorMapper.mapErrorCode("ERROR_USER_DISABLED")!!.contains("devre dışı"))
+        assertTrue(AuthErrorMapper.mapErrorCode("ERROR_TOO_MANY_REQUESTS")!!.contains("fazla"))
+        assertTrue(AuthErrorMapper.mapErrorCode("ERROR_REQUIRES_RECENT_LOGIN")!!.contains("yeniden giriş"))
+        assertTrue(AuthErrorMapper.isRequiresRecentLogin(RuntimeException("requires-recent-login")))
+        assertFalse(AuthErrorMapper.isRequiresRecentLogin(RuntimeException("other error")))
     }
 }

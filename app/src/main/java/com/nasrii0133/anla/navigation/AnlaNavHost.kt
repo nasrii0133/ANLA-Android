@@ -102,12 +102,23 @@ fun AnlaAppNavRoot(
 
                 AnlaUiEvent.NavigateToEmailVerification -> {
                     navController.navigate(AnlaRoutes.EMAIL_VERIFICATION) {
+                        popUpTo(AnlaRoutes.PROFILE) {
+                            inclusive = false
+                        }
                         launchSingleTop = true
                     }
                 }
 
-                AnlaUiEvent.NavigateAfterSignOut -> {
-                    navController.navigateSingleTopTab(AnlaRoutes.HOME)
+                AnlaUiEvent.NavigateAfterSignOut,
+                AnlaUiEvent.NavigateAfterAccountDeleted -> {
+                    navController.popBackStack(
+                        route = AnlaRoutes.PROFILE,
+                        inclusive = false
+                    ).let { poppedToProfile ->
+                        if (!poppedToProfile) {
+                            navController.navigateSingleTopTab(AnlaRoutes.PROFILE)
+                        }
+                    }
                 }
             }
         }
@@ -213,12 +224,21 @@ fun AnlaAppNavRoot(
                         viewModel.clearAuthMessages()
                         navigateToSingleTop(AnlaRoutes.REGISTER)
                     },
+                    onGoogleSignIn = { viewModel.signInWithGoogle(context) },
                     onOpenEmailVerification = {
                         viewModel.clearAuthMessages()
                         navigateToSingleTop(AnlaRoutes.EMAIL_VERIFICATION)
                     },
                     onRefreshVerification = { viewModel.refreshEmailVerification() },
                     onSignOut = { viewModel.signOut() },
+                    onDeleteAccount = { viewModel.deleteAccount() },
+                    onReauthenticateEmailAndDelete = { password ->
+                        viewModel.reauthenticateWithEmailAndDeleteAccount(password)
+                    },
+                    onReauthenticateGoogleAndDelete = {
+                        viewModel.reauthenticateWithGoogleAndDeleteAccount(context)
+                    },
+                    onDismissReauthDialog = { viewModel.dismissReauthForDelete() },
                     onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
                     onOpenSettings = { navigateToSingleTop(AnlaRoutes.SETTINGS) },
                     onOpenPrivacyPolicy = { openPrivacyPolicyExternal() }
@@ -383,6 +403,8 @@ fun AnlaAppNavRoot(
                     onSignUp = { email, password, displayName ->
                         viewModel.signUpWithEmail(email, password, displayName)
                     },
+                    onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                    onOpenPrivacyPolicy = { openPrivacyPolicyExternal() },
                     onNavigateToSignIn = {
                         viewModel.clearAuthMessages()
                         if (!navController.popBackStack(AnlaRoutes.LOGIN, inclusive = false)) {
@@ -432,7 +454,14 @@ fun AnlaAppNavRoot(
                         onResendVerification = { viewModel.resendEmailVerification() },
                         onContinueToApp = {
                             viewModel.clearAuthMessages()
-                            navController.navigateSingleTopTab(AnlaRoutes.HOME)
+                            navController.popBackStack(
+                                route = AnlaRoutes.PROFILE,
+                                inclusive = false
+                            ).let { popped ->
+                                if (!popped) {
+                                    navController.navigateSingleTopTab(AnlaRoutes.PROFILE)
+                                }
+                            }
                         },
                         onBack = {
                             if (!authUiState.isLoading) {
