@@ -30,6 +30,8 @@ export interface CostGuardConfig {
   readonly providerTimeoutMs: number;
   readonly reservationTtlMs: number;
   readonly maxChunksPerLongDocument: number;
+  readonly maxEstimatedCostPerOperationUsd: number;
+  readonly maxEstimatedDailyCostUsd: number;
   readonly failClosedOnMissingConfig: boolean;
   readonly primaryModel: string;
   readonly economicModel: string;
@@ -58,10 +60,54 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   providerTimeoutMs: 50_000,
   reservationTtlMs: 90_000,
   maxChunksPerLongDocument: 10,
+  maxEstimatedCostPerOperationUsd: 0.02,
+  maxEstimatedDailyCostUsd: 0.25,
   failClosedOnMissingConfig: false,
   primaryModel: "gemini-3.5-flash-lite",
   economicModel: "gemini-2.5-flash-lite"
 };
+
+/**
+ * Kapalı test (Closed Test) ve ilk üretim geçişi için sıkılaştırılmış düşük maliyet profili.
+ * - minInstances: 0 (boşta ücret yok)
+ * - maxInstances: 5 (ani trafik tavanı)
+ * - failClosedOnMissingConfig: true (config yoksa veya bozuksa 0 AI çağrısı)
+ */
+export const CLOSED_TEST_PRODUCTION_CONFIG: CostGuardConfig = {
+  ...DEFAULT_COST_GUARD_CONFIG,
+  maxInstances: 5,
+  concurrency: 10,
+  maxGlobalDailyRequests: 100,
+  maxGlobalDailyTokens: 300_000,
+  maxEstimatedCostPerOperationUsd: 0.01,
+  maxEstimatedDailyCostUsd: 0.15,
+  failClosedOnMissingConfig: true
+};
+
+interface ModelRatePerMillionUsd {
+  readonly inputUsd: number;
+  readonly outputUsd: number;
+}
+
+const KNOWN_MODEL_RATES_USD: Record<string, ModelRatePerMillionUsd> = {
+  "gemini-2.5-flash-lite": { inputUsd: 0.1, outputUsd: 0.4 },
+  "gemini-3.5-flash-lite": { inputUsd: 0.3, outputUsd: 2.5 },
+  "gemini-2.5-flash": { inputUsd: 0.3, outputUsd: 2.5 }
+};
+
+export function estimateOperationCostUsd(params: {
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly thinkingTokens?: number;
+}): number {
+  // Bilinmeyen model adlarında muhafazakâr olarak yüksek fiyat katmanı esas alınır
+  const rate = KNOWN_MODEL_RATES_USD[params.model] ?? { inputUsd: 0.3, outputUsd: 2.5 };
+  const safeIn = Math.max(0, params.inputTokens);
+  const safeOut = Math.max(0, params.outputTokens) + Math.max(0, params.thinkingTokens ?? 0);
+  const usd = (safeIn / 1_000_000) * rate.inputUsd + (safeOut / 1_000_000) * rate.outputUsd;
+  return Number(usd.toFixed(6));
+}
 
 export function createFailClosedAiControlDoc(nowMs: number): SystemAiControlDoc {
   return {

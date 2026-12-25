@@ -28,8 +28,10 @@ ui-debug.log*
 pubsub-debug.log*
 .env
 .env.*
+!.env.example
 functions/.env
 functions/.env.*
+!functions/.env.example
 *firebase-adminsdk*.json
 *service-account*.json
 

@@ -10,11 +10,7 @@ import {
 import { GatewayError, toHttpsErrorCode } from "./errors/gatewayErrors";
 import { AnalysisGatewayService } from "./gateway/analysisGatewayService";
 import { FirestoreReservationStore } from "./operations/reservationService";
-import {
-  DisabledLiveGeminiProvider,
-  MockGeminiProvider,
-  ServerAiProvider
-} from "./providers/aiProvider";
+import { createSafeServerProvider } from "./providers/providerFactory";
 import { AnalysisRequestPayload } from "./shared/types";
 
 if (getApps().length === 0) {
@@ -40,12 +36,12 @@ const IS_SAFE_LOCAL_DEMO_EMULATOR =
 function createGatewayService(): AnalysisGatewayService {
   const db = getFirestore();
   const store = new FirestoreReservationStore(db, DEFAULT_COST_GUARD_CONFIG);
-
-  // Güvenlik kilidi: Faz 5.4'te yalnızca izole demo-anla-local emülatöründe MockGeminiProvider kullanılır.
-  // Üretim ortamında canlı ücretli Gemini çağrısı açık onay olmadan çalışmaz.
-  const provider: ServerAiProvider = IS_SAFE_LOCAL_DEMO_EMULATOR
-    ? new MockGeminiProvider("SUCCESS")
-    : new DisabledLiveGeminiProvider(DEFAULT_COST_GUARD_CONFIG);
+  const provider = createSafeServerProvider({
+    config: DEFAULT_COST_GUARD_CONFIG,
+    projectId: resolveRuntimeProjectId(),
+    liveGeminiEnvFlag: process.env.ANLA_ENABLE_LIVE_GEMINI,
+    hasConfiguredSecret: Boolean(process.env.GEMINI_API_KEY)
+  });
 
   return new AnalysisGatewayService(store, provider, DEFAULT_COST_GUARD_CONFIG);
 }
