@@ -35,6 +35,16 @@ import com.nasrii0133.anla.document.SelectedDocument
 import com.nasrii0133.anla.export.ClipboardHelper
 import com.nasrii0133.anla.export.DocumentPdfExporter
 import com.nasrii0133.anla.export.PdfExportResult
+import com.nasrii0133.anla.history.DocumentHistoryItem
+import com.nasrii0133.anla.history.DocumentHistoryRepository
+import com.nasrii0133.anla.history.HistoryAnalysisStatus
+import com.nasrii0133.anla.history.HistoryDeleteResult
+import com.nasrii0133.anla.history.HistoryDocumentFilter
+import com.nasrii0133.anla.history.HistoryOwnerScope
+import com.nasrii0133.anla.history.HistorySaveInput
+import com.nasrii0133.anla.history.HistorySaveResult
+import com.nasrii0133.anla.history.HistoryUiState
+import com.nasrii0133.anla.history.RoomDocumentHistoryRepository
 import com.nasrii0133.anla.media.ImageFileValidator
 import com.nasrii0133.anla.media.ImageValidationResult
 import com.nasrii0133.anla.quota.DocumentFingerprint
@@ -52,7 +62,10 @@ import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -60,7 +73,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -79,6 +97,8 @@ data class PendingPdfExport(
 
 data class AnalysisUiState(
     val documentDisplayName: String = "Yüklenen Belge",
+    val documentHash: String? = null,
+    val documentMimeType: String? = null,
     val documentSource: DocumentSource? = null,
     val documentType: DocumentType? = null,
     val extractionMethod: ExtractionMethod? = null,
@@ -140,12 +160,14 @@ data class AuthUiState(
 sealed interface AnlaUiEvent {
     data class ShowFeedback(val message: String) : AnlaUiEvent
     data object NavigateToAnalysis : AnlaUiEvent
+    data object NavigateBackFromHistoryDetail : AnlaUiEvent
     data object NavigateAfterAuthSuccess : AnlaUiEvent
     data object NavigateToEmailVerification : AnlaUiEvent
     data object NavigateAfterSignOut : AnlaUiEvent
     data object NavigateAfterAccountDeleted : AnlaUiEvent
 }
 
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class AnlaAppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext: Context = application.applicationContext
@@ -157,6 +179,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val comparisonService = DocumentComparisonService(aiGenerator = aiTextGenerator)
     private val processorRegistry = DocumentProcessorRegistry()
     private val quotaManager = DocumentQuotaManager.create(appContext)
+    private val historyRepository: DocumentHistoryRepository = RoomDocumentHistoryRepository.create(appContext)
     private val authRepository = FirebaseAuthRepository.create()
     private val themeRepository = ThemePreferenceRepository.create(appContext)
     private val ttsController = TurkishTtsController(appContext)
@@ -200,6 +223,122 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = authRepository.getCurrentUser()
     )
+
+    val activeOwnerScope: StateFlow<String> = currentAuthUser
+        .map { HistoryOwnerScope.fromUid(it?.uid) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = HistoryOwnerScope.fromUid(authRepository.getCurrentUser()?.uid)
+        )
+
+    private val historySearchQuery = MutableStateFlow("")
+    private val historySelectedFilter = MutableStateFlow(HistoryDocumentFilter.ALL)
+    private val historyRetryTrigger = MutableStateFlow(0)
+    private val historyPendingDelete = MutableStateFlow<DocumentHistoryItem?>(null)
+    private val historyShowClearAllDialog = MutableStateFlow(false)
+    private val historyIsDeleting = MutableStateFlow(false)
+
+    private val debouncedSearchQuery: Flow<String> = historySearchQuery
+        .debounce { query -> if (query.isBlank()) 0L else 180L }
+        .distinctUntilChanged()
+
+    private data class HistoryQueryResult(
+        val ownerScope: String,
+        val items: List<DocumentHistoryItem> = emptyList(),
+        val totalCount: Int = 0,
+        val isLoading: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private val historyQueryState: StateFlow<HistoryQueryResult> = combine(
+        activeOwnerScope,
+        debouncedSearchQuery,
+        historySelectedFilter,
+        historyRetryTrigger
+    ) { scope, query, filter, _ ->
+        Triple(scope, query, filter)
+    }.flatMapLatest { (scope, query, filter) ->
+        combine(
+            historyRepository.observeHistory(scope, query, filter),
+            historyRepository.observeTotalCount(scope)
+        ) { items, totalCount ->
+            HistoryQueryResult(
+                ownerScope = scope,
+                items = items,
+                totalCount = totalCount,
+                isLoading = false,
+                errorMessage = null
+            )
+        }.catch {
+            emit(
+                HistoryQueryResult(
+                    ownerScope = scope,
+                    items = emptyList(),
+                    totalCount = 0,
+                    isLoading = false,
+                    errorMessage = "Yerel belge geçmişi okunurken bir hata oluştu."
+                )
+            )
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = HistoryQueryResult(
+            ownerScope = HistoryOwnerScope.fromUid(authRepository.getCurrentUser()?.uid),
+            isLoading = true
+        )
+    )
+
+    private val historyDialogControls: Flow<Triple<DocumentHistoryItem?, Boolean, Boolean>> = combine(
+        historyPendingDelete,
+        historyShowClearAllDialog,
+        historyIsDeleting
+    ) { pendingDelete, showClearAll, isDeleting ->
+        Triple(pendingDelete, showClearAll, isDeleting)
+    }
+
+    val historyState: StateFlow<HistoryUiState> = combine(
+        historyQueryState,
+        historySearchQuery,
+        historySelectedFilter,
+        historyDialogControls
+    ) { queryResult, rawQuery, filter, dialogs ->
+        HistoryUiState(
+            isLoading = queryResult.isLoading,
+            ownerScope = queryResult.ownerScope,
+            items = queryResult.items,
+            totalCountForOwner = queryResult.totalCount,
+            searchQuery = rawQuery,
+            selectedFilter = filter,
+            errorMessage = queryResult.errorMessage,
+            pendingDeleteItem = dialogs.first,
+            showClearAllDialog = dialogs.second,
+            isDeleting = dialogs.third
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = HistoryUiState(
+            isLoading = true,
+            ownerScope = HistoryOwnerScope.fromUid(authRepository.getCurrentUser()?.uid)
+        )
+    )
+
+    val recentHistoryItems: StateFlow<List<DocumentHistoryItem>> = activeOwnerScope
+        .flatMapLatest { scope ->
+            historyRepository.observeHistory(scope)
+                .map { items -> items.take(3) }
+                .catch { emit(emptyList()) }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
+
+    private var lastSavedAiRequestId: Long = -1L
 
     private val _analysisState = MutableStateFlow(AnalysisUiState())
     val analysisState: StateFlow<AnalysisUiState> = _analysisState.asStateFlow()
@@ -503,6 +642,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 _analysisState.update {
                     it.copy(
                         documentDisplayName = displayName,
+                        documentHash = documentHash,
+                        documentMimeType = mimeType,
                         documentSource = source,
                         documentType = docType,
                         extractionMethod = null,
@@ -651,10 +792,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateQuickSummary() {
-        val text = _analysisState.value.recognizedText
+        val snapshot = _analysisState.value
+        val text = snapshot.recognizedText
         if (text.isBlank()) return
         val quick = offlineAnalyzer.createQuickSummary(text)
         _analysisState.update { it.copy(summaryText = quick) }
+        persistQuickSummaryToHistory(snapshot, quick)
     }
 
     fun runGeminiAnalysis() {
@@ -674,6 +817,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             _analysisState.update {
                                 it.copy(aiResult = outcome.result, aiError = null)
                             }
+                            if (lastSavedAiRequestId != requestId) {
+                                lastSavedAiRequestId = requestId
+                                persistAiAnalysisToHistory(_analysisState.value, outcome.result)
+                            }
                         }
                     }
 
@@ -690,6 +837,173 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     _analysisState.update { it.copy(isAnalyzingAi = false) }
                     aiJob = null
                 }
+            }
+        }
+    }
+
+    fun observeHistoryDetail(historyId: Long): Flow<DocumentHistoryItem?> {
+        return activeOwnerScope.flatMapLatest { scope ->
+            historyRepository.observeItem(scope, historyId).catch { emit(null) }
+        }
+    }
+
+    fun updateHistorySearchQuery(query: String) {
+        historySearchQuery.value = query
+    }
+
+    fun selectHistoryFilter(filter: HistoryDocumentFilter) {
+        historySelectedFilter.value = filter
+    }
+
+    fun clearHistoryFilters() {
+        historySearchQuery.value = ""
+        historySelectedFilter.value = HistoryDocumentFilter.ALL
+    }
+
+    fun retryLoadHistory() {
+        historyRetryTrigger.value += 1
+    }
+
+    fun requestDeleteHistoryItem(item: DocumentHistoryItem) {
+        if (historyIsDeleting.value) return
+        historyPendingDelete.value = item
+    }
+
+    fun dismissDeleteHistoryDialog() {
+        if (historyIsDeleting.value) return
+        historyPendingDelete.value = null
+    }
+
+    fun confirmDeleteHistoryItem() {
+        val target = historyPendingDelete.value ?: return
+        deleteHistoryItem(target, navigateBack = false)
+    }
+
+    fun deleteHistoryItemFromDetail(item: DocumentHistoryItem) {
+        deleteHistoryItem(item, navigateBack = true)
+    }
+
+    private fun deleteHistoryItem(target: DocumentHistoryItem, navigateBack: Boolean) {
+        if (historyIsDeleting.value) return
+        historyIsDeleting.value = true
+        val scope = activeOwnerScope.value
+        viewModelScope.launch {
+            try {
+                when (val result = historyRepository.deleteItem(scope, target.id)) {
+                    is HistoryDeleteResult.Success -> {
+                        historyPendingDelete.value = null
+                        if (navigateBack) {
+                            stopTts()
+                            _events.tryEmit(AnlaUiEvent.NavigateBackFromHistoryDetail)
+                        }
+                        emitFeedback("Belge geçmişten silindi.")
+                    }
+
+                    is HistoryDeleteResult.Error -> {
+                        emitFeedback(result.message)
+                    }
+                }
+            } finally {
+                historyIsDeleting.value = false
+            }
+        }
+    }
+
+    fun requestClearAllHistory() {
+        if (historyIsDeleting.value) return
+        historyShowClearAllDialog.value = true
+    }
+
+    fun dismissClearAllHistoryDialog() {
+        if (historyIsDeleting.value) return
+        historyShowClearAllDialog.value = false
+    }
+
+    fun confirmClearAllHistory() {
+        if (historyIsDeleting.value) return
+        historyIsDeleting.value = true
+        val scope = activeOwnerScope.value
+        viewModelScope.launch {
+            try {
+                when (val result = historyRepository.clearAllForOwner(scope)) {
+                    is HistoryDeleteResult.Success -> {
+                        historyShowClearAllDialog.value = false
+                        historySearchQuery.value = ""
+                        historySelectedFilter.value = HistoryDocumentFilter.ALL
+                        emitFeedback("Belge geçmişi temizlendi.")
+                    }
+
+                    is HistoryDeleteResult.Error -> {
+                        emitFeedback(result.message)
+                    }
+                }
+            } finally {
+                historyIsDeleting.value = false
+            }
+        }
+    }
+
+    private fun persistAiAnalysisToHistory(
+        snapshot: AnalysisUiState,
+        result: DocumentAnalysisResult
+    ) {
+        val hash = snapshot.documentHash ?: return
+        val docType = snapshot.documentType ?: return
+        val scope = activeOwnerScope.value
+        val input = HistorySaveInput(
+            ownerScope = scope,
+            documentHash = hash,
+            displayName = snapshot.documentDisplayName,
+            mimeType = snapshot.documentMimeType,
+            documentType = docType,
+            extractionMethod = snapshot.extractionMethod,
+            pageCount = snapshot.pageCount,
+            analysisSource = result.source,
+            analysisStatus = HistoryAnalysisStatus.COMPLETED_AI,
+            documentTopic = result.documentType,
+            detectedLanguage = result.detectedLanguage,
+            summary = result.summary,
+            quickSummary = snapshot.summaryText,
+            keyPoints = result.keyPoints,
+            difficultTerms = result.difficultTerms,
+            criticalDetails = result.criticalDetails,
+            analysisNotice = result.notice
+        )
+        viewModelScope.launch {
+            when (val saveResult = historyRepository.saveAnalysis(input)) {
+                is HistorySaveResult.Error -> emitFeedback(saveResult.message)
+                is HistorySaveResult.Saved,
+                is HistorySaveResult.Skipped -> Unit
+            }
+        }
+    }
+
+    private fun persistQuickSummaryToHistory(
+        snapshot: AnalysisUiState,
+        quickSummary: String
+    ) {
+        val hash = snapshot.documentHash ?: return
+        val docType = snapshot.documentType ?: return
+        if (quickSummary.isBlank()) return
+        val scope = activeOwnerScope.value
+        val input = HistorySaveInput(
+            ownerScope = scope,
+            documentHash = hash,
+            displayName = snapshot.documentDisplayName,
+            mimeType = snapshot.documentMimeType,
+            documentType = docType,
+            extractionMethod = snapshot.extractionMethod,
+            pageCount = snapshot.pageCount,
+            analysisSource = com.nasrii0133.anla.analysis.AnalysisSource.OFFLINE_RULE_BASED,
+            analysisStatus = HistoryAnalysisStatus.COMPLETED_QUICK_SUMMARY,
+            summary = quickSummary,
+            quickSummary = quickSummary
+        )
+        viewModelScope.launch {
+            when (val saveResult = historyRepository.saveAnalysis(input)) {
+                is HistorySaveResult.Error -> emitFeedback(saveResult.message)
+                is HistorySaveResult.Saved,
+                is HistorySaveResult.Skipped -> Unit
             }
         }
     }
@@ -1310,6 +1624,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteAccount() {
         if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        val uidToDelete = currentAuthUser.value?.uid ?: authRepository.getCurrentUser()?.uid
         _authUiState.update {
             it.copy(
                 isDeletingAccount = true,
@@ -1319,7 +1634,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             try {
-                handleDeleteAccountResult(authRepository.deleteCurrentAccount())
+                handleDeleteAccountResult(authRepository.deleteCurrentAccount(), uidToDelete)
             } finally {
                 _authUiState.update { it.copy(isDeletingAccount = false) }
             }
@@ -1328,6 +1643,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun reauthenticateWithEmailAndDeleteAccount(password: String) {
         if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        val uidToDelete = currentAuthUser.value?.uid ?: authRepository.getCurrentUser()?.uid
         _authUiState.update {
             it.copy(
                 isDeletingAccount = true,
@@ -1339,7 +1655,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val reauth = authRepository.reauthenticateWithEmail(password)) {
                     AuthActionResult.Success -> {
-                        handleDeleteAccountResult(authRepository.deleteCurrentAccount())
+                        handleDeleteAccountResult(authRepository.deleteCurrentAccount(), uidToDelete)
                     }
 
                     is AuthActionResult.Failure -> {
@@ -1359,6 +1675,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun reauthenticateWithGoogleAndDeleteAccount(activityContext: Context) {
         if (_authUiState.value.isLoading || _authUiState.value.isDeletingAccount) return
+        val uidToDelete = currentAuthUser.value?.uid ?: authRepository.getCurrentUser()?.uid
         _authUiState.update {
             it.copy(
                 isDeletingAccount = true,
@@ -1372,7 +1689,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     is GoogleSignInCredentialResult.Success -> {
                         when (val reauth = authRepository.reauthenticateWithGoogleIdToken(cred.idToken)) {
                             AuthActionResult.Success -> {
-                                handleDeleteAccountResult(authRepository.deleteCurrentAccount())
+                                handleDeleteAccountResult(authRepository.deleteCurrentAccount(), uidToDelete)
                             }
 
                             is AuthActionResult.Failure -> {
@@ -1403,9 +1720,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun handleDeleteAccountResult(result: AuthDeleteResult) {
+    private suspend fun handleDeleteAccountResult(result: AuthDeleteResult, deletedUid: String?) {
         when (result) {
             AuthDeleteResult.Success -> {
+                if (!deletedUid.isNullOrBlank()) {
+                    historyRepository.clearAllForOwner(HistoryOwnerScope.fromUid(deletedUid))
+                }
                 GoogleSignInHelper.clearCredentialStateSafely(appContext)
                 refreshedAuthUser.value = null
                 _authUiState.update {

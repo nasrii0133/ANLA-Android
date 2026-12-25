@@ -400,101 +400,17 @@ fun AnalysisResultScreen(
 
             // 3. Hızlı Özet Kartı + PDF + Kopyala + TTS
             if (analysisState.summaryText.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AnlaCorners.Md),
-                    colors = CardDefaults.cardColors(containerColor = colorScheme.primaryContainer)
-                ) {
-                    Column(modifier = Modifier.padding(AnlaSpacing.Lg)) {
-                        Text(
-                            text = "Belgenin Hızlı Özeti",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onPrimaryContainer
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = analysisState.summaryText,
-                            fontSize = 14.sp,
-                            color = colorScheme.onPrimaryContainer,
-                            lineHeight = 21.sp
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    onExportPdf(
-                                        "anla_hizli_ozet",
-                                        "Belgenin Hızlı Özeti",
-                                        analysisState.summaryText
-                                    )
-                                },
-                                enabled = !analysisState.isExportingPdf,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(AnlaCorners.Sm),
-                                border = BorderStroke(1.dp, colorScheme.outline),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = colorScheme.surface,
-                                    contentColor = colorScheme.onBackground
-                                ),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = if (analysisState.isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    onCopyText(
-                                        "ANLA Hızlı Özet",
-                                        analysisState.summaryText,
-                                        "Hızlı özet panoya kopyalandı.",
-                                        "Kopyalanacak özet bulunamadı."
-                                    )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(AnlaCorners.Sm),
-                                border = BorderStroke(1.dp, colorScheme.outline),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = colorScheme.surface,
-                                    contentColor = colorScheme.onBackground
-                                ),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Özeti Kopyala",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        TtsControlSection(
-                            label = "Hızlı Özeti Dinle",
-                            targetId = TurkishTtsController.TARGET_QUICK_SUMMARY,
-                            textToSpeak = analysisState.summaryText,
-                            ttsState = ttsState,
-                            onSpeak = {
-                                onSpeakTts(TurkishTtsController.TARGET_QUICK_SUMMARY, analysisState.summaryText)
-                            },
-                            onPause = onPauseTts,
-                            onResume = onResumeTts,
-                            onStop = onStopTts
-                        )
-                    }
-                }
+                QuickSummaryResultCard(
+                    summaryText = analysisState.summaryText,
+                    isExportingPdf = analysisState.isExportingPdf,
+                    ttsState = ttsState,
+                    onExportPdf = onExportPdf,
+                    onCopyText = onCopyText,
+                    onSpeakTts = onSpeakTts,
+                    onPauseTts = onPauseTts,
+                    onResumeTts = onResumeTts,
+                    onStopTts = onStopTts
+                )
             }
 
             // 4. Gemini AI Hata Kartı
@@ -507,195 +423,360 @@ fun AnalysisResultScreen(
 
             // 5. Gemini AI Analiz Sonucu Kartı + TTS + PDF + Kopyala
             analysisState.aiResult?.let { result ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AnlaCorners.Md),
-                    colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
-                ) {
-                    Column(modifier = Modifier.padding(AnlaSpacing.Lg)) {
-                        Text(
-                            text = "Yapay Zekâ Analizi (Gemini)",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onBackground
-                        )
-
-                        if (result.documentType.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Genel Konu / Belge Türü",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            val topicText = if (result.detectedLanguage.isNotBlank()) {
-                                "${result.documentType} (${result.detectedLanguage})"
-                            } else {
-                                result.documentType
-                            }
-                            Text(
-                                text = topicText,
-                                fontSize = 14.sp,
-                                color = colorScheme.onSurface,
-                                lineHeight = 20.sp
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Sade Türkçe Açıklama",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.tertiary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = result.summary,
-                            fontSize = 14.sp,
-                            color = colorScheme.onSurface,
-                            lineHeight = 21.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        TtsControlSection(
-                            label = "Sade Açıklamayı Sesli Dinle",
-                            targetId = TurkishTtsController.TARGET_AI_SUMMARY,
-                            textToSpeak = result.summary,
-                            ttsState = ttsState,
-                            onSpeak = {
-                                onSpeakTts(TurkishTtsController.TARGET_AI_SUMMARY, result.summary)
-                            },
-                            onPause = onPauseTts,
-                            onResume = onResumeTts,
-                            onStop = onStopTts
-                        )
-
-                        if (result.keyPoints.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Önemli Noktalar",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            result.keyPoints.forEach { point ->
-                                Text(
-                                    text = "• $point",
-                                    fontSize = 14.sp,
-                                    color = colorScheme.onSurface,
-                                    lineHeight = 20.sp,
-                                    modifier = Modifier.padding(bottom = 4.dp)
-                                )
-                            }
-                        }
-
-                        if (result.difficultTerms.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Zor Terimler",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            result.difficultTerms.forEach { item ->
-                                Text(
-                                    text = "${item.term}: ${item.explanation}",
-                                    fontSize = 14.sp,
-                                    color = colorScheme.onSurface,
-                                    lineHeight = 20.sp,
-                                    modifier = Modifier.padding(bottom = 6.dp)
-                                )
-                            }
-                        }
-
-                        if (!result.notice.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = result.notice,
-                                fontSize = 12.sp,
-                                color = colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp
-                            )
-                        }
-
-                        val hasExportable = result.hasExportableContent()
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    val dateText = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.forLanguageTag("tr-TR")).format(Date())
-                                    val exportText = result.toExportableText(
-                                        documentLabel = analysisState.documentDisplayName,
-                                        documentFormatLabel = analysisState.formattedTypeSummary,
-                                        analysisDateLabel = dateText
-                                    )
-                                    onExportPdf(
-                                        "anla_ai_analiz",
-                                        "Yapay Zekâ Belge Analizi",
-                                        exportText
-                                    )
-                                },
-                                enabled = hasExportable && !analysisState.isExportingPdf,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(AnlaCorners.Sm),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (hasExportable) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = if (analysisState.isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colorScheme.onBackground,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    onCopyText(
-                                        "ANLA AI Analiz Sonucu",
-                                        result.toExportableText(),
-                                        "AI analiz sonucu panoya kopyalandı.",
-                                        "Kopyalanacak analiz sonucu bulunamadı."
-                                    )
-                                },
-                                enabled = hasExportable,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(AnlaCorners.Sm),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (hasExportable) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = "Analizi Kopyala",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colorScheme.onBackground,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                }
+                AiAnalysisResultCard(
+                    result = result,
+                    documentDisplayName = analysisState.documentDisplayName,
+                    formattedTypeSummary = analysisState.formattedTypeSummary,
+                    analysisDateLabel = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.forLanguageTag("tr-TR")).format(Date()),
+                    isExportingPdf = analysisState.isExportingPdf,
+                    ttsState = ttsState,
+                    onExportPdf = onExportPdf,
+                    onCopyText = onCopyText,
+                    onSpeakTts = onSpeakTts,
+                    onPauseTts = onPauseTts,
+                    onResumeTts = onResumeTts,
+                    onStopTts = onStopTts
+                )
             }
 
             Spacer(modifier = Modifier.height(AnlaSpacing.Lg))
+        }
+    }
+}
+
+@Composable
+fun QuickSummaryResultCard(
+    summaryText: String,
+    isExportingPdf: Boolean,
+    ttsState: TtsUiState,
+    onExportPdf: (filePrefix: String, title: String, content: String) -> Unit,
+    onCopyText: (label: String, text: String, successMessage: String, emptyMessage: String) -> Unit,
+    onSpeakTts: (targetId: String, text: String) -> Unit,
+    onPauseTts: () -> Unit,
+    onResumeTts: () -> Unit,
+    onStopTts: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.primaryContainer)
+    ) {
+        Column(modifier = Modifier.padding(AnlaSpacing.Lg)) {
+            Text(
+                text = "Belgenin Hızlı Özeti",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onPrimaryContainer
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = summaryText,
+                fontSize = 14.sp,
+                color = colorScheme.onPrimaryContainer,
+                lineHeight = 21.sp
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onExportPdf(
+                            "anla_hizli_ozet",
+                            "Belgenin Hızlı Özeti",
+                            summaryText
+                        )
+                    },
+                    enabled = !isExportingPdf,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onCopyText(
+                            "ANLA Hızlı Özet",
+                            summaryText,
+                            "Hızlı özet panoya kopyalandı.",
+                            "Kopyalanacak özet bulunamadı."
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colorScheme.surface,
+                        contentColor = colorScheme.onBackground
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Özeti Kopyala",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            TtsControlSection(
+                label = "Hızlı Özeti Dinle",
+                targetId = TurkishTtsController.TARGET_QUICK_SUMMARY,
+                textToSpeak = summaryText,
+                ttsState = ttsState,
+                onSpeak = {
+                    onSpeakTts(TurkishTtsController.TARGET_QUICK_SUMMARY, summaryText)
+                },
+                onPause = onPauseTts,
+                onResume = onResumeTts,
+                onStop = onStopTts
+            )
+        }
+    }
+}
+
+@Composable
+fun AiAnalysisResultCard(
+    result: com.nasrii0133.anla.analysis.DocumentAnalysisResult,
+    documentDisplayName: String,
+    formattedTypeSummary: String,
+    analysisDateLabel: String,
+    isExportingPdf: Boolean,
+    ttsState: TtsUiState,
+    onExportPdf: (filePrefix: String, title: String, content: String) -> Unit,
+    onCopyText: (label: String, text: String, successMessage: String, emptyMessage: String) -> Unit,
+    onSpeakTts: (targetId: String, text: String) -> Unit,
+    onPauseTts: () -> Unit,
+    onResumeTts: () -> Unit,
+    onStopTts: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
+    ) {
+        Column(modifier = Modifier.padding(AnlaSpacing.Lg)) {
+            Text(
+                text = "Yapay Zekâ Analizi (Gemini)",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onBackground
+            )
+
+            if (result.documentType.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Genel Konu / Belge Türü",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.tertiary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                val topicText = if (result.detectedLanguage.isNotBlank()) {
+                    "${result.documentType} (${result.detectedLanguage})"
+                } else {
+                    result.documentType
+                }
+                Text(
+                    text = topicText,
+                    fontSize = 14.sp,
+                    color = colorScheme.onSurface,
+                    lineHeight = 20.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Sade Türkçe Açıklama",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.tertiary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = result.summary,
+                fontSize = 14.sp,
+                color = colorScheme.onSurface,
+                lineHeight = 21.sp
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            TtsControlSection(
+                label = "Sade Açıklamayı Sesli Dinle",
+                targetId = TurkishTtsController.TARGET_AI_SUMMARY,
+                textToSpeak = result.summary,
+                ttsState = ttsState,
+                onSpeak = {
+                    onSpeakTts(TurkishTtsController.TARGET_AI_SUMMARY, result.summary)
+                },
+                onPause = onPauseTts,
+                onResume = onResumeTts,
+                onStop = onStopTts
+            )
+
+            if (result.keyPoints.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Önemli Noktalar",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.tertiary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                result.keyPoints.forEach { point ->
+                    Text(
+                        text = "• $point",
+                        fontSize = 14.sp,
+                        color = colorScheme.onSurface,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+            }
+
+            if (result.difficultTerms.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Zor Terimler",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.tertiary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                result.difficultTerms.forEach { item ->
+                    Text(
+                        text = "${item.term}: ${item.explanation}",
+                        fontSize = 14.sp,
+                        color = colorScheme.onSurface,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+            }
+
+            if (result.criticalDetails.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Kritik Detaylar",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.tertiary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                result.criticalDetails.forEach { detail ->
+                    Text(
+                        text = "• $detail",
+                        fontSize = 14.sp,
+                        color = colorScheme.onSurface,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+            }
+
+            if (!result.notice.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = result.notice,
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariant,
+                    lineHeight = 18.sp
+                )
+            }
+
+            val hasExportable = result.hasExportableContent()
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val exportText = result.toExportableText(
+                            documentLabel = documentDisplayName,
+                            documentFormatLabel = formattedTypeSummary,
+                            analysisDateLabel = analysisDateLabel
+                        )
+                        onExportPdf(
+                            "anla_ai_analiz",
+                            "Yapay Zekâ Belge Analizi",
+                            exportText
+                        )
+                    },
+                    enabled = hasExportable && !isExportingPdf,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasExportable) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onBackground,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onCopyText(
+                            "ANLA AI Analiz Sonucu",
+                            result.toExportableText(
+                                documentLabel = documentDisplayName,
+                                documentFormatLabel = formattedTypeSummary,
+                                analysisDateLabel = analysisDateLabel
+                            ),
+                            "AI analiz sonucu panoya kopyalandı.",
+                            "Kopyalanacak analiz sonucu bulunamadı."
+                        )
+                    },
+                    enabled = hasExportable,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(AnlaCorners.Sm),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasExportable) colorScheme.outline else colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Analizi Kopyala",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onBackground,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
     }
 }
