@@ -101,7 +101,7 @@ describe("8. LiveGeminiProvider Hazırlık ve Fail-Closed Güvenlik Testleri (S�
           operationId: "op_live_nokey_001",
           operationType: "DOCUMENT_ANALYSIS",
           text: "Sentetik test metni",
-          model: "gemini-2.5-flash-lite",
+          model: "gemini-3.5-flash-lite",
           maxOutputTokens: 1024,
           thinkingBudgetTokens: 0
         }),
@@ -110,7 +110,7 @@ describe("8. LiveGeminiProvider Hazırlık ve Fail-Closed Güvenlik Testleri (S�
     assert.equal(fetchCalls, 0);
   });
 
-  it("Anahtarı yalnızca x-goog-api-key başlığında gönderir, metni izole eder ve usageMetadata ayrıştırır", async () => {
+  it("Anahtarı yalnızca x-goog-api-key başlığında gönderir, Gemini 3.5 thinkingLevel=minimal kullanır ve usageMetadata ayrıştırır", async () => {
     let capturedUrl = "";
     let capturedHeaders: Record<string, string> = {};
     let capturedBody = "";
@@ -150,14 +150,20 @@ describe("8. LiveGeminiProvider Hazırlık ve Fail-Closed Güvenlik Testleri (S�
       operationId: "op_live_mock_ok_01",
       operationType: "DOCUMENT_ANALYSIS",
       text: "Sentetik sözleşme metni [MASKED_TCKN]",
-      model: "gemini-2.5-flash-lite",
+      model: "gemini-3.5-flash-lite",
       maxOutputTokens: 1024,
       thinkingBudgetTokens: 0
     });
 
     assert.equal(capturedUrl.includes("fake_test_secret_not_real"), false);
+    assert.equal(capturedUrl.includes("gemini-3.5-flash-lite:generateContent"), true);
     assert.equal(capturedHeaders["x-goog-api-key"], "fake_test_secret_not_real");
     assert.equal(capturedBody.includes("<BELGE_METNI>"), true);
+    const parsedBody = JSON.parse(capturedBody) as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string }; temperature?: number };
+    };
+    assert.equal(parsedBody.generationConfig?.thinkingConfig?.thinkingLevel, "minimal");
+    assert.equal(parsedBody.generationConfig?.temperature, undefined);
     assert.equal(result.provider, "LIVE_GEMINI_DEVELOPER_API");
     assert.equal(result.usage?.totalTokenCount, 400);
   });
@@ -170,7 +176,7 @@ describe("8. LiveGeminiProvider Hazırlık ve Fail-Closed Güvenlik Testleri (S�
       operationId: "op_live_err_00001",
       operationType: "DOCUMENT_ANALYSIS" as const,
       text: "Sentetik metin",
-      model: "gemini-2.5-flash-lite",
+      model: "gemini-3.5-flash-lite",
       maxOutputTokens: 1024,
       thinkingBudgetTokens: 0
     };

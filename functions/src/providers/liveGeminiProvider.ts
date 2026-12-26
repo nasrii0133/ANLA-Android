@@ -79,9 +79,21 @@ export class LiveGeminiProvider implements ServerAiProvider {
       });
     }
 
-    const modelName = request.model.trim() || this.config.economicModel;
+    const modelName = request.model.trim() || this.config.primaryModel;
     const endpoint =
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+
+    const isGemini3Family = modelName.startsWith("gemini-3");
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: "application/json",
+      maxOutputTokens: Math.min(request.maxOutputTokens, this.config.maxOutputTokens),
+      thinkingConfig: isGemini3Family
+        ? { thinkingLevel: "minimal" }
+        : { thinkingBudget: Math.max(0, request.thinkingBudgetTokens) }
+    };
+    if (!isGemini3Family) {
+      generationConfig.temperature = 0.2;
+    }
 
     const requestBody = {
       systemInstruction: {
@@ -93,14 +105,7 @@ export class LiveGeminiProvider implements ServerAiProvider {
           parts: [{ text: buildIsolatedUserPrompt(request) }]
         }
       ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        maxOutputTokens: Math.min(request.maxOutputTokens, this.config.maxOutputTokens),
-        temperature: 0.2,
-        thinkingConfig: {
-          thinkingBudget: Math.max(0, request.thinkingBudgetTokens)
-        }
-      }
+      generationConfig
     };
 
     let response: { ok: boolean; status: number; json(): Promise<unknown> };

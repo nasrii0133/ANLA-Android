@@ -64,7 +64,7 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   maxEstimatedDailyCostUsd: 0.25,
   failClosedOnMissingConfig: false,
   primaryModel: "gemini-3.5-flash-lite",
-  economicModel: "gemini-2.5-flash-lite"
+  economicModel: "gemini-3.5-flash-lite"
 };
 
 /**
