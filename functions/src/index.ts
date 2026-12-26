@@ -59,14 +59,34 @@ function readBoundGeminiApiKey(): string | undefined {
   return process.env.GEMINI_API_KEY?.trim() || undefined;
 }
 
-function createGatewayService(): AnalysisGatewayService {
+function createQuotaGatewayService(): AnalysisGatewayService {
   const db = getFirestore();
   const store = new FirestoreReservationStore(db, ACTIVE_RUNTIME_CONFIG);
-  const resolvedApiKey = readBoundGeminiApiKey();
+  // En az yetki ilkesi: getQuotaStatusGateway asla gizli anahtara veya canlı Gemini sağlayıcısına erişmez.
   const provider = createSafeServerProvider({
     config: ACTIVE_RUNTIME_CONFIG,
     projectId: resolveRuntimeProjectId(),
-    liveGeminiEnvFlag: process.env.ANLA_ENABLE_LIVE_GEMINI,
+    liveGeminiEnvFlag: "false",
+    hasConfiguredSecret: false,
+    apiKeyProvider: () => undefined
+  });
+
+  return new AnalysisGatewayService(store, provider, ACTIVE_RUNTIME_CONFIG);
+}
+
+function createAnalyzeGatewayService(): AnalysisGatewayService {
+  const db = getFirestore();
+  const store = new FirestoreReservationStore(db, ACTIVE_RUNTIME_CONFIG);
+  const resolvedApiKey = readBoundGeminiApiKey();
+  // Yalnızca analyzeDocumentGateway üretimde Secret Manager GEMINI_API_KEY ile canlı sağlayıcıyı kullanır;
+  // yine de Firestore systemConfig/aiControl (fail-closed) + App Check + Auth + Kota + Privacy Shield zorunludur.
+  const effectiveLiveFlag = IS_SAFE_LOCAL_DEMO_EMULATOR
+    ? "false"
+    : (process.env.ANLA_ENABLE_LIVE_GEMINI ?? "true");
+  const provider = createSafeServerProvider({
+    config: ACTIVE_RUNTIME_CONFIG,
+    projectId: resolveRuntimeProjectId(),
+    liveGeminiEnvFlag: effectiveLiveFlag,
     hasConfiguredSecret: Boolean(resolvedApiKey),
     apiKeyProvider: () => readBoundGeminiApiKey()
   });
@@ -92,17 +112,15 @@ const CALLABLE_OPTIONS = {
 
 const ANALYZE_CALLABLE_OPTIONS = {
   ...CALLABLE_OPTIONS,
-  // Secret Manager anahtarı yalnızca ANLA_ENABLE_LIVE_GEMINI=true ile canlı geçişte bağlanır;
-  // anahtar henüz oluşturulmamışken mevcut AI-kapalı dağıtımı bozmaz.
-  ...(process.env.ANLA_ENABLE_LIVE_GEMINI === "true" && !IS_SAFE_LOCAL_DEMO_EMULATOR
-    ? { secrets: [GEMINI_API_KEY_SECRET] }
-    : {})
+  // Google Cloud Secret Manager GEMINI_API_KEY bağlamı yalnızca analyzeDocumentGateway için tanımlıdır
+  // (getQuotaStatusGateway gizli anahtara erişmez; demo-anla-local emülatöründe bağlı değildir).
+  ...(IS_SAFE_LOCAL_DEMO_EMULATOR ? {} : { secrets: [GEMINI_API_KEY_SECRET] })
 };
 
 export const getQuotaStatusGateway = onCall(CALLABLE_OPTIONS, async (request) => {
   const uid = request.auth?.uid ?? "";
   const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
-  const service = createGatewayService();
+  const service = createQuotaGatewayService();
 
   try {
     return await service.getQuotaStatus({ uid, appCheckVerified });
@@ -122,7 +140,7 @@ export const getQuotaStatusGateway = onCall(CALLABLE_OPTIONS, async (request) =>
 export const analyzeDocumentGateway = onCall(ANALYZE_CALLABLE_OPTIONS, async (request) => {
   const uid = request.auth?.uid ?? "";
   const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
-  const service = createGatewayService();
+  const service = createAnalyzeGatewayService();
   const payload = (request.data ?? {}) as AnalysisRequestPayload;
 
   try {
