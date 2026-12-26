@@ -53,10 +53,12 @@ class InternalGatewayDiagnosticsTest {
         val r1 = runner.runQuotaAndAppCheckTest(isSignedIn = false)
         val r2 = runner.runAiDisabledFailClosedTest()
         val r3 = runner.runPrivilegeSpoofProbeTest()
+        val r4 = runner.runControlledSingleSyntheticAnalysisTest()
 
         assertEquals("INTERNAL_DISABLED", r1.categoryLabel)
         assertEquals("INTERNAL_DISABLED", r2.categoryLabel)
         assertEquals("INTERNAL_DISABLED", r3.categoryLabel)
+        assertEquals("INTERNAL_DISABLED", r4.categoryLabel)
         assertEquals(0, transportCalls)
     }
 
@@ -145,5 +147,65 @@ class InternalGatewayDiagnosticsTest {
         val test7 = test7Runner.runPrivilegeSpoofProbeTest()
         assertEquals(InternalDiagnosticOutcome.EXPECTED_REJECTION, test7.outcome)
         assertEquals("INVALID_REQUEST", test7.categoryLabel)
+
+        // Kontrollü tek sentetik canlı analiz: Privacy Shield maskelemesi ve token/süre özeti
+        var capturedLiveText = ""
+        val liveRunner = InternalGatewayDiagnosticsRunner(
+            internalEnabled = true,
+            isDebugBuild = false,
+            appCheckProviderName = "PLAY_INTEGRITY",
+            gatewayFactory = {
+                FirebaseFunctionsSecureAnalysisGateway(
+                    transport = object : CallableTransport {
+                        override suspend fun call(
+                            functionName: String,
+                            payload: Map<String, Any>,
+                            timeoutMillis: Long
+                        ): Any {
+                            capturedLiveText = payload["text"] as String
+                            return mapOf(
+                                "operationId" to (payload["operationId"] as String),
+                                "status" to "COMPLETED",
+                                "provider" to "LIVE_GEMINI_DEVELOPER_API",
+                                "model" to "gemini-3.5-flash-lite",
+                                "documentFingerprint" to "d".repeat(64),
+                                "reusedExistingResult" to false,
+                                "structuredJson" to """{"summary":"Sentetik kira sözleşmesi özeti [MASKED_TCKN]."}""",
+                                "usage" to mapOf(
+                                    "promptTokenCount" to 210,
+                                    "candidatesTokenCount" to 85,
+                                    "thoughtsTokenCount" to 0,
+                                    "totalTokenCount" to 295
+                                ),
+                                "quotaSnapshot" to mapOf(
+                                    "uid" to "uid_live_1",
+                                    "planTier" to "FREE",
+                                    "subscriptionStatus" to "NONE",
+                                    "entitlementSource" to "SERVER_VERIFIED",
+                                    "freeUniqueDocumentLimit" to 5,
+                                    "consumedUniqueDocuments" to 1,
+                                    "remainingUniqueDocuments" to 4,
+                                    "dailyRequestCount" to 1,
+                                    "dailyRequestLimit" to 20,
+                                    "dailyTokenCount" to 295,
+                                    "dailyTokenLimit" to 100_000,
+                                    "aiEnabled" to true,
+                                    "verifiedAtMs" to 1_766_700_000_000L
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+        )
+        val liveRes = liveRunner.runControlledSingleSyntheticAnalysisTest()
+        assertEquals(InternalDiagnosticOutcome.SUCCESS, liveRes.outcome)
+        assertEquals("LIVE_ANALYSIS_OK", liveRes.categoryLabel)
+        assertTrue(liveRes.summary.contains("gemini-3.5-flash-lite"))
+        assertTrue(liveRes.summary.contains("210/85/295"))
+        assertFalse(capturedLiveText.contains("10000000146"))
+        assertFalse(capturedLiveText.contains("sentetik.test@example.invalid"))
+        assertTrue(capturedLiveText.contains("[MASKED_TCKN]"))
+        assertTrue(capturedLiveText.contains("[MASKED_EMAIL]"))
     }
 }

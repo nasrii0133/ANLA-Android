@@ -711,21 +711,46 @@ describe("6. Production Hardening, Maliyet Tahmini ve Provider Factory Güvenli�
       "DISABLED"
     );
 
-    // Production project ID + env flag + secret olsa bile Faz 5.5'te kilitli
-    const prodProvider = createSafeServerProvider({
+    // Production project ID + flag kapalı -> DISABLED (secret olsa bile!)
+    assert.equal(
+      resolveServerProviderMode({
+        config: CLOSED_TEST_PRODUCTION_CONFIG,
+        projectId: "anla-f9e70",
+        isEmulator: false,
+        liveGeminiEnvFlag: "false",
+        hasConfiguredSecret: true
+      }),
+      "DISABLED"
+    );
+
+    // Production project ID + env flag + secret var -> LIVE_GEMINI_ENABLED
+    // (ancak boş anahtar verilirse fail-closed KILL_SWITCH_ACTIVE fırlatır)
+    assert.equal(
+      resolveServerProviderMode({
+        config: CLOSED_TEST_PRODUCTION_CONFIG,
+        projectId: "anla-f9e70",
+        isEmulator: false,
+        liveGeminiEnvFlag: "true",
+        hasConfiguredSecret: true
+      }),
+      "LIVE_GEMINI_ENABLED"
+    );
+
+    const prodProviderNoKey = createSafeServerProvider({
       config: CLOSED_TEST_PRODUCTION_CONFIG,
       projectId: "anla-f9e70",
       isEmulator: false,
       liveGeminiEnvFlag: "true",
-      hasConfiguredSecret: true
+      hasConfiguredSecret: true,
+      apiKeyProvider: () => undefined
     });
     await assert.rejects(
       () =>
-        prodProvider.generateStructured({
+        prodProviderNoKey.generateStructured({
           operationId: "op_prod_guard_001",
           operationType: "DOCUMENT_ANALYSIS",
           text: "Test",
-          model: "gemini-2.5-flash-lite",
+          model: "gemini-3.5-flash-lite",
           maxOutputTokens: 2048,
           thinkingBudgetTokens: 0
         }),

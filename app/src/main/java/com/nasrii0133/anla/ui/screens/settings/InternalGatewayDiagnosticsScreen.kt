@@ -189,6 +189,23 @@ fun InternalGatewayDiagnosticsScreen(
                 )
             }
 
+            OutlinedButton(
+                onClick = {
+                    executeCheck { runner.runControlledSingleSyntheticAnalysisTest() }
+                },
+                enabled = !snapshot.isRunning,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(AnlaCorners.Sm)
+            ) {
+                Text(
+                    text = "4. Kontrollü Tek Sentetik Canlı Analiz (1 İstek)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
             snapshot.history.forEach { rec ->
                 val statusLabel = when (rec.outcome) {
                     InternalDiagnosticOutcome.SUCCESS -> "BAŞARILI"

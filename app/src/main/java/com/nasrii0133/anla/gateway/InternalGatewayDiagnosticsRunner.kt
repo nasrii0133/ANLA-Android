@@ -7,7 +7,8 @@ import kotlinx.coroutines.CancellationException
 enum class InternalDiagnosticKind(val title: String) {
     QUOTA_AND_APP_CHECK("Kota & App Check (getQuotaStatusGateway)"),
     AI_DISABLED_FAIL_CLOSED("AI Kapalı / Fail-Closed (analyzeDocumentGateway)"),
-    PRIVILEGE_SPOOF_PROBE("Yetki Manipülasyonu Reddi (Test 7)")
+    PRIVILEGE_SPOOF_PROBE("Yetki Manipülasyonu Reddi (Test 7)"),
+    LIVE_SYNTHETIC_ANALYSIS("Kontrollü Tek Sentetik Canlı Analiz (1 İstek)")
 }
 
 enum class InternalDiagnosticOutcome {
@@ -246,6 +247,75 @@ class InternalGatewayDiagnosticsRunner(
         }
     }
 
+    /**
+     * Yalnızca dahili doğrulama için TEK bir sentetik canlı analiz çağrısı gönderir (otomatik tekrar yok).
+     * Metin içindeki sentetik TCKN ve e-posta cihazda Privacy Shield ile maskelenir.
+     */
+    suspend fun runControlledSingleSyntheticAnalysisTest(): InternalDiagnosticRecord {
+        if (!internalEnabled) {
+            return disabledRecord(InternalDiagnosticKind.LIVE_SYNTHETIC_ANALYSIS)
+        }
+        val gateway = gatewayFactory()
+        val startMs = clock()
+        val syntheticRequest = SecureAnalysisRequest(
+            operationId = OperationId.generate("g10live"),
+            operationType = GatewayOperationType.DOCUMENT_ANALYSIS,
+            text = SYNTHETIC_PRIVACY_SHIELD_LIVE_TEXT
+        )
+        return try {
+            when (val res = gateway.analyzeDocument(syntheticRequest)) {
+                is SecureAnalysisResult.Success -> {
+                    val elapsedMs = (clock() - startMs).coerceAtLeast(0L)
+                    val leakedPii = res.structuredJson.contains(SYNTHETIC_TEST_TCKN) ||
+                        res.structuredJson.contains(SYNTHETIC_TEST_EMAIL)
+                    InternalDiagnosticRecord(
+                        kind = InternalDiagnosticKind.LIVE_SYNTHETIC_ANALYSIS,
+                        outcome = if (leakedPii) {
+                            InternalDiagnosticOutcome.FAILURE
+                        } else {
+                            InternalDiagnosticOutcome.SUCCESS
+                        },
+                        categoryLabel = if (leakedPii) "PII_LEAK_DETECTED" else "LIVE_ANALYSIS_OK",
+                        summary = "Canlı analiz tamamlandı (${elapsedMs} ms): provider=${res.provider}, " +
+                            "model=${res.model}, token=${res.usage.promptTokens}/${res.usage.outputTokens}/${res.usage.totalTokens}, " +
+                            "kalan=${res.quotaSnapshot.safeRemainingDocuments}/${res.quotaSnapshot.freeUniqueDocumentLimit}, " +
+                            "privacyShieldOk=${!leakedPii}.",
+                        timestampMillis = clock()
+                    )
+                }
+                is SecureAnalysisResult.Failure -> {
+                    val isDisabled = res.error.category == GatewayErrorCategory.KILL_SWITCH_ACTIVE
+                    InternalDiagnosticRecord(
+                        kind = InternalDiagnosticKind.LIVE_SYNTHETIC_ANALYSIS,
+                        outcome = if (isDisabled) {
+                            InternalDiagnosticOutcome.EXPECTED_REJECTION
+                        } else {
+                            InternalDiagnosticOutcome.FAILURE
+                        },
+                        categoryLabel = res.error.category.name,
+                        summary = if (isDisabled) {
+                            "Sunucu AI sağlayıcısı şu an kapalı (fail-closed, 0 Gemini çağrısı)."
+                        } else {
+                            res.error.userMessage
+                        },
+                        timestampMillis = clock()
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val mapped = FirebaseFunctionsErrorMapper.map(t)
+            InternalDiagnosticRecord(
+                kind = InternalDiagnosticKind.LIVE_SYNTHETIC_ANALYSIS,
+                outcome = InternalDiagnosticOutcome.FAILURE,
+                categoryLabel = mapped.category.name,
+                summary = mapped.userMessage,
+                timestampMillis = clock()
+            )
+        }
+    }
+
     private fun disabledRecord(kind: InternalDiagnosticKind): InternalDiagnosticRecord =
         InternalDiagnosticRecord(
             kind = kind,
@@ -258,6 +328,11 @@ class InternalGatewayDiagnosticsRunner(
     companion object {
         const val SYNTHETIC_NON_PII_PROBE_TEXT: String =
             "ANLA dahili guvenlik dogrulama metni. Kisisel veri veya gercek belge icermez."
+        private const val SYNTHETIC_TEST_TCKN: String = "10000000146"
+        private const val SYNTHETIC_TEST_EMAIL: String = "sentetik.test@example.invalid"
+        const val SYNTHETIC_PRIVACY_SHIELD_LIVE_TEXT: String =
+            "Sentetik Kira Sozlesmesi: Aylik kira bedeli 15.000 TL olup odeme gunu her ayin 15'idir. " +
+                "Kiraci TCKN: $SYNTHETIC_TEST_TCKN, Iletisim: $SYNTHETIC_TEST_EMAIL."
 
         fun maskUid(uid: String?): String? {
             val clean = uid?.trim()?.takeIf { it.isNotEmpty() } ?: return null
