@@ -3,7 +3,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {
-  DEFAULT_COST_GUARD_CONFIG,
+  CLOSED_TEST_PRODUCTION_CONFIG,
   isEmulatorEnvironment,
   isSafeDemoProjectId
 } from "./config/costGuardConfig";
@@ -33,38 +33,48 @@ function resolveRuntimeProjectId(): string | undefined {
 const IS_SAFE_LOCAL_DEMO_EMULATOR =
   isEmulatorEnvironment() && isSafeDemoProjectId(resolveRuntimeProjectId());
 
+// Üretimde (anla-f9e70) HER ZAMAN CLOSED_TEST_PRODUCTION_CONFIG (minInstances=0, maxInstances=5,
+// concurrency=10, failClosedOnMissingConfig=true) uygulanır.
+// Yalnızca izole demo-anla-local emülatöründe boş seed ile kolay test için failClosedOnMissingConfig gevşetilir.
+const ACTIVE_RUNTIME_CONFIG = IS_SAFE_LOCAL_DEMO_EMULATOR
+  ? {
+      ...CLOSED_TEST_PRODUCTION_CONFIG,
+      failClosedOnMissingConfig: false
+    }
+  : CLOSED_TEST_PRODUCTION_CONFIG;
+
 function createGatewayService(): AnalysisGatewayService {
   const db = getFirestore();
-  const store = new FirestoreReservationStore(db, DEFAULT_COST_GUARD_CONFIG);
+  const store = new FirestoreReservationStore(db, ACTIVE_RUNTIME_CONFIG);
   const provider = createSafeServerProvider({
-    config: DEFAULT_COST_GUARD_CONFIG,
+    config: ACTIVE_RUNTIME_CONFIG,
     projectId: resolveRuntimeProjectId(),
     liveGeminiEnvFlag: process.env.ANLA_ENABLE_LIVE_GEMINI,
     hasConfiguredSecret: Boolean(process.env.GEMINI_API_KEY)
   });
 
-  return new AnalysisGatewayService(store, provider, DEFAULT_COST_GUARD_CONFIG);
+  return new AnalysisGatewayService(store, provider, ACTIVE_RUNTIME_CONFIG);
 }
 
 // NOT: Firebase Local Emulator Suite yerel App Check emülatörü sunmadığından,
 // enforceAppCheck üretimde (anla-f9e70) HER ZAMAN true kalır; yalnızca izole
 // demo-anla-local yerel emülatör testlerinde Auth Emulator çağrılarını sınamak için gevşetilir.
 const CALLABLE_OPTIONS = {
-  region: DEFAULT_COST_GUARD_CONFIG.region,
+  region: CLOSED_TEST_PRODUCTION_CONFIG.region,
   enforceAppCheck: IS_SAFE_LOCAL_DEMO_EMULATOR
     ? false
-    : DEFAULT_COST_GUARD_CONFIG.enforceAppCheck,
-  minInstances: DEFAULT_COST_GUARD_CONFIG.minInstances,
-  maxInstances: DEFAULT_COST_GUARD_CONFIG.maxInstances,
-  concurrency: DEFAULT_COST_GUARD_CONFIG.concurrency,
-  timeoutSeconds: DEFAULT_COST_GUARD_CONFIG.timeoutSeconds,
-  memory: DEFAULT_COST_GUARD_CONFIG.memory,
-  cpu: DEFAULT_COST_GUARD_CONFIG.cpu
+    : CLOSED_TEST_PRODUCTION_CONFIG.enforceAppCheck,
+  minInstances: CLOSED_TEST_PRODUCTION_CONFIG.minInstances,
+  maxInstances: CLOSED_TEST_PRODUCTION_CONFIG.maxInstances,
+  concurrency: CLOSED_TEST_PRODUCTION_CONFIG.concurrency,
+  timeoutSeconds: CLOSED_TEST_PRODUCTION_CONFIG.timeoutSeconds,
+  memory: CLOSED_TEST_PRODUCTION_CONFIG.memory,
+  cpu: CLOSED_TEST_PRODUCTION_CONFIG.cpu
 } as const;
 
 export const getQuotaStatusGateway = onCall(CALLABLE_OPTIONS, async (request) => {
   const uid = request.auth?.uid ?? "";
-  const appCheckVerified = Boolean(request.app) || isEmulatorEnvironment();
+  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
   const service = createGatewayService();
 
   try {
@@ -84,7 +94,7 @@ export const getQuotaStatusGateway = onCall(CALLABLE_OPTIONS, async (request) =>
 
 export const analyzeDocumentGateway = onCall(CALLABLE_OPTIONS, async (request) => {
   const uid = request.auth?.uid ?? "";
-  const appCheckVerified = Boolean(request.app) || isEmulatorEnvironment();
+  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
   const service = createGatewayService();
   const payload = (request.data ?? {}) as AnalysisRequestPayload;
 

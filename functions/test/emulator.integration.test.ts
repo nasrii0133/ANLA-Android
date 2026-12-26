@@ -154,30 +154,51 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
     const now = Date.now();
     const cfg = makeConfig({ maxConcurrentPerUser: 1 });
     const store = new FirestoreReservationStore(db, cfg);
-    // Gerçek in-flight çakışmayı görmek için provider süresi Firestore transaction retry aralığından uzun tutulur
-    const provider = new MockGeminiProvider("SUCCESS", 2_200);
-    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+    // Deterministik in-flight çakışma: 1. istek Firestore rezervasyonunu aldıktan sonra bekletilir,
+    // 2. istek aktif rezervasyon varken gelip RATE_LIMITED alır.
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstEntered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    const gatedProvider = new MockGeminiProvider("SUCCESS", 0);
+    const origGen = gatedProvider.generateStructured.bind(gatedProvider);
+    gatedProvider.generateStructured = async (req) => {
+      firstEntered();
+      await gate;
+      return origGen(req);
+    };
+
+    const service = new AnalysisGatewayService(store, gatedProvider, cfg, () => now);
     const auth = { uid: "race_same_2", appCheckVerified: true };
 
-    const twoResults = await Promise.allSettled([
-      service.analyzeDocument(auth, {
-        operationId: "op_race_same_2_a1",
-        operationType: "DOCUMENT_ANALYSIS",
-        text: "Aynı belge eşzamanlı 2 istek metni"
-      }),
-      service.analyzeDocument(auth, {
-        operationId: "op_race_same_2_b2",
-        operationType: "DOCUMENT_ANALYSIS",
-        text: "Aynı belge eşzamanlı 2 istek metni"
-      })
-    ]);
-    assert.equal(twoResults.filter((r) => r.status === "fulfilled").length, 1);
-    assert.equal(twoResults.filter((r) => r.status === "rejected").length, 1);
+    const p1 = service.analyzeDocument(auth, {
+      operationId: "op_race_same_2_a1",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Aynı belge eşzamanlı 2 istek metni"
+    });
+    await enteredPromise;
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(auth, {
+          operationId: "op_race_same_2_b2",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Aynı belge eşzamanlı 2 istek metni"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "RATE_LIMITED"
+    );
+    releaseFirst();
+    const ok1 = await p1;
+    assert.equal(ok1.status, "COMPLETED");
     assert.equal((await service.getQuotaStatus(auth)).consumedUniqueDocuments, 1);
 
     // Aynı belge için eşzamanlı 10 istek (Firestore retry serileştirmesi olsa bile benzersiz belge hakkı YALNIZCA 1!)
     const auth10 = { uid: "race_same_10", appCheckVerified: true };
-    const provider10 = new MockGeminiProvider("SUCCESS", 2_200);
+    const provider10 = new MockGeminiProvider("SUCCESS", 40);
     const service10 = new AnalysisGatewayService(store, provider10, cfg, () => now);
     const tenResults = await Promise.allSettled(
       Array.from({ length: 10 }, (_, idx) =>
@@ -199,23 +220,45 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
     const now = Date.now();
     const cfg = makeConfig({ maxConcurrentPerUser: 1 });
     const store = new FirestoreReservationStore(db, cfg);
-    const provider = new MockGeminiProvider("SUCCESS", 2_200);
-    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstEntered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    const gatedProvider = new MockGeminiProvider("SUCCESS", 0);
+    const origGen = gatedProvider.generateStructured.bind(gatedProvider);
+    gatedProvider.generateStructured = async (req) => {
+      firstEntered();
+      await gate;
+      return origGen(req);
+    };
+
+    const service = new AnalysisGatewayService(store, gatedProvider, cfg, () => now);
     const auth = { uid: "race_diff_2", appCheckVerified: true };
 
-    const twoDiff = await Promise.allSettled([
-      service.analyzeDocument(auth, {
-        operationId: "op_race_diff_2_a1",
-        operationType: "DOCUMENT_ANALYSIS",
-        text: "Farklı belge A"
-      }),
-      service.analyzeDocument(auth, {
-        operationId: "op_race_diff_2_b2",
-        operationType: "DOCUMENT_ANALYSIS",
-        text: "Farklı belge B"
-      })
-    ]);
-    assert.equal(twoDiff.filter((r) => r.status === "fulfilled").length, 1);
+    const p1 = service.analyzeDocument(auth, {
+      operationId: "op_race_diff_2_a1",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Farklı belge A"
+    });
+    await enteredPromise;
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(auth, {
+          operationId: "op_race_diff_2_b2",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Farklı belge B"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "RATE_LIMITED"
+    );
+    releaseFirst();
+    const ok1 = await p1;
+    assert.equal(ok1.status, "COMPLETED");
     assert.equal((await service.getQuotaStatus(auth)).consumedUniqueDocuments, 1);
 
     // 10 farklı belge eşzamanlı -> Firestore transaction retry'ları serileştirse bile EN FAZLA 5 belge tüketilebilir!
