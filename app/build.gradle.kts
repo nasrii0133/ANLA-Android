@@ -19,6 +19,16 @@ android {
         versionCode = 3
         versionName = "1.0.2"
 
+        val enableInternalServerGateway = providers
+            .gradleProperty("anlaInternalServerGateway")
+            .map { it.equals("true", ignoreCase = true) }
+            .getOrElse(false)
+        buildConfigField(
+            "boolean",
+            "ENABLE_INTERNAL_SERVER_GATEWAY",
+            enableInternalServerGateway.toString()
+        )
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -78,6 +88,7 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.ai)
+    implementation(libs.firebase.functions)
     implementation(libs.firebase.appcheck)
     debugImplementation(libs.firebase.appcheck.debug)
     releaseImplementation(libs.firebase.appcheck.playintegrity)

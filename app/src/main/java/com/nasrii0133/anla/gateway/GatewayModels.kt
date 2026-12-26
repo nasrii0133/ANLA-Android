@@ -140,8 +140,29 @@ data class SecureAnalysisRequest(
     val secondaryText: String? = null,
     val question: String? = null,
     val clientDocumentHash: String? = null,
-    val locale: String = "tr-TR"
+    val locale: String = "tr-TR",
+    val documentGroupId: String? = null,
+    val chunkIndex: Int? = null,
+    val totalChunks: Int? = null,
+    val isFinalSynthesis: Boolean? = null
 )
+
+sealed interface GatewayQuotaResult {
+    data class Success(val snapshot: RemoteQuotaSnapshot) : GatewayQuotaResult
+    data class Failure(val error: GatewayError) : GatewayQuotaResult
+}
+
+sealed interface GatewayCallUiState<out T> {
+    data object Idle : GatewayCallUiState<Nothing>
+    data object Loading : GatewayCallUiState<Nothing>
+    data class Success<T>(val data: T) : GatewayCallUiState<T>
+    data class Error(val error: GatewayError) : GatewayCallUiState<Nothing>
+}
+
+class GatewayCallException(
+    val error: GatewayError,
+    cause: Throwable? = null
+) : Exception(error.userMessage, cause)
 
 sealed interface SecureAnalysisResult {
     data class Success(

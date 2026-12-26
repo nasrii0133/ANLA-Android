@@ -1,0 +1,182 @@
+package com.nasrii0133.anla.gateway
+
+import com.google.firebase.FirebaseApp
+import com.google.firebase.functions.FirebaseFunctions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Cloud Functions callable çağrı soyutlaması (JVM birim testleri ve gerçek Firebase SDK ayrımı).
+ */
+interface CallableTransport {
+    suspend fun call(
+        functionName: String,
+        payload: Map<String, Any>,
+        timeoutMillis: Long
+    ): Any?
+}
+
+/**
+ * Gerçek Firebase Functions Android SDK taşıyıcısı.
+ *
+ * - Bölgeyi açıkça `config.region` (`europe-west1`) olarak bağlar.
+ * - Firebase Auth ID token ve Firebase App Check (Release'de Play Integrity, Debug'da Debug)
+ *   tokenları Firebase SDK tarafından otomatik eklenir; manuel token okuma/loglama yapılmaz.
+ * - Emulator yönlendirmesi YALNIZCA `isDebugBuild == true` VE `config.isEmulatorConfigured == true`
+ *   olduğunda aktiftir; Release derlemelerinde kesinlikle kapalıdır.
+ */
+class FirebaseFunctionsCallableTransport(
+    private val config: GatewayEndpointConfig,
+    private val isDebugBuild: Boolean
+) : CallableTransport {
+
+    private val functionsInstance: FirebaseFunctions by lazy {
+        val app = FirebaseApp.getInstance()
+        val instance = FirebaseFunctions.getInstance(app, config.region)
+        if (isDebugBuild && config.isEmulatorConfigured) {
+            val host = requireNotNull(config.emulatorHost)
+            val port = requireNotNull(config.emulatorPort)
+            instance.useEmulator(host, port)
+        }
+        instance
+    }
+
+    override suspend fun call(
+        functionName: String,
+        payload: Map<String, Any>,
+        timeoutMillis: Long
+    ): Any? = withContext(Dispatchers.IO) {
+        val callable = functionsInstance.getHttpsCallable(functionName)
+        callable.setTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
+        val result = callable.call(payload).await()
+        result.getData()
+    }
+}
+
+/**
+ * ANLA gerçek Cloud Functions v2 (`europe-west1`) istemci gateway uygulaması.
+ *
+ * - `getQuotaStatusGateway` ve `analyzeDocumentGateway` callable uç noktalarına bağlanır.
+ * - Belirsiz zaman aşımı veya sert limit hatalarında otomatik tekrar yapmaz.
+ * - İstemci tarafında sunucu kotasını veya premium yetkisini taklit etmez.
+ */
+class FirebaseFunctionsSecureAnalysisGateway(
+    val endpointConfig: GatewayEndpointConfig = GatewayEndpointConfig(
+        mode = AiGatewayMode.PRODUCTION_SERVER,
+        region = GatewayEndpointConfig.DEFAULT_REGION,
+        callableTimeoutMillis = GatewayEndpointConfig.DEFAULT_CALLABLE_TIMEOUT_MS
+    ),
+    private val transport: CallableTransport
+) : SecureAnalysisGateway {
+
+    constructor(
+        endpointConfig: GatewayEndpointConfig,
+        isDebugBuild: Boolean
+    ) : this(
+        endpointConfig = endpointConfig,
+        transport = FirebaseFunctionsCallableTransport(
+            config = endpointConfig,
+            isDebugBuild = isDebugBuild
+        )
+    )
+
+    override suspend fun getQuotaStatus(): RemoteQuotaSnapshot {
+        return when (val result = fetchQuotaStatusResult()) {
+            is GatewayQuotaResult.Success -> result.snapshot
+            is GatewayQuotaResult.Failure -> throw GatewayCallException(result.error)
+        }
+    }
+
+    suspend fun fetchQuotaStatusResult(): GatewayQuotaResult {
+        coroutineContext.ensureActive()
+        return try {
+            val raw = transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_GET_QUOTA_STATUS,
+                payload = emptyMap(),
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            val parsed = GatewayCallableMapper.parseQuotaSnapshot(raw)
+            if (parsed != null) {
+                GatewayQuotaResult.Success(parsed)
+            } else {
+                GatewayQuotaResult.Failure(
+                    GatewayError(
+                        category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                        userMessage = "Sunucu kota yanıtı doğrulanamadı.",
+                        retryable = false
+                    )
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            GatewayQuotaResult.Failure(FirebaseFunctionsErrorMapper.map(t))
+        }
+    }
+
+    override suspend fun analyzeDocument(request: SecureAnalysisRequest): SecureAnalysisResult {
+        coroutineContext.ensureActive()
+
+        if (request.text.isBlank()) {
+            return SecureAnalysisResult.Failure(
+                operationId = request.operationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.INVALID_REQUEST,
+                    userMessage = "Analiz edilecek metin boş olamaz.",
+                    retryable = false
+                )
+            )
+        }
+
+        if (request.operationType == GatewayOperationType.DOCUMENT_COMPARE &&
+            request.secondaryText.isNullOrBlank()
+        ) {
+            return SecureAnalysisResult.Failure(
+                operationId = request.operationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.INVALID_REQUEST,
+                    userMessage = "Karşılaştırma işlemi için ikinci belge metni gereklidir.",
+                    retryable = false
+                )
+            )
+        }
+
+        if (request.operationType == GatewayOperationType.DOCUMENT_RAG &&
+            request.question.isNullOrBlank()
+        ) {
+            return SecureAnalysisResult.Failure(
+                operationId = request.operationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.INVALID_REQUEST,
+                    userMessage = "Belge içi soru-cevap işlemi için soru metni gereklidir.",
+                    retryable = false
+                )
+            )
+        }
+
+        val payload = GatewayCallableMapper.toCallableRequestMap(request)
+        return try {
+            val raw = transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_ANALYZE_DOCUMENT,
+                payload = payload,
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            GatewayCallableMapper.parseAnalysisResult(
+                expectedOperationId = request.operationId,
+                raw = raw
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            SecureAnalysisResult.Failure(
+                operationId = request.operationId,
+                error = FirebaseFunctionsErrorMapper.map(t)
+            )
+        }
+    }
+}
