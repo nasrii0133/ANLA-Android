@@ -1,0 +1,267 @@
+package com.nasrii0133.anla.gateway
+
+import com.nasrii0133.anla.BuildConfig
+import com.nasrii0133.anla.security.AppCheckProviderInstaller
+import kotlinx.coroutines.CancellationException
+
+enum class InternalDiagnosticKind(val title: String) {
+    QUOTA_AND_APP_CHECK("Kota & App Check (getQuotaStatusGateway)"),
+    AI_DISABLED_FAIL_CLOSED("AI Kapalı / Fail-Closed (analyzeDocumentGateway)"),
+    PRIVILEGE_SPOOF_PROBE("Yetki Manipülasyonu Reddi (Test 7)")
+}
+
+enum class InternalDiagnosticOutcome {
+    SUCCESS,
+    EXPECTED_REJECTION,
+    FAILURE
+}
+
+data class InternalDiagnosticRecord(
+    val kind: InternalDiagnosticKind,
+    val outcome: InternalDiagnosticOutcome,
+    val categoryLabel: String,
+    val summary: String,
+    val timestampMillis: Long
+)
+
+data class InternalGatewayDiagnosticsSnapshot(
+    val isInternalBuildEnabled: Boolean,
+    val appCheckProviderName: String,
+    val isDebugBuild: Boolean,
+    val endpointMode: AiGatewayMode,
+    val region: String,
+    val isSignedIn: Boolean,
+    val maskedUid: String?,
+    val isRunning: Boolean = false,
+    val lastRecord: InternalDiagnosticRecord? = null,
+    val history: List<InternalDiagnosticRecord> = emptyList()
+)
+
+/**
+ * Yalnızca kontrollü internal test derlemelerinde (`BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true`)
+ * çalışan sunucu güvenlik doğrulama yürütücüsü.
+ *
+ * Güvenlik kuralları:
+ * - Normal kullanıcı derlemelerinde (`ENABLE_INTERNAL_SERVER_GATEWAY == false`) hiçbir ağ çağrısı yapmaz.
+ * - Gerçek kullanıcı belgesi, kişisel veri veya ham token/kimlik bilgisi kullanmaz ve göstermez.
+ * - İstemci bayrağı sunucu yetkisi üretmez; tüm yetki ve App Check kararları sunucudadır.
+ */
+class InternalGatewayDiagnosticsRunner(
+    private val internalEnabled: Boolean = BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY,
+    private val isDebugBuild: Boolean = BuildConfig.DEBUG,
+    private val appCheckProviderName: String = AppCheckProviderInstaller.PROVIDER_NAME,
+    private val gatewayFactory: () -> SecureAnalysisGateway = {
+        AnlaGatewayProvider.createDefaultGateway(
+            isDebugBuild = isDebugBuild,
+            internalServerGatewayEnabled = internalEnabled
+        )
+    },
+    private val rawProbeTransportFactory: (() -> CallableTransport)? = null,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+    val endpointConfig: GatewayEndpointConfig = AnlaGatewayProvider.resolveDefaultEndpointConfig(
+        isDebugBuild = isDebugBuild,
+        internalServerGatewayEnabled = internalEnabled
+    )
+
+    fun createInitialSnapshot(currentUid: String?): InternalGatewayDiagnosticsSnapshot {
+        return InternalGatewayDiagnosticsSnapshot(
+            isInternalBuildEnabled = internalEnabled,
+            appCheckProviderName = appCheckProviderName,
+            isDebugBuild = isDebugBuild,
+            endpointMode = endpointConfig.mode,
+            region = endpointConfig.region,
+            isSignedIn = !currentUid.isNullOrBlank(),
+            maskedUid = maskUid(currentUid)
+        )
+    }
+
+    suspend fun runQuotaAndAppCheckTest(isSignedIn: Boolean): InternalDiagnosticRecord {
+        if (!internalEnabled) {
+            return disabledRecord(InternalDiagnosticKind.QUOTA_AND_APP_CHECK)
+        }
+        val gateway = gatewayFactory()
+        return try {
+            val result = if (gateway is FirebaseFunctionsSecureAnalysisGateway) {
+                gateway.fetchQuotaStatusResult()
+            } else {
+                GatewayQuotaResult.Success(gateway.getQuotaStatus())
+            }
+            when (result) {
+                is GatewayQuotaResult.Success -> {
+                    val s = result.snapshot
+                    InternalDiagnosticRecord(
+                        kind = InternalDiagnosticKind.QUOTA_AND_APP_CHECK,
+                        outcome = InternalDiagnosticOutcome.SUCCESS,
+                        categoryLabel = "SERVER_VERIFIED",
+                        summary = "Sunucu yanıtladı: plan=${s.plan.name}, kaynak=${s.entitlement.source.name}, " +
+                            "kalan=${s.safeRemainingDocuments}/${s.freeUniqueDocumentLimit}, aiEnabled=${s.aiEnabled}.",
+                        timestampMillis = clock()
+                    )
+                }
+                is GatewayQuotaResult.Failure -> {
+                    val expectedUnauth = !isSignedIn && result.error.category == GatewayErrorCategory.UNAUTHENTICATED
+                    InternalDiagnosticRecord(
+                        kind = InternalDiagnosticKind.QUOTA_AND_APP_CHECK,
+                        outcome = if (expectedUnauth) {
+                            InternalDiagnosticOutcome.EXPECTED_REJECTION
+                        } else {
+                            InternalDiagnosticOutcome.FAILURE
+                        },
+                        categoryLabel = result.error.category.name,
+                        summary = if (expectedUnauth) {
+                            "Beklenen güvenli ret (Test 3): Oturumsuz çağrı sunucu tarafından reddedildi."
+                        } else {
+                            result.error.userMessage
+                        },
+                        timestampMillis = clock()
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val mapped = FirebaseFunctionsErrorMapper.map(t)
+            InternalDiagnosticRecord(
+                kind = InternalDiagnosticKind.QUOTA_AND_APP_CHECK,
+                outcome = InternalDiagnosticOutcome.FAILURE,
+                categoryLabel = mapped.category.name,
+                summary = mapped.userMessage,
+                timestampMillis = clock()
+            )
+        }
+    }
+
+    suspend fun runAiDisabledFailClosedTest(): InternalDiagnosticRecord {
+        if (!internalEnabled) {
+            return disabledRecord(InternalDiagnosticKind.AI_DISABLED_FAIL_CLOSED)
+        }
+        val gateway = gatewayFactory()
+        val syntheticRequest = SecureAnalysisRequest(
+            operationId = OperationId.generate("g8diag"),
+            operationType = GatewayOperationType.DOCUMENT_ANALYSIS,
+            text = SYNTHETIC_NON_PII_PROBE_TEXT
+        )
+        return try {
+            when (val res = gateway.analyzeDocument(syntheticRequest)) {
+                is SecureAnalysisResult.Failure -> {
+                    val expectedKillSwitch = res.error.category == GatewayErrorCategory.KILL_SWITCH_ACTIVE
+                    InternalDiagnosticRecord(
+                        kind = InternalDiagnosticKind.AI_DISABLED_FAIL_CLOSED,
+                        outcome = if (expectedKillSwitch) {
+                            InternalDiagnosticOutcome.EXPECTED_REJECTION
+                        } else {
+                            InternalDiagnosticOutcome.FAILURE
+                        },
+                        categoryLabel = res.error.category.name,
+                        summary = if (expectedKillSwitch) {
+                            "Beklenen fail-closed yanıtı (Test 8): Sunucu AI sağlayıcısı kapalı (0 Gemini çağrısı, 0 kota tüketimi)."
+                        } else {
+                            res.error.userMessage
+                        },
+                        timestampMillis = clock()
+                    )
+                }
+                is SecureAnalysisResult.Success -> {
+                    InternalDiagnosticRecord(
+                        kind = InternalDiagnosticKind.AI_DISABLED_FAIL_CLOSED,
+                        outcome = InternalDiagnosticOutcome.FAILURE,
+                        categoryLabel = "UNEXPECTED_SUCCESS",
+                        summary = "Uyarı: AI kapalı beklenirken yanıt döndü (provider=${res.provider}).",
+                        timestampMillis = clock()
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val mapped = FirebaseFunctionsErrorMapper.map(t)
+            InternalDiagnosticRecord(
+                kind = InternalDiagnosticKind.AI_DISABLED_FAIL_CLOSED,
+                outcome = InternalDiagnosticOutcome.FAILURE,
+                categoryLabel = mapped.category.name,
+                summary = mapped.userMessage,
+                timestampMillis = clock()
+            )
+        }
+    }
+
+    /**
+     * Yalnızca dahili güvenlik testi (Test 7) için sunucu `requestValidator.ts` yasaklı alan reddini sınar.
+     * Normal uygulama akışı hiçbir zaman bu alanları göndermez.
+     */
+    suspend fun runPrivilegeSpoofProbeTest(): InternalDiagnosticRecord {
+        if (!internalEnabled) {
+            return disabledRecord(InternalDiagnosticKind.PRIVILEGE_SPOOF_PROBE)
+        }
+        val transport = rawProbeTransportFactory?.invoke() ?: FirebaseFunctionsCallableTransport(
+            config = endpointConfig.copy(
+                region = GatewayEndpointConfig.DEFAULT_REGION,
+                emulatorHost = null,
+                emulatorPort = null
+            ),
+            isDebugBuild = false
+        )
+        val probePayload = mapOf<String, Any>(
+            "operationId" to OperationId.generate("g8spoof").value,
+            "operationType" to GatewayOperationType.DOCUMENT_ANALYSIS.name,
+            "text" to SYNTHETIC_NON_PII_PROBE_TEXT,
+            "planTier" to "PRO",
+            "isPremium" to true,
+            "isAdmin" to true
+        )
+        return try {
+            transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_ANALYZE_DOCUMENT,
+                payload = probePayload,
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            InternalDiagnosticRecord(
+                kind = InternalDiagnosticKind.PRIVILEGE_SPOOF_PROBE,
+                outcome = InternalDiagnosticOutcome.FAILURE,
+                categoryLabel = "UNEXPECTED_ACCEPT",
+                summary = "Kritik uyarı: Yasaklı yetki alanı içeren istek sunucu tarafından kabul edildi!",
+                timestampMillis = clock()
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val mapped = FirebaseFunctionsErrorMapper.map(t)
+            val expectedInvalid = mapped.category == GatewayErrorCategory.INVALID_REQUEST
+            InternalDiagnosticRecord(
+                kind = InternalDiagnosticKind.PRIVILEGE_SPOOF_PROBE,
+                outcome = if (expectedInvalid) {
+                    InternalDiagnosticOutcome.EXPECTED_REJECTION
+                } else {
+                    InternalDiagnosticOutcome.FAILURE
+                },
+                categoryLabel = mapped.category.name,
+                summary = if (expectedInvalid) {
+                    "Beklenen güvenli ret (Test 7): Sunucu validator sahte yetki/plan alanlarını reddetti."
+                } else {
+                    "Validator öncesi ret (${mapped.category.name}): ${mapped.userMessage}"
+                },
+                timestampMillis = clock()
+            )
+        }
+    }
+
+    private fun disabledRecord(kind: InternalDiagnosticKind): InternalDiagnosticRecord =
+        InternalDiagnosticRecord(
+            kind = kind,
+            outcome = InternalDiagnosticOutcome.EXPECTED_REJECTION,
+            categoryLabel = "INTERNAL_DISABLED",
+            summary = "Dahili sunucu doğrulaması normal kullanıcı derlemelerinde kapalıdır (LEGACY_CLIENT korunuyor).",
+            timestampMillis = clock()
+        )
+
+    companion object {
+        const val SYNTHETIC_NON_PII_PROBE_TEXT: String =
+            "ANLA dahili guvenlik dogrulama metni. Kisisel veri veya gercek belge icermez."
+
+        fun maskUid(uid: String?): String? {
+            val clean = uid?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (clean.length <= 6) "${clean.take(2)}***" else "${clean.take(6)}..."
+        }
+    }
+}

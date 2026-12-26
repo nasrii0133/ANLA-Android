@@ -11,7 +11,7 @@
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
     "build": "tsc",
     "build:watch": "tsc --watch",
-    "test": "npm run build && node --test lib/test/gateway.unit.test.js",
+    "test": "npm run build && node --test lib/test/gateway.unit.test.js lib/test/privacyAndLiveProvider.unit.test.js",
     "test:rules": "npm run build && node --test lib/test/firestore.rules.test.js",
     "test:emulator": "npm run build && node --test lib/test/firestore.rules.test.js lib/test/emulator.integration.test.js",
     "security:scan": "node scripts/secretScan.mjs",

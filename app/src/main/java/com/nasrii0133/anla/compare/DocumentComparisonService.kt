@@ -7,6 +7,7 @@ import com.nasrii0133.anla.analysis.AiTextGenerator
 import com.nasrii0133.anla.analysis.AnalysisErrorType
 import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
+import com.nasrii0133.anla.privacy.PrivacyShieldSanitizer
 import com.nasrii0133.anla.rag.DocumentChunk
 import com.nasrii0133.anla.rag.DocumentChunker
 import com.nasrii0133.anla.rag.LocalRagRetriever
@@ -33,8 +34,15 @@ class DocumentComparisonService(
             )
         }
 
-        val doc1Chunks = DocumentChunker.chunkDocument(doc1Clean)
-        val doc2Chunks = DocumentChunker.chunkDocument(doc2Clean)
+        val shield1 = PrivacyShieldSanitizer.sanitize(doc1Clean)
+        val shield2 = PrivacyShieldSanitizer.sanitize(doc2Clean)
+        val privacyNotice = listOfNotNull(
+            shield1.buildUserNotice(),
+            shield2.buildUserNotice()
+        ).distinct().joinToString(" ").takeIf { it.isNotBlank() }
+
+        val doc1Chunks = DocumentChunker.chunkDocument(shield1.sanitizedText)
+        val doc2Chunks = DocumentChunker.chunkDocument(shield2.sanitizedText)
 
         val selectedDoc1 = LocalRagRetriever.selectRepresentativeChunks(
             chunks = doc1Chunks,
@@ -72,9 +80,17 @@ class DocumentComparisonService(
                     finishReason = rawResult.finishReason,
                     promptBlockReason = rawResult.promptBlockReason
                 )
-                if (parsed is DocumentComparisonOutcome.Success && wasTrimmed) {
-                    val trimNote = "Belgeler uzun olduğu için tarih, ücret, yükümlülük ve ana hükümleri içeren öncelikli bölümler karşılaştırıldı."
-                    val combinedNotice = listOfNotNull(parsed.result.notice, trimNote).joinToString(" ")
+                if (parsed is DocumentComparisonOutcome.Success && (wasTrimmed || privacyNotice != null)) {
+                    val trimNote = if (wasTrimmed) {
+                        "Belgeler uzun olduğu için tarih, ücret, yükümlülük ve ana hükümleri içeren öncelikli bölümler karşılaştırıldı."
+                    } else {
+                        null
+                    }
+                    val combinedNotice = listOfNotNull(
+                        parsed.result.notice,
+                        trimNote,
+                        privacyNotice
+                    ).joinToString(" ")
                     DocumentComparisonOutcome.Success(
                         parsed.result.copy(notice = combinedNotice)
                     )

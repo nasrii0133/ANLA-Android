@@ -7,6 +7,7 @@ import com.nasrii0133.anla.analysis.AiTextGenerator
 import com.nasrii0133.anla.analysis.AnalysisErrorType
 import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
+import com.nasrii0133.anla.privacy.PrivacyShieldSanitizer
 
 class DocumentQaService(
     private val aiGenerator: AiTextGenerator = FirebaseAiTextGenerator(),
@@ -35,10 +36,16 @@ class DocumentQaService(
             )
         }
 
-        val allChunks = DocumentChunker.chunkDocument(cleanedDocument)
+        val sanitizedDoc = PrivacyShieldSanitizer.sanitize(cleanedDocument).sanitizedText
+        val sanitizedQuestion = PrivacyShieldSanitizer.sanitize(cleanedQuestion).sanitizedText
+        val sanitizedHistory = recentHistory.map { msg ->
+            msg.copy(text = PrivacyShieldSanitizer.sanitize(msg.text).sanitizedText)
+        }
+
+        val allChunks = DocumentChunker.chunkDocument(sanitizedDoc)
         val retrieved = LocalRagRetriever.retrieveRelevantChunks(
             chunks = allChunks,
-            question = cleanedQuestion,
+            question = sanitizedQuestion,
             maxChunks = LocalRagRetriever.DEFAULT_MAX_CHUNKS,
             maxContextChars = LocalRagRetriever.DEFAULT_MAX_CONTEXT_CHARS
         )
@@ -53,8 +60,8 @@ class DocumentQaService(
         val userPrompt = buildUserPrompt(
             retrievedChunks = retrieved,
             totalChunkCount = allChunks.size,
-            question = cleanedQuestion,
-            recentHistory = recentHistory
+            question = sanitizedQuestion,
+            recentHistory = sanitizedHistory
         )
 
         val request = AiGenerationRequest(

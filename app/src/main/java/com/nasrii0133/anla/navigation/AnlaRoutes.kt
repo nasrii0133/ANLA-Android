@@ -16,6 +16,7 @@ object AnlaRoutes {
     fun historyDetail(historyId: Long): String = "history_detail/$historyId"
     const val COMPARISON = "comparison"
     const val SETTINGS = "settings"
+    const val INTERNAL_GATEWAY_DIAGNOSTICS = "internal_gateway_diagnostics"
     const val PRIVACY = "privacy"
     const val PREMIUM = "premium"
     const val LOGIN = "login"

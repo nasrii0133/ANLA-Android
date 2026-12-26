@@ -56,6 +56,7 @@ fun SettingsScreen(
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onClearAllHistory: () -> Unit = {},
     onOpenPrivacyPolicy: () -> Unit,
+    onOpenInternalGatewayDiagnostics: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -274,6 +275,48 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.primary
                         )
+                    }
+                }
+            }
+
+            if (BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY && onOpenInternalGatewayDiagnostics != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AnlaCorners.Md),
+                    colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(AnlaSpacing.Lg),
+                        verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+                    ) {
+                        Text(
+                            text = "Dahili Sunucu Doğrulama (Internal Test)",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Yalnızca dahili test derlemesinde görünür. Play Integrity, Auth ve Cloud Functions güvenlik kontrollerini sentetik testlerle doğrular.",
+                            fontSize = 12.sp,
+                            color = colorScheme.onSurfaceVariant,
+                            lineHeight = 18.sp
+                        )
+                        OutlinedButton(
+                            onClick = onOpenInternalGatewayDiagnostics,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(AnlaCorners.Sm)
+                        ) {
+                            Text(
+                                text = "Gateway Doğrulama Ekranını Aç",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }

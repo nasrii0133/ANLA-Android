@@ -2,6 +2,7 @@ package com.nasrii0133.anla.gateway
 
 import com.google.firebase.FirebaseApp
 import com.google.firebase.functions.FirebaseFunctions
+import com.nasrii0133.anla.privacy.PrivacyShieldSanitizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -159,7 +160,13 @@ class FirebaseFunctionsSecureAnalysisGateway(
             )
         }
 
-        val payload = GatewayCallableMapper.toCallableRequestMap(request)
+        val sanitizedRequest = request.copy(
+            text = PrivacyShieldSanitizer.sanitize(request.text).sanitizedText,
+            secondaryText = request.secondaryText?.let { PrivacyShieldSanitizer.sanitize(it).sanitizedText },
+            question = request.question?.let { PrivacyShieldSanitizer.sanitize(it).sanitizedText }
+        )
+
+        val payload = GatewayCallableMapper.toCallableRequestMap(sanitizedRequest)
         return try {
             val raw = transport.call(
                 functionName = GatewayCallableMapper.CALLABLE_ANALYZE_DOCUMENT,

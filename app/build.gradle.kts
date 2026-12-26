@@ -16,13 +16,24 @@ android {
         applicationId = "com.nasrii0133.anla"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
-
         val enableInternalServerGateway = providers
             .gradleProperty("anlaInternalServerGateway")
             .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
+        val internalVersionCodeOverride = if (enableInternalServerGateway) {
+            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()
+        } else {
+            null
+        }
+        val internalVersionNameOverride = if (enableInternalServerGateway) {
+            providers.gradleProperty("anlaInternalVersionName").orNull?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        versionCode = internalVersionCodeOverride ?: 3
+        versionName = internalVersionNameOverride ?: "1.0.2"
+
         buildConfigField(
             "boolean",
             "ENABLE_INTERNAL_SERVER_GATEWAY",

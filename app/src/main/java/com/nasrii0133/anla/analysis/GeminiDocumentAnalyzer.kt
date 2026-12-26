@@ -1,6 +1,7 @@
 package com.nasrii0133.anla.analysis
 
 import com.google.firebase.ai.type.Schema
+import com.nasrii0133.anla.privacy.PrivacyShieldSanitizer
 
 class GeminiDocumentAnalyzer(
     private val model: String = DEFAULT_MODEL,
@@ -11,21 +12,25 @@ class GeminiDocumentAnalyzer(
     override val source: AnalysisSource = AnalysisSource.GEMINI_AI
 
     override suspend fun analyze(text: String): AnalysisOutcome {
-        val cleanedInput = text.trim()
-        if (cleanedInput.isBlank()) {
+        val rawCleanedInput = text.trim()
+        if (rawCleanedInput.isBlank()) {
             return AnalysisOutcome.Failure(
                 type = AnalysisErrorType.EMPTY_TEXT,
                 message = "Analiz edilecek okunabilir bir metin bulunamadı."
             )
         }
 
-        if (cleanedInput.length > LongDocumentTextSplitter.MAX_TOTAL_ANALYSIS_CHARS) {
+        if (rawCleanedInput.length > LongDocumentTextSplitter.MAX_TOTAL_ANALYSIS_CHARS) {
             return AnalysisOutcome.Failure(
                 type = AnalysisErrorType.UNKNOWN,
                 message = "Belge metni tek seferde yapay zekâ analizi sınırını (${LongDocumentTextSplitter.MAX_TOTAL_ANALYSIS_CHARS} karakter) aşıyor. " +
                     "Metin sessizce kırpılmadı; hızlı özet, belge içi soru-cevap (RAG) ve PDF dışa aktarma özelliklerini kullanabilirsiniz."
             )
         }
+
+        val shieldResult = PrivacyShieldSanitizer.sanitize(rawCleanedInput)
+        val cleanedInput = shieldResult.sanitizedText
+        val privacyNotice = shieldResult.buildUserNotice()
 
         if (cleanedInput.length <= LongDocumentTextSplitter.SINGLE_REQUEST_MAX_CHARS) {
             val singlePrompt = buildString {
@@ -35,7 +40,7 @@ class GeminiDocumentAnalyzer(
                 appendLine(cleanedInput)
                 append("</BELGE_METNI>")
             }
-            return analyzeSinglePrompt(singlePrompt)
+            return attachPrivacyNotice(analyzeSinglePrompt(singlePrompt), privacyNotice)
         }
 
         // Uzun belge stratejisi: paragraf sınırlarında böl, sırayla analiz et ve bütüncül birleştir.
@@ -92,13 +97,26 @@ class GeminiDocumentAnalyzer(
                 val mergedNotice = "Uzun belge (${chunks.size} bölüm) parçalara ayrılarak bütüncül analiz edildi."
                 val combinedNotice = listOfNotNull(
                     finalOutcome.result.notice?.takeIf { it.isNotBlank() },
-                    mergedNotice
+                    mergedNotice,
+                    privacyNotice
                 ).joinToString(" ")
                 AnalysisOutcome.Success(finalOutcome.result.copy(notice = combinedNotice))
             }
 
             is AnalysisOutcome.Failure -> finalOutcome
         }
+    }
+
+    private fun attachPrivacyNotice(
+        outcome: AnalysisOutcome,
+        privacyNotice: String?
+    ): AnalysisOutcome {
+        if (privacyNotice.isNullOrBlank() || outcome !is AnalysisOutcome.Success) return outcome
+        val merged = listOfNotNull(
+            outcome.result.notice?.takeIf { it.isNotBlank() },
+            privacyNotice
+        ).joinToString(" ")
+        return AnalysisOutcome.Success(outcome.result.copy(notice = merged))
     }
 
     private suspend fun analyzeSinglePrompt(promptText: String): AnalysisOutcome {

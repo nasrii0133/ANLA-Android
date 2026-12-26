@@ -3,6 +3,7 @@ import { estimateInputTokens } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import { ReservationStore } from "../operations/reservationService";
 import { ProviderGenerationResult, ServerAiProvider } from "../providers/aiProvider";
+import { sanitizeTextForAiProvider } from "../security/privacyShield";
 import {
   AnalysisOperationType,
   AnalysisRequestPayload,
@@ -98,15 +99,23 @@ export class AnalysisGatewayService {
       };
     }
 
-    // 3. Transaction DIŞINDA AI sağlayıcı çağrısı (timeout + iptal destekli)
+    // 3. Transaction DIŞINDA Privacy Shield savunma katmanı + AI sağlayıcı çağrısı (timeout + iptal destekli)
+    const sanitizedText = sanitizeTextForAiProvider(validated.normalizedText).sanitizedText;
+    const sanitizedSecondaryText = validated.normalizedSecondaryText
+      ? sanitizeTextForAiProvider(validated.normalizedSecondaryText).sanitizedText
+      : undefined;
+    const sanitizedQuestion = validated.normalizedQuestion
+      ? sanitizeTextForAiProvider(validated.normalizedQuestion).sanitizedText
+      : undefined;
+
     try {
       const aiResult = await this.runProviderWithTimeout(
         {
           operationId: validated.operationId,
           operationType: validated.operationType,
-          text: validated.normalizedText,
-          secondaryText: validated.normalizedSecondaryText,
-          question: validated.normalizedQuestion,
+          text: sanitizedText,
+          secondaryText: sanitizedSecondaryText,
+          question: sanitizedQuestion,
           model: this.config.economicModel,
           maxOutputTokens: this.config.maxOutputTokens,
           thinkingBudgetTokens: this.config.thinkingBudgetTokens,

@@ -40,6 +40,8 @@ import com.nasrii0133.anla.ui.screens.documents.HistoryDetailScreen
 import com.nasrii0133.anla.ui.screens.home.HomeScreen
 import com.nasrii0133.anla.ui.screens.profile.ProfileScreen
 import com.nasrii0133.anla.ui.screens.scan.ScanScreen
+import com.nasrii0133.anla.BuildConfig
+import com.nasrii0133.anla.ui.screens.settings.InternalGatewayDiagnosticsScreen
 import com.nasrii0133.anla.ui.screens.settings.SettingsScreen
 import com.nasrii0133.anla.viewmodel.AnlaAppViewModel
 import com.nasrii0133.anla.viewmodel.AnlaUiEvent
@@ -433,8 +435,22 @@ fun AnlaAppNavRoot(
                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onClearAllHistory = { viewModel.confirmClearAllHistory() },
                     onOpenPrivacyPolicy = { openPrivacyPolicyExternal() },
+                    onOpenInternalGatewayDiagnostics = if (BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY) {
+                        { navigateToSingleTop(AnlaRoutes.INTERNAL_GATEWAY_DIAGNOSTICS) }
+                    } else {
+                        null
+                    },
                     onBack = { navController.popBackStack() }
                 )
+            }
+
+            if (BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY) {
+                composable(AnlaRoutes.INTERNAL_GATEWAY_DIAGNOSTICS) {
+                    InternalGatewayDiagnosticsScreen(
+                        currentUid = currentUser?.uid,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
             }
 
             composable(AnlaRoutes.PREMIUM) {
