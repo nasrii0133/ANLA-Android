@@ -479,4 +479,70 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
     const oldOpSnap = await db.collection("userOperations").doc("op_stale_emu_0001").get();
     assert.equal(oldOpSnap.data()?.status, "EXPIRED");
   });
+
+  it("Firestore Emulator üzerinde kontrollü test hesabı izolasyonu ve atomik maxTestDailyRequests=1 yarış koruması çalışır", async () => {
+    const now = Date.now();
+    await db.collection("systemConfig").doc("aiControl").set({
+      aiEnabled: true,
+      freeAnalysisEnabled: false,
+      premiumAnalysisEnabled: false,
+      maintenanceMode: false,
+      maxGlobalDailyRequests: 1,
+      maxGlobalDailyTokens: 20_000,
+      updatedAtMs: now,
+      internalTestOnly: true,
+      allowedTestUids: ["emu_tester_a", "emu_tester_b"],
+      maxTestDailyRequests: 1
+    });
+
+    const cfg = makeConfig({ failClosedOnMissingConfig: true });
+    const store = new FirestoreReservationStore(db, cfg);
+    const provider = new MockGeminiProvider("SUCCESS", 60);
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // 1. Genel kullanıcı reddedilir (0 AI çağrısı)
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "emu_regular_user", appCheckVerified: true },
+          {
+            operationId: "op_emu_iso_reg_01",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Genel kullanıcı belgesi"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+    assert.equal(provider.callCount, 0);
+
+    // 2. İki yetkili test UID eşzamanlı yarıştığında Firestore transaction ile en fazla 1 analiz geçer
+    const [rA, rB] = await Promise.allSettled([
+      service.analyzeDocument(
+        { uid: "emu_tester_a", appCheckVerified: true },
+        {
+          operationId: "op_emu_iso_race_a",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Sentetik test belgesi A"
+        }
+      ),
+      service.analyzeDocument(
+        { uid: "emu_tester_b", appCheckVerified: true },
+        {
+          operationId: "op_emu_iso_race_b",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Sentetik test belgesi B"
+        }
+      )
+    ]);
+
+    const passed = [rA, rB].filter((r) => r.status === "fulfilled");
+    const failed = [rA, rB].filter((r) => r.status === "rejected");
+    assert.equal(passed.length, 1);
+    assert.equal(failed.length, 1);
+    assert.equal(provider.callCount, 1);
+
+    const daySnap = await db.collection("systemUsage").doc(utcDayKey(now)).get();
+    assert.equal(daySnap.data()?.totalRequests, 1);
+    assert.equal(daySnap.data()?.activeReservedRequests, 0);
+  });
 });

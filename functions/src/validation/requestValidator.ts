@@ -11,6 +11,7 @@ import { AnalysisOperationType, AnalysisRequestPayload } from "../shared/types";
 const OPERATION_ID_REGEX = /^[A-Za-z0-9_-]{12,128}$/;
 const DOCUMENT_GROUP_ID_REGEX = /^[a-f0-9]{64}$/i;
 const FORBIDDEN_PRIVILEGE_KEYS = new Set([
+  "uid",
   "planTier",
   "tier",
   "isPremium",
@@ -19,7 +20,14 @@ const FORBIDDEN_PRIVILEGE_KEYS = new Set([
   "quotaOverride",
   "freeUniqueDocumentLimit",
   "role",
-  "isAdmin"
+  "isAdmin",
+  "testAccount",
+  "isTestUser",
+  "isTestAccount",
+  "internalTest",
+  "internalTestOnly",
+  "allowedTestUids",
+  "bypassKillSwitch"
 ]);
 const ALLOWED_TYPES: ReadonlySet<AnalysisOperationType> = new Set([
   "DOCUMENT_ANALYSIS",

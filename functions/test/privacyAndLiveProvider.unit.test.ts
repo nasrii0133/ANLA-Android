@@ -8,6 +8,10 @@ import { ProviderGenerationRequest, ServerAiProvider } from "../src/providers/ai
 import { FetchLike, LiveGeminiProvider } from "../src/providers/liveGeminiProvider";
 import { sanitizeTextForAiProvider } from "../src/security/privacyShield";
 
+import { AnalysisRequestPayload } from "../src/shared/types";
+import { validateAnalysisRequest } from "../src/validation/requestValidator";
+import { MockGeminiProvider } from "../src/providers/aiProvider";
+
 const SYNTHETIC_TCKN = "10000000146";
 const SYNTHETIC_CARD = "4111 1111 1111 1111";
 const SYNTHETIC_IBAN = "TR33 0006 1005 1978 6457 8413 26";
@@ -211,5 +215,247 @@ describe("8. LiveGeminiProvider Hazırlık ve Fail-Closed Güvenlik Testleri (S�
         }),
       (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
     );
+  });
+});
+
+describe("9. Kontrollü Sunucu Test Hesabı İzolasyonu ve Atomik Günlük Limit Testleri (GATE 10)", () => {
+  it("internalTestOnly=true iken yalnızca sunucu doğrulamalı test UID geçer, genel kullanıcılar 0 AI çağrısıyla engellenir ve test hesabı FREE kalır", async () => {
+    const now = 1_766_750_000_000;
+    const cfg = { ...CLOSED_TEST_PRODUCTION_CONFIG };
+    const store = new InMemoryReservationStore(cfg, now);
+    store.aiControl = {
+      aiEnabled: true,
+      freeAnalysisEnabled: false,
+      premiumAnalysisEnabled: false,
+      maintenanceMode: false,
+      maxGlobalDailyRequests: 1,
+      maxGlobalDailyTokens: 10_000,
+      updatedAtMs: now,
+      internalTestOnly: true,
+      allowedTestUids: ["uid_internal_tester_1"],
+      maxTestDailyRequests: 1
+    };
+
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // 1. Genel kullanıcı kota durumunda aiEnabled=false görür ve analiz isteği KILL_SWITCH_ACTIVE ile reddedilir
+    const regularQuota = await service.getQuotaStatus({ uid: "uid_real_user_1", appCheckVerified: true });
+    assert.equal(regularQuota.aiEnabled, false);
+    assert.equal(regularQuota.planTier, "FREE");
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "uid_real_user_1", appCheckVerified: true },
+          {
+            operationId: "op_iso_regular_01",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Genel kullanıcı belgesi"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+    assert.equal(provider.callCount, 0);
+
+    // 2. freeAnalysisEnabled yanlışlıkla true olsa bile internalTestOnly=true iken genel kullanıcı hâlâ engellenir
+    store.aiControl = { ...(store.aiControl as Record<string, unknown>), freeAnalysisEnabled: true };
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "uid_real_user_2", appCheckVerified: true },
+          {
+            operationId: "op_iso_regular_02",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Genel kullanıcı belgesi 2"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+    assert.equal(provider.callCount, 0);
+
+    // 3. Sunucu doğrulamalı test UID aiEnabled=true görür, tek analizi FREE planla tamamlar
+    store.aiControl = { ...(store.aiControl as Record<string, unknown>), freeAnalysisEnabled: false };
+    const testerQuota = await service.getQuotaStatus({ uid: "uid_internal_tester_1", appCheckVerified: true });
+    assert.equal(testerQuota.aiEnabled, true);
+    assert.equal(testerQuota.planTier, "FREE");
+    assert.equal(testerQuota.dailyRequestLimit, 1);
+
+    const okRes = await service.analyzeDocument(
+      { uid: "uid_internal_tester_1", appCheckVerified: true },
+      {
+        operationId: "op_iso_tester_001",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Sentetik test belgesi içeriği"
+      }
+    );
+    assert.equal(okRes.status, "COMPLETED");
+    assert.equal(okRes.quotaSnapshot.planTier, "FREE");
+    assert.equal(provider.callCount, 1);
+
+    // 4. Aynı operationId tekrarı idempotent olarak döner (2. AI çağrısı yok!)
+    const idempRes = await service.analyzeDocument(
+      { uid: "uid_internal_tester_1", appCheckVerified: true },
+      {
+        operationId: "op_iso_tester_001",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Sentetik test belgesi içeriği"
+      }
+    );
+    assert.equal(idempRes.reusedExistingResult, true);
+    assert.equal(provider.callCount, 1);
+
+    // 5. Yeni operationId ile 2. analiz maxTestDailyRequests=1 sınırıyla reddedilir (0 ekstra AI çağrısı)
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "uid_internal_tester_1", appCheckVerified: true },
+          {
+            operationId: "op_iso_tester_002",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "İkinci sentetik test belgesi"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "GLOBAL_LIMIT_EXCEEDED"
+    );
+    assert.equal(provider.callCount, 1);
+  });
+
+  it("İstemcinin gönderdiği test kimliği / spoofing alanları reddedilir ve bozuk test konfigürasyonu fail-closed davranır", async () => {
+    const cfg = CLOSED_TEST_PRODUCTION_CONFIG;
+    for (const spoofKey of [
+      "uid",
+      "testAccount",
+      "isTestUser",
+      "isTestAccount",
+      "internalTest",
+      "internalTestOnly",
+      "allowedTestUids",
+      "bypassKillSwitch"
+    ]) {
+      const payload: Record<string, unknown> = {
+        operationId: "op_spoof_test_1234",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: "Test metni",
+        [spoofKey]: true
+      };
+      assert.throws(
+        () => validateAnalysisRequest("uid_attacker", payload as unknown as AnalysisRequestPayload, cfg),
+        (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
+      );
+    }
+
+    // Bozuk allowedTestUids veya geçersiz internalTestOnly tipleri -> fail-closed (0 AI çağrısı)
+    const now = 1_766_750_000_000;
+    const store = new InMemoryReservationStore(cfg, now);
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    const badConfigs = [
+      {
+        aiEnabled: true,
+        freeAnalysisEnabled: true,
+        premiumAnalysisEnabled: false,
+        maintenanceMode: false,
+        maxGlobalDailyRequests: 10,
+        maxGlobalDailyTokens: 50_000,
+        internalTestOnly: "true",
+        allowedTestUids: ["uid_internal_tester_1"]
+      },
+      {
+        aiEnabled: true,
+        freeAnalysisEnabled: false,
+        premiumAnalysisEnabled: false,
+        maintenanceMode: false,
+        maxGlobalDailyRequests: 10,
+        maxGlobalDailyTokens: 50_000,
+        internalTestOnly: true,
+        allowedTestUids: [12345]
+      },
+      {
+        aiEnabled: true,
+        freeAnalysisEnabled: false,
+        premiumAnalysisEnabled: false,
+        maintenanceMode: false,
+        maxGlobalDailyRequests: 10,
+        maxGlobalDailyTokens: 50_000,
+        internalTestOnly: true,
+        allowedTestUids: ["uid_internal_tester_1"],
+        maxTestDailyRequests: -1
+      },
+      {
+        aiEnabled: true,
+        freeAnalysisEnabled: false,
+        premiumAnalysisEnabled: false,
+        maintenanceMode: false,
+        maxGlobalDailyRequests: 10,
+        maxGlobalDailyTokens: 50_000,
+        internalTestOnly: true,
+        allowedTestUids: []
+      }
+    ];
+
+    for (let i = 0; i < badConfigs.length; i++) {
+      store.aiControl = badConfigs[i];
+      await assert.rejects(
+        () =>
+          service.analyzeDocument(
+            { uid: "uid_internal_tester_1", appCheckVerified: true },
+            {
+              operationId: `op_bad_iso_cfg_0${i}`,
+              operationType: "DOCUMENT_ANALYSIS",
+              text: "Fail closed doğrulama metni"
+            }
+          ),
+        (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+      );
+    }
+    assert.equal(provider.callCount, 0);
+  });
+
+  it("İki farklı test UID eşzamanlı yarıştığında maxTestDailyRequests=1 sınırı atomik rezervasyonla aşılmaz", async () => {
+    const now = 1_766_750_000_000;
+    const cfg = { ...CLOSED_TEST_PRODUCTION_CONFIG };
+    const store = new InMemoryReservationStore(cfg, now);
+    store.aiControl = {
+      aiEnabled: true,
+      freeAnalysisEnabled: false,
+      premiumAnalysisEnabled: false,
+      maintenanceMode: false,
+      maxGlobalDailyRequests: 1,
+      maxGlobalDailyTokens: 10_000,
+      updatedAtMs: now,
+      internalTestOnly: true,
+      allowedTestUids: ["uid_tester_a", "uid_tester_b"],
+      maxTestDailyRequests: 1
+    };
+
+    const slowProvider = new MockGeminiProvider("SUCCESS", 40);
+    const service = new AnalysisGatewayService(store, slowProvider, cfg, () => now);
+
+    const [r1, r2] = await Promise.allSettled([
+      service.analyzeDocument(
+        { uid: "uid_tester_a", appCheckVerified: true },
+        {
+          operationId: "op_race_iso_a0001",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Eşzamanlı test belgesi A"
+        }
+      ),
+      service.analyzeDocument(
+        { uid: "uid_tester_b", appCheckVerified: true },
+        {
+          operationId: "op_race_iso_b0001",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Eşzamanlı test belgesi B"
+        }
+      )
+    ]);
+
+    const fulfilled = [r1, r2].filter((r) => r.status === "fulfilled");
+    const rejected = [r1, r2].filter((r) => r.status === "rejected");
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.equal(slowProvider.callCount, 1);
   });
 });

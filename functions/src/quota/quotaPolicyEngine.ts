@@ -1,4 +1,4 @@
-import { CostGuardConfig } from "../config/costGuardConfig";
+import { CostGuardConfig, isServerVerifiedTestUid } from "../config/costGuardConfig";
 import { utcDayKey, utcMonthKey } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import {
@@ -122,32 +122,59 @@ export function evaluateServerQuotaPolicy(
   }
 
   const effectivePlan = resolveEffectivePlan(entitlement, input.uid, nowMs);
+  const isInternalTestMode = aiControl.internalTestOnly === true;
+  const isAllowedTestAccount = isServerVerifiedTestUid(input.uid, aiControl);
 
-  if (effectivePlan === "FREE" && !aiControl.freeAnalysisEnabled) {
-    throw new GatewayError({
-      code: "KILL_SWITCH_ACTIVE",
-      userMessage: "Ücretsiz yapay zekâ analizi şu anda geçici olarak duraklatılmıştır."
-    });
+  if (isInternalTestMode) {
+    // Kontrollü dahili test izolasyonu: genel kullanıcılar KESİNLİKLE engellenir;
+    // yalnızca sunucu tarafından request.auth.uid ile doğrulanan test hesabı geçebilir.
+    // Test hesabı dahi premium yetkisi kazanmaz (effectivePlan korunur).
+    if (!isAllowedTestAccount) {
+      throw new GatewayError({
+        code: "KILL_SWITCH_ACTIVE",
+        userMessage: "Yapay zekâ analizi şu anda yalnızca kontrollü dahili test kapsamındadır."
+      });
+    }
+    if (effectivePlan !== "FREE" && !aiControl.premiumAnalysisEnabled) {
+      throw new GatewayError({
+        code: "KILL_SWITCH_ACTIVE",
+        userMessage: "Ücretli plan yapay zekâ servisi henüz etkinleştirilmemiştir."
+      });
+    }
+  } else {
+    if (effectivePlan === "FREE" && !aiControl.freeAnalysisEnabled) {
+      throw new GatewayError({
+        code: "KILL_SWITCH_ACTIVE",
+        userMessage: "Ücretsiz yapay zekâ analizi şu anda geçici olarak duraklatılmıştır."
+      });
+    }
+
+    if (effectivePlan !== "FREE" && !aiControl.premiumAnalysisEnabled) {
+      throw new GatewayError({
+        code: "KILL_SWITCH_ACTIVE",
+        userMessage: "Ücretli plan yapay zekâ servisi henüz etkinleştirilmemiştir."
+      });
+    }
   }
 
-  if (effectivePlan !== "FREE" && !aiControl.premiumAnalysisEnabled) {
-    throw new GatewayError({
-      code: "KILL_SWITCH_ACTIVE",
-      userMessage: "Ücretli plan yapay zekâ servisi henüz etkinleştirilmemiştir."
-    });
-  }
+  // 2. Global günlük istek ve token tavanı (aktif rezervasyonlar dahil — yarış durumlarına dayanıklı)
+  const inFlightGlobalRequests = Math.max(0, globalUsage.activeReservedRequests ?? 0);
+  const effectiveGlobalReqLimit = isInternalTestMode
+    ? Math.min(
+        aiControl.maxTestDailyRequests ?? 1,
+        aiControl.maxGlobalDailyRequests,
+        config.maxGlobalDailyRequests
+      )
+    : Math.min(aiControl.maxGlobalDailyRequests, config.maxGlobalDailyRequests);
 
-  // 2. Global günlük istek ve token tavanı
-  const effectiveGlobalReqLimit = Math.min(
-    aiControl.maxGlobalDailyRequests,
-    config.maxGlobalDailyRequests
-  );
-  if (globalUsage.totalRequests >= effectiveGlobalReqLimit) {
+  if (globalUsage.totalRequests + inFlightGlobalRequests >= effectiveGlobalReqLimit) {
     throw new GatewayError({
       code: "GLOBAL_LIMIT_EXCEEDED",
-      userMessage: "Sistem günlük yapay zekâ işlem kapasitesine ulaştı. Lütfen daha sonra tekrar deneyin.",
-      retryable: true,
-      retryAfterSeconds: 3600
+      userMessage: isInternalTestMode
+        ? "Kontrollü dahili test günlük yapay zekâ çağrı sınırına ulaşıldı."
+        : "Sistem günlük yapay zekâ işlem kapasitesine ulaştı. Lütfen daha sonra tekrar deneyin.",
+      retryable: !isInternalTestMode,
+      retryAfterSeconds: isInternalTestMode ? undefined : 3600
     });
   }
 
@@ -187,7 +214,11 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
-  if (normalizedQuota.dailyRequestCount >= config.maxDailyRequestsPerUser) {
+  const effectiveUserDailyReqLimit = isInternalTestMode
+    ? Math.min(aiControl.maxTestDailyRequests ?? 1, config.maxDailyRequestsPerUser)
+    : config.maxDailyRequestsPerUser;
+
+  if (normalizedQuota.dailyRequestCount >= effectiveUserDailyReqLimit) {
     throw new GatewayError({
       code: "RATE_LIMITED",
       userMessage: "Günlük yapay zekâ istek limitinize ulaştınız. Lütfen yarın tekrar deneyin.",

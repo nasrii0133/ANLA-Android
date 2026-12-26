@@ -117,8 +117,28 @@ export function createFailClosedAiControlDoc(nowMs: number): SystemAiControlDoc 
     maintenanceMode: true,
     maxGlobalDailyRequests: 0,
     maxGlobalDailyTokens: 0,
-    updatedAtMs: nowMs
+    updatedAtMs: nowMs,
+    internalTestOnly: false,
+    allowedTestUids: [],
+    maxTestDailyRequests: 0
   };
+}
+
+/**
+ * Sunucu tarafında doğrulanmış Firebase Auth UID'sinin kontrollü dahili test listesinde
+ * olup olmadığını belirler. İstemciden gelen hiçbir alan dikkate alınmaz.
+ */
+export function isServerVerifiedTestUid(
+  uid: string,
+  aiControl: SystemAiControlDoc
+): boolean {
+  const cleanUid = uid.trim();
+  if (!cleanUid) return false;
+  if (aiControl.internalTestOnly !== true) return false;
+  if (!Array.isArray(aiControl.allowedTestUids) || aiControl.allowedTestUids.length === 0) {
+    return false;
+  }
+  return aiControl.allowedTestUids.includes(cleanUid);
 }
 
 /**
@@ -156,6 +176,45 @@ export function parseSystemAiControlSafely(
     return createFailClosedAiControlDoc(nowMs);
   }
 
+  let internalTestOnly: boolean | undefined;
+  if (rec.internalTestOnly !== undefined) {
+    if (typeof rec.internalTestOnly !== "boolean") {
+      return createFailClosedAiControlDoc(nowMs);
+    }
+    internalTestOnly = rec.internalTestOnly;
+  }
+
+  let allowedTestUids: string[] | undefined;
+  if (rec.allowedTestUids !== undefined) {
+    if (!Array.isArray(rec.allowedTestUids) || rec.allowedTestUids.length > 20) {
+      return createFailClosedAiControlDoc(nowMs);
+    }
+    const deduped = new Set<string>();
+    for (const item of rec.allowedTestUids) {
+      if (typeof item !== "string") {
+        return createFailClosedAiControlDoc(nowMs);
+      }
+      const trimmed = item.trim();
+      if (!trimmed || trimmed.length > 128) {
+        return createFailClosedAiControlDoc(nowMs);
+      }
+      deduped.add(trimmed);
+    }
+    allowedTestUids = Array.from(deduped);
+  }
+
+  let maxTestDailyRequests: number | undefined;
+  if (rec.maxTestDailyRequests !== undefined) {
+    if (
+      typeof rec.maxTestDailyRequests !== "number" ||
+      !Number.isFinite(rec.maxTestDailyRequests) ||
+      rec.maxTestDailyRequests < 0
+    ) {
+      return createFailClosedAiControlDoc(nowMs);
+    }
+    maxTestDailyRequests = Math.floor(rec.maxTestDailyRequests);
+  }
+
   return {
     aiEnabled: rec.aiEnabled as boolean,
     freeAnalysisEnabled: rec.freeAnalysisEnabled as boolean,
@@ -166,7 +225,10 @@ export function parseSystemAiControlSafely(
     updatedAtMs:
       typeof rec.updatedAtMs === "number" && Number.isFinite(rec.updatedAtMs)
         ? (rec.updatedAtMs as number)
-        : nowMs
+        : nowMs,
+    ...(internalTestOnly !== undefined ? { internalTestOnly } : {}),
+    ...(allowedTestUids !== undefined ? { allowedTestUids } : {}),
+    ...(maxTestDailyRequests !== undefined ? { maxTestDailyRequests } : {})
   };
 }
 

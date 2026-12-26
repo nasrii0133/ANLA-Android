@@ -2,6 +2,7 @@ import type { Firestore } from "firebase-admin/firestore";
 import {
   CostGuardConfig,
   createDefaultAiControlDoc,
+  isServerVerifiedTestUid,
   parseSystemAiControlSafely
 } from "../config/costGuardConfig";
 import { utcDayKey } from "../cost/tokenBudget";
@@ -79,6 +80,13 @@ function buildQuotaSnapshot(
   nowMs: number
 ): QuotaSnapshotResponse {
   const normalized = normalizeQuotaWindows(quota, nowMs);
+  const aiAvailableForUser =
+    aiControl.aiEnabled &&
+    !aiControl.maintenanceMode &&
+    (aiControl.internalTestOnly === true
+      ? isServerVerifiedTestUid(normalized.uid, aiControl)
+      : true);
+
   return {
     uid: normalized.uid,
     planTier: entitlement.tier,
@@ -91,10 +99,13 @@ function buildQuotaSnapshot(
       normalized.freeUniqueDocumentLimit - normalized.consumedUniqueDocuments
     ),
     dailyRequestCount: normalized.dailyRequestCount,
-    dailyRequestLimit: config.maxDailyRequestsPerUser,
+    dailyRequestLimit:
+      aiControl.internalTestOnly === true
+        ? Math.min(aiControl.maxTestDailyRequests ?? 1, config.maxDailyRequestsPerUser)
+        : config.maxDailyRequestsPerUser,
     dailyTokenCount: normalized.dailyTokenCount,
     dailyTokenLimit: config.maxDailyInputTokensPerUser,
-    aiEnabled: aiControl.aiEnabled && !aiControl.maintenanceMode,
+    aiEnabled: aiAvailableForUser,
     verifiedAtMs: nowMs
   };
 }
@@ -139,6 +150,7 @@ export class InMemoryReservationStore implements ReservationStore {
     const created: SystemUsageDailyDoc = {
       dayKeyUtc: dayKey,
       totalRequests: 0,
+      activeReservedRequests: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
       totalThinkingTokens: 0,
@@ -169,6 +181,15 @@ export class InMemoryReservationStore implements ReservationStore {
             ...q,
             activeOperationsCount: Math.max(0, q.activeOperationsCount - 1),
             lastUpdatedAtMs: nowMs
+          });
+        }
+        const reservedDayKey = utcDayKey(op.reservedAtMs);
+        const dayUsage = this.dailyUsage.get(reservedDayKey);
+        if (dayUsage) {
+          this.dailyUsage.set(reservedDayKey, {
+            ...dayUsage,
+            activeReservedRequests: Math.max(0, (dayUsage.activeReservedRequests ?? 0) - 1),
+            updatedAtMs: nowMs
           });
         }
         recovered += 1;
@@ -277,6 +298,11 @@ export class InMemoryReservationStore implements ReservationStore {
       lastUpdatedAtMs: nowMs
     });
     this.entitlements.set(uid, entitlement);
+    this.dailyUsage.set(globalUsage.dayKeyUtc, {
+      ...globalUsage,
+      activeReservedRequests: (globalUsage.activeReservedRequests ?? 0) + 1,
+      updatedAtMs: nowMs
+    });
 
     return { kind: "RESERVED", operation };
   }
@@ -381,9 +407,24 @@ export class InMemoryReservationStore implements ReservationStore {
     });
 
     const globalUsage = this.getOrCreateGlobalUsage(params.nowMs);
+    const reservedDayKey = utcDayKey(op.reservedAtMs);
+    if (reservedDayKey !== globalUsage.dayKeyUtc) {
+      const prevDayUsage = this.dailyUsage.get(reservedDayKey);
+      if (prevDayUsage) {
+        this.dailyUsage.set(reservedDayKey, {
+          ...prevDayUsage,
+          activeReservedRequests: Math.max(0, (prevDayUsage.activeReservedRequests ?? 0) - 1),
+          updatedAtMs: params.nowMs
+        });
+      }
+    }
     this.dailyUsage.set(globalUsage.dayKeyUtc, {
       ...globalUsage,
       totalRequests: globalUsage.totalRequests + 1,
+      activeReservedRequests:
+        reservedDayKey === globalUsage.dayKeyUtc
+          ? Math.max(0, (globalUsage.activeReservedRequests ?? 0) - 1)
+          : Math.max(0, globalUsage.activeReservedRequests ?? 0),
       totalInputTokens: globalUsage.totalInputTokens + params.usage.promptTokenCount,
       totalOutputTokens: globalUsage.totalOutputTokens + params.usage.candidatesTokenCount,
       totalThinkingTokens: globalUsage.totalThinkingTokens + params.usage.thoughtsTokenCount,
@@ -424,6 +465,16 @@ export class InMemoryReservationStore implements ReservationStore {
         ...quota,
         activeOperationsCount: Math.max(0, quota.activeOperationsCount - 1),
         lastUpdatedAtMs: params.nowMs
+      });
+    }
+
+    const reservedDayKey = utcDayKey(op.reservedAtMs);
+    const dayUsage = this.dailyUsage.get(reservedDayKey);
+    if (dayUsage) {
+      this.dailyUsage.set(reservedDayKey, {
+        ...dayUsage,
+        activeReservedRequests: Math.max(0, (dayUsage.activeReservedRequests ?? 0) - 1),
+        updatedAtMs: params.nowMs
       });
     }
   }
@@ -509,6 +560,7 @@ export class FirestoreReservationStore implements ReservationStore {
         : {
             dayKeyUtc: dayKey,
             totalRequests: 0,
+            activeReservedRequests: 0,
             totalInputTokens: 0,
             totalOutputTokens: 0,
             totalThinkingTokens: 0,
@@ -607,6 +659,11 @@ export class FirestoreReservationStore implements ReservationStore {
       if (!entitlementSnap.exists) {
         tx.set(entitlementRef, entitlement);
       }
+      tx.set(globalUsageRef, {
+        ...globalUsage,
+        activeReservedRequests: (globalUsage.activeReservedRequests ?? 0) + 1,
+        updatedAtMs: nowMs
+      });
 
       return { kind: "RESERVED" as const, operation };
     });
@@ -660,6 +717,13 @@ export class FirestoreReservationStore implements ReservationStore {
         });
       }
       if (params.nowMs >= op.expirationAtMs) {
+        const reservedDayKey = utcDayKey(op.reservedAtMs);
+        const reservedUsageRef =
+          reservedDayKey === dayKey
+            ? globalUsageRef
+            : this.db.collection("systemUsage").doc(reservedDayKey);
+        const reservedUsageSnap =
+          reservedDayKey === dayKey ? globalSnap : await tx.get(reservedUsageRef);
         tx.update(operationRef, {
           status: "EXPIRED",
           completedAtMs: params.nowMs,
@@ -670,6 +734,13 @@ export class FirestoreReservationStore implements ReservationStore {
           tx.update(quotaRef, {
             activeOperationsCount: Math.max(0, q.activeOperationsCount - 1),
             lastUpdatedAtMs: params.nowMs
+          });
+        }
+        if (reservedUsageSnap.exists) {
+          const u = reservedUsageSnap.data() as SystemUsageDailyDoc;
+          tx.update(reservedUsageRef, {
+            activeReservedRequests: Math.max(0, (u.activeReservedRequests ?? 0) - 1),
+            updatedAtMs: params.nowMs
           });
         }
         throw new GatewayError({
@@ -683,7 +754,15 @@ export class FirestoreReservationStore implements ReservationStore {
         .doc(params.uid)
         .collection("items")
         .doc(op.documentFingerprint);
-      const fpSnap = await tx.get(fpRef);
+      const reservedDayKey = utcDayKey(op.reservedAtMs);
+      const reservedUsageRef =
+        reservedDayKey === dayKey
+          ? null
+          : this.db.collection("systemUsage").doc(reservedDayKey);
+      const [fpSnap, prevDayUsageSnap] = await Promise.all([
+        tx.get(fpRef),
+        reservedUsageRef ? tx.get(reservedUsageRef) : Promise.resolve(null)
+      ]);
 
       const quota = quotaSnap.exists
         ? (quotaSnap.data() as UserQuotaDoc)
@@ -741,6 +820,7 @@ export class FirestoreReservationStore implements ReservationStore {
         : {
             dayKeyUtc: dayKey,
             totalRequests: 0,
+            activeReservedRequests: 0,
             totalInputTokens: 0,
             totalOutputTokens: 0,
             totalThinkingTokens: 0,
@@ -759,9 +839,20 @@ export class FirestoreReservationStore implements ReservationStore {
         model: params.model,
         errorCategory: null
       });
+      if (reservedUsageRef && prevDayUsageSnap?.exists) {
+        const prevDayUsage = prevDayUsageSnap.data() as SystemUsageDailyDoc;
+        tx.update(reservedUsageRef, {
+          activeReservedRequests: Math.max(0, (prevDayUsage.activeReservedRequests ?? 0) - 1),
+          updatedAtMs: params.nowMs
+        });
+      }
       tx.set(globalUsageRef, {
         ...prevGlobal,
         totalRequests: prevGlobal.totalRequests + 1,
+        activeReservedRequests:
+          reservedDayKey === dayKey
+            ? Math.max(0, (prevGlobal.activeReservedRequests ?? 0) - 1)
+            : Math.max(0, prevGlobal.activeReservedRequests ?? 0),
         totalInputTokens: prevGlobal.totalInputTokens + params.usage.promptTokenCount,
         totalOutputTokens: prevGlobal.totalOutputTokens + params.usage.candidatesTokenCount,
         totalThinkingTokens:
@@ -800,6 +891,10 @@ export class FirestoreReservationStore implements ReservationStore {
       if (op.uid !== params.uid) return;
       if (op.status !== "RESERVED" && op.status !== "PROCESSING") return;
 
+      const reservedDayKey = utcDayKey(op.reservedAtMs);
+      const reservedUsageRef = this.db.collection("systemUsage").doc(reservedDayKey);
+      const reservedUsageSnap = await tx.get(reservedUsageRef);
+
       tx.update(operationRef, {
         status: params.status,
         completedAtMs: params.nowMs,
@@ -811,6 +906,14 @@ export class FirestoreReservationStore implements ReservationStore {
         tx.update(quotaRef, {
           activeOperationsCount: Math.max(0, quota.activeOperationsCount - 1),
           lastUpdatedAtMs: params.nowMs
+        });
+      }
+
+      if (reservedUsageSnap.exists) {
+        const u = reservedUsageSnap.data() as SystemUsageDailyDoc;
+        tx.update(reservedUsageRef, {
+          activeReservedRequests: Math.max(0, (u.activeReservedRequests ?? 0) - 1),
+          updatedAtMs: params.nowMs
         });
       }
     });

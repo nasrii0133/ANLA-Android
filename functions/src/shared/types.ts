@@ -117,11 +117,21 @@ export interface SystemAiControlDoc {
   maxGlobalDailyRequests: number;
   maxGlobalDailyTokens: number;
   updatedAtMs: number;
+  /**
+   * Kontrollü dahili test izolasyonu (GATE 10):
+   * true olduğunda genel kullanıcılar (freeAnalysisEnabled değerinden bağımsız) engellenir;
+   * yalnızca sunucu tarafından Firebase Auth request.auth.uid ile doğrulanan
+   * allowedTestUids listesindeki hesap(lar) sıkı maxTestDailyRequests sınırıyla analiz yapabilir.
+   */
+  internalTestOnly?: boolean;
+  allowedTestUids?: readonly string[];
+  maxTestDailyRequests?: number;
 }
 
 export interface SystemUsageDailyDoc {
   dayKeyUtc: string;
   totalRequests: number;
+  activeReservedRequests?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalThinkingTokens: number;
