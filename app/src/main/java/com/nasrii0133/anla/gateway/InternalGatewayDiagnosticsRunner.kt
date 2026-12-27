@@ -28,6 +28,8 @@ data class InternalDiagnosticRecord(
 data class InternalGatewayDiagnosticsSnapshot(
     val isInternalBuildEnabled: Boolean,
     val appCheckProviderName: String,
+    val appCheckInstallStatus: String = appCheckProviderName,
+    val signingCertSha256: String? = null,
     val isDebugBuild: Boolean,
     val endpointMode: AiGatewayMode,
     val region: String,
@@ -51,6 +53,7 @@ class InternalGatewayDiagnosticsRunner(
     private val internalEnabled: Boolean = BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY,
     private val isDebugBuild: Boolean = BuildConfig.DEBUG,
     private val appCheckProviderName: String = AppCheckProviderInstaller.PROVIDER_NAME,
+    private val appCheckStatusProvider: () -> String = { AppCheckProviderInstaller.statusSummary() },
     private val gatewayFactory: () -> SecureAnalysisGateway = {
         AnlaGatewayProvider.createDefaultGateway(
             isDebugBuild = isDebugBuild,
@@ -65,10 +68,15 @@ class InternalGatewayDiagnosticsRunner(
         internalServerGatewayEnabled = internalEnabled
     )
 
-    fun createInitialSnapshot(currentUid: String?): InternalGatewayDiagnosticsSnapshot {
+    fun createInitialSnapshot(
+        currentUid: String?,
+        signingCertSha256: String? = null
+    ): InternalGatewayDiagnosticsSnapshot {
         return InternalGatewayDiagnosticsSnapshot(
             isInternalBuildEnabled = internalEnabled,
             appCheckProviderName = appCheckProviderName,
+            appCheckInstallStatus = appCheckStatusProvider(),
+            signingCertSha256 = signingCertSha256,
             isDebugBuild = isDebugBuild,
             endpointMode = endpointConfig.mode,
             region = endpointConfig.region,

@@ -25,12 +25,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.BuildConfig
 import com.nasrii0133.anla.gateway.InternalDiagnosticOutcome
 import com.nasrii0133.anla.gateway.InternalGatewayDiagnosticsRunner
+import com.nasrii0133.anla.security.AppSigningCertFingerprintReader
 import com.nasrii0133.anla.ui.components.AnlaCorners
 import com.nasrii0133.anla.ui.components.AnlaSpacing
 import com.nasrii0133.anla.ui.components.AnlaTopBar
@@ -51,10 +53,19 @@ fun InternalGatewayDiagnosticsScreen(
     }
 
     val colorScheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val runner = remember { InternalGatewayDiagnosticsRunner() }
-    var snapshot by remember(currentUid) {
-        mutableStateOf(runner.createInitialSnapshot(currentUid))
+    val signingCertSha256 = remember(context) {
+        AppSigningCertFingerprintReader.readPrimarySha256(context)
+    }
+    var snapshot by remember(currentUid, signingCertSha256) {
+        mutableStateOf(
+            runner.createInitialSnapshot(
+                currentUid = currentUid,
+                signingCertSha256 = signingCertSha256
+            )
+        )
     }
 
     fun executeCheck(block: suspend () -> com.nasrii0133.anla.gateway.InternalDiagnosticRecord) {
@@ -113,10 +124,18 @@ fun InternalGatewayDiagnosticsScreen(
                         color = colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "App Check Sağlayıcısı: ${snapshot.appCheckProviderName}",
+                        text = "App Check Sağlayıcısı: ${snapshot.appCheckInstallStatus}",
                         fontSize = 13.sp,
                         color = colorScheme.onSurfaceVariant
                     )
+                    if (!snapshot.signingCertSha256.isNullOrBlank()) {
+                        Text(
+                            text = "Yüklü APK İmza SHA-256:\n${snapshot.signingCertSha256}",
+                            fontSize = 11.sp,
+                            color = colorScheme.onSurfaceVariant,
+                            lineHeight = 16.sp
+                        )
+                    }
                     Text(
                         text = if (snapshot.isSignedIn) {
                             "Firebase Auth: Oturum Açık (UID: ${snapshot.maskedUid})"

@@ -33,7 +33,9 @@ interface CallableTransport {
  */
 class FirebaseFunctionsCallableTransport(
     private val config: GatewayEndpointConfig,
-    private val isDebugBuild: Boolean
+    private val isDebugBuild: Boolean,
+    private val appCheckPreflight: AppCheckTokenPreflight? =
+        if (isDebugBuild && config.isEmulatorConfigured) null else FirebaseAppCheckTokenPreflight()
 ) : CallableTransport {
 
     private val functionsInstance: FirebaseFunctions by lazy {
@@ -52,6 +54,9 @@ class FirebaseFunctionsCallableTransport(
         payload: Map<String, Any>,
         timeoutMillis: Long
     ): Any? = withContext(Dispatchers.IO) {
+        if (!(isDebugBuild && config.isEmulatorConfigured)) {
+            appCheckPreflight?.verifyReady(forceRefresh = false)
+        }
         val callable = functionsInstance.getHttpsCallable(functionName)
         callable.setTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
         val result = callable.call(payload).await()

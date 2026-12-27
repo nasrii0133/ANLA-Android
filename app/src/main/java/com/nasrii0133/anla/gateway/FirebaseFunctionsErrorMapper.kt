@@ -23,6 +23,10 @@ object FirebaseFunctionsErrorMapper {
             return throwable.error
         }
 
+        if (throwable is AppCheckPreflightException) {
+            return throwable.gatewayError
+        }
+
         if (throwable is TimeoutCancellationException || hasCause<SocketTimeoutException>(throwable)) {
             return GatewayError(
                 category = GatewayErrorCategory.TIMEOUT,
