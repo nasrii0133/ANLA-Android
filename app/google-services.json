@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "466400795086-67oe7pv7shn1mk5mm10a6374p3io3tt7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.nasrii0133.anla",
+            "certificate_hash": "31410bb22381943c51dcf60c3a76b2a31c49229e"
+          }
+        },
+        {
           "client_id": "466400795086-est2sue61ualdvcr79em9se54jt2v064.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {

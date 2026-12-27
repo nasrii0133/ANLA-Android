@@ -67,7 +67,7 @@ object GoogleSignInErrorClassifier {
                 lowerMsg.contains("reauth failed") ||
                 lowerMsg.contains("misconfigured") -> {
                 "Google ile giriş yapılandırması doğrulanamadı (OAuth/imza eşleşmesi). " +
-                    "Lütfen daha sonra tekrar deneyin veya e-posta ile devam edin." to CODE_OAUTH_CONFIG
+                    "Lütfen daha sonra tekrar deneyin veya e-posta ile devam edin. [$CODE_OAUTH_CONFIG]" to CODE_OAUTH_CONFIG
             }
 
             lowerMsg.contains("cancel") || lowerMsg.contains("dismiss") -> {

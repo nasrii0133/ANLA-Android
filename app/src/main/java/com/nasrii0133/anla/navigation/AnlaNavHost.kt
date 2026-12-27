@@ -46,7 +46,8 @@ import com.nasrii0133.anla.ui.screens.settings.SettingsScreen
 import com.nasrii0133.anla.viewmodel.AnlaAppViewModel
 import com.nasrii0133.anla.viewmodel.AnlaUiEvent
 import com.nasrii0133.anla.viewmodel.CaptureTarget
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 const val ANLA_PRIVACY_POLICY_URL = "https://nasrii0133.github.io/ANLA-Android/privacy-policy.html"
 const val ANLA_ACCOUNT_DELETION_URL = "https://nasrii0133.github.io/ANLA-Android/account-deletion.html"
@@ -80,14 +81,20 @@ fun AnlaAppNavRoot(
     val showBottomBar = AnlaRoutes.shouldShowBottomBar(currentRoute)
 
     LaunchedEffect(viewModel) {
-        viewModel.events.collectLatest { event ->
+        var activeSnackbarJob: Job? = null
+        // collectLatest yerine collect kullan: ardışık NavigateAfterAuthSuccess + ShowFeedback
+        // olaylarında Snackbar olayının navigasyon olayını iptal etmesini kesin olarak önler.
+        viewModel.events.collect { event ->
             when (event) {
                 is AnlaUiEvent.ShowFeedback -> {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(
-                        message = event.message,
-                        duration = SnackbarDuration.Short
-                    )
+                    activeSnackbarJob?.cancel()
+                    activeSnackbarJob = launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(
+                            message = event.message,
+                            duration = SnackbarDuration.Short
+                        )
+                    }
                 }
 
                 AnlaUiEvent.NavigateToAnalysis -> {

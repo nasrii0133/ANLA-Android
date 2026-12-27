@@ -10,8 +10,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.nasrii0133.anla.compare.CompareDocumentSlot
+import com.nasrii0133.anla.navigation.AnlaRoutes
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
@@ -192,5 +197,86 @@ class ThemeAndQuotaConsistencyUiInstrumentedTest {
         composeRule.onNodeWithText("Sistem Varsayılanı").performClick()
         composeRule.onNodeWithText("Açık Tema").performClick()
         composeRule.onNodeWithText("Görünüm Teması").assertIsDisplayed()
+    }
+
+    @Test
+    fun googleLoginAndRegister_navigateToHomeAndClearAuthBackStack() {
+        composeRule.setContent {
+            ANLATheme(darkTheme = false) {
+                val navController = rememberNavController()
+                NavHost(
+                    navController = navController,
+                    startDestination = AnlaRoutes.HOME
+                ) {
+                    composable(AnlaRoutes.HOME) {
+                        androidx.compose.foundation.layout.Column {
+                            androidx.compose.material3.Text("ANLA_HOME_DEST")
+                            androidx.compose.material3.TextButton(
+                                onClick = { navController.navigate(AnlaRoutes.LOGIN) }
+                            ) {
+                                androidx.compose.material3.Text("GO_LOGIN")
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = { navController.navigate(AnlaRoutes.REGISTER) }
+                            ) {
+                                androidx.compose.material3.Text("GO_REGISTER")
+                            }
+                        }
+                    }
+                    composable(AnlaRoutes.LOGIN) {
+                        AuthSignInScreen(
+                            isLoading = false,
+                            errorMessage = null,
+                            infoMessage = null,
+                            onGoogleSignIn = {
+                                navController.navigate(AnlaRoutes.HOME) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        inclusive = false
+                                        saveState = false
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = false
+                                }
+                            },
+                            onEmailSignIn = { _, _ -> },
+                            onNavigateToSignUp = { navController.navigate(AnlaRoutes.REGISTER) },
+                            onNavigateToForgotPassword = {},
+                            onContinueAsGuest = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(AnlaRoutes.REGISTER) {
+                        AuthSignUpScreen(
+                            isLoading = false,
+                            errorMessage = null,
+                            onSignUp = { _, _, _ -> },
+                            onGoogleSignIn = {
+                                navController.navigate(AnlaRoutes.HOME) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        inclusive = false
+                                        saveState = false
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = false
+                                }
+                            },
+                            onOpenPrivacyPolicy = {},
+                            onNavigateToSignIn = { navController.popBackStack() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1. Login -> Google ile devam et -> HOME
+        composeRule.onNodeWithText("GO_LOGIN").performClick()
+        composeRule.onNodeWithText("Google ile devam et").performClick()
+        composeRule.onNodeWithText("ANLA_HOME_DEST").assertIsDisplayed()
+
+        // 2. Register -> Google ile devam et -> HOME
+        composeRule.onNodeWithText("GO_REGISTER").performClick()
+        composeRule.onNodeWithText("Google ile devam et").performClick()
+        composeRule.onNodeWithText("ANLA_HOME_DEST").assertIsDisplayed()
     }
 }

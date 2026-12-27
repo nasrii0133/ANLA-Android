@@ -225,15 +225,26 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
         assertTrue(signInBlock.indexOf("AuthBannerCard") in 0 until signInBlock.indexOf("AuthDividerRow"))
         assertTrue(signUpBlock.indexOf("AuthBannerCard") in 0 until signUpBlock.indexOf("AuthDividerRow"))
 
-        // Başarılı giriş sonrasında Ana Sayfa'ya (AnlaRoutes.HOME) yönlendirme
+        // Başarılı giriş sonrasında Ana Sayfa'ya (AnlaRoutes.HOME) yönlendirme ve collectLatest iptal koruması
         val authSuccessBlock = navHost.substringAfter("AnlaUiEvent.NavigateAfterAuthSuccess ->")
             .substringBefore("AnlaUiEvent.NavigateToEmailVerification ->")
         assertTrue(authSuccessBlock.contains("AnlaRoutes.HOME"))
+        assertTrue(
+            "AnlaNavHost ardışık navigasyon+snackbar olaylarını düşürmemek için collect kullanmalı",
+            navHost.contains("viewModel.events.collect {")
+        )
+        assertFalse(
+            "AnlaNavHost events akışında collectLatest kullanmamalı",
+            navHost.contains("viewModel.events.collectLatest")
+        )
 
-        // google-services.json: Web client (type=3) + debug + upload Android OAuth client mevcut
+        // google-services.json: Web client (type=3) + debug + upload + Play App Signing Classic Key SHA-1 Android OAuth client mevcut
         assertTrue(googleServices.contains("\"client_type\": 3"))
+        assertTrue(googleServices.contains("466400795086-vvgrg2qi5dcbd1pb7qev9gjcgn9ffjcn.apps.googleusercontent.com"))
         assertTrue(googleServices.contains("cd10d724baf5ea7a42c4fc3a3b912738849a8459"))
         assertTrue(googleServices.contains("5535bfcc79fdaf756e6c5598d6589b253174b8bf"))
+        assertTrue(googleServices.contains("31410bb22381943c51dcf60c3a76b2a31c49229e"))
+        assertTrue(googleServices.contains("466400795086-67oe7pv7shn1mk5mm10a6374p3io3tt7.apps.googleusercontent.com"))
     }
 
     // =========================================================================
