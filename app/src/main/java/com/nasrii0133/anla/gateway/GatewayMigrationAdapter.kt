@@ -73,7 +73,9 @@ object GatewayMigrationAdapter {
             userId = cleanUid,
             productId = resolvedPlan.googlePlayProductId,
             periodEndMillis = remoteEnt.validUntilMillis,
-            verifiedAtMillis = remoteEnt.verifiedAtMillis ?: remoteQuota.verifiedAtMillis,
+            verifiedAtMillis = remoteEnt.verifiedAtMillis
+                ?: remoteQuota.verifiedAtMillis
+                ?: if (resolvedSource == EntitlementSource.SERVER_VERIFIED) System.currentTimeMillis() else null,
             source = resolvedSource,
             freeUsedDocuments = remoteQuota.consumedUniqueDocuments.coerceAtLeast(0),
             plusCycleUsedDocuments = remoteEnt.plusCycleUsedDocuments.coerceAtLeast(0),
@@ -265,18 +267,30 @@ class FutureServerEntitlementRepository(
                 else -> null
             }
             val safeCachedUsed = maxOf(previous?.freeUsedDocuments ?: 0, localUsed)
-            val displayOnlyCache = previous?.copy(
-                plan = PlanTier.FREE,
-                subscriptionStatus = SubscriptionStatus.NONE,
-                source = EntitlementSource.CACHED_DISPLAY_ONLY,
-                freeUsedDocuments = safeCachedUsed
-            ) ?: UserEntitlement.signedInFree(
-                userId = cleanUid,
-                freeUsedDocuments = safeCachedUsed,
-                source = EntitlementSource.CACHED_DISPLAY_ONLY
-            )
+            val displayOnlyCache = if (previous != null && previous.verifiedAtMillis != null) {
+                // Oturum içinde daha önce sunucu doğrulaması alınmışsa son doğrulanmış kullanım korunur.
+                previous.copy(
+                    plan = PlanTier.FREE,
+                    subscriptionStatus = SubscriptionStatus.NONE,
+                    source = EntitlementSource.CACHED_DISPLAY_ONLY,
+                    freeUsedDocuments = safeCachedUsed
+                )
+            } else {
+                // Oturum açık kullanıcı için sunucuya hiç erişilemediyse yanıltıcı 5/5 gösterilmemesi için
+                // verifiedAtMillis = null ile doğrulanmamış durum işaretlenir.
+                UserEntitlement.signedInFree(
+                    userId = cleanUid,
+                    freeUsedDocuments = safeCachedUsed,
+                    source = EntitlementSource.CACHED_DISPLAY_ONLY
+                ).copy(verifiedAtMillis = null)
+            }
+            val errMessage = if (displayOnlyCache.verifiedAtMillis != null) {
+                "Sunucu kota bilgisi yenilenemedi; son doğrulanmış kullanım gösteriliyor."
+            } else {
+                "Sunucu kota bilgisi doğrulanamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+            }
             val errState = EntitlementLoadState.Error(
-                message = "Sunucu üyelik bilgisi alınamadı; çevrimdışı gösterim modu kullanılıyor.",
+                message = errMessage,
                 cachedEntitlement = displayOnlyCache
             )
             mutex.withLock { scopedCache.value = scopedCache.value + (key to errState) }

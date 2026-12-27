@@ -1,0 +1,196 @@
+package com.nasrii0133.anla
+
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nasrii0133.anla.compare.CompareDocumentSlot
+import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.settings.AppThemeMode
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
+import com.nasrii0133.anla.subscription.EntitlementSource
+import com.nasrii0133.anla.subscription.PlanTier
+import com.nasrii0133.anla.ui.AuthSignInScreen
+import com.nasrii0133.anla.ui.AuthSignUpScreen
+import com.nasrii0133.anla.ui.DocumentCompareScreen
+import com.nasrii0133.anla.ui.components.AnlaQuotaCard
+import com.nasrii0133.anla.ui.screens.settings.SettingsScreen
+import com.nasrii0133.anla.ui.theme.ANLATheme
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * GATE 12 — Google Auth hata görünürlüğü, sunucu-yetkili kota ekran tutarlılığı
+ * (doğrulanmamış çevrimdışı durumda 5/5 gösterilmemesi) ve Açık/Koyu/Sistem tema
+ * geçişleri için Compose UI doğrulama testleri.
+ */
+@RunWith(AndroidJUnit4::class)
+class ThemeAndQuotaConsistencyUiInstrumentedTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun authSignUpAndSignIn_displayGoogleErrorBannerImmediatelyAboveFold() {
+        val googleError = "Google ile giriş yapılandırması doğrulanamadı (OAuth/imza eşleşmesi)."
+        composeRule.setContent {
+            ANLATheme(darkTheme = false) {
+                AuthSignUpScreen(
+                    isLoading = false,
+                    errorMessage = googleError,
+                    onSignUp = { _, _, _ -> },
+                    onGoogleSignIn = {},
+                    onOpenPrivacyPolicy = {},
+                    onNavigateToSignIn = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        // Kayıt ekranında kaydırmadan doğrudan görünür olmalı
+        composeRule.onNodeWithText("Kayıt Tamamlanamadı").assertIsDisplayed()
+        composeRule.onNodeWithText(googleError).assertIsDisplayed()
+    }
+
+    @Test
+    fun authSignIn_displaysGoogleErrorBannerInDarkThemeWithoutScrolling() {
+        val googleError = "İnternet bağlantısı kurulamadı."
+        composeRule.setContent {
+            ANLATheme(darkTheme = true) {
+                AuthSignInScreen(
+                    isLoading = false,
+                    errorMessage = googleError,
+                    infoMessage = null,
+                    onGoogleSignIn = {},
+                    onEmailSignIn = { _, _ -> },
+                    onNavigateToSignUp = {},
+                    onNavigateToForgotPassword = {},
+                    onContinueAsGuest = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Giriş Tamamlanamadı").assertIsDisplayed()
+        composeRule.onNodeWithText(googleError).assertIsDisplayed()
+    }
+
+    @Test
+    fun quotaCardAndCompareScreen_unverifiedOfflineSignedIn_neverShowMisleadingFiveOfFive() {
+        var retried = false
+        val unverifiedState = EntitlementQuotaUiState(
+            isLoading = false,
+            activePlan = PlanTier.FREE,
+            entitlementSource = EntitlementSource.CACHED_DISPLAY_ONLY,
+            isGuest = false,
+            totalDocuments = 5,
+            usedDocuments = 0,
+            remainingDocuments = 0,
+            hasVerifiedQuota = false,
+            errorMessage = "Sunucu kota bilgisi doğrulanamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+        )
+
+        composeRule.setContent {
+            ANLATheme(darkTheme = false) {
+                AnlaQuotaCard(
+                    quotaState = DocumentQuotaState(isLoaded = true),
+                    entitlementState = unverifiedState,
+                    onInspectPremium = {},
+                    onRetryQuota = { retried = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Kota sunucudan doğrulanamadı").assertIsDisplayed()
+        composeRule.onNodeWithText("Kalan: 5 / 5 belge").assertDoesNotExist()
+        composeRule.onNodeWithText("Tekrar Dene").performClick()
+        assertTrue(retried)
+    }
+
+    @Test
+    fun compareScreen_reflectsAuthoritativeEntitlementStateNotLocalQuotaMismatch() {
+        val serverVerifiedState = EntitlementQuotaUiState(
+            isLoading = false,
+            activePlan = PlanTier.FREE,
+            entitlementSource = EntitlementSource.SERVER_VERIFIED,
+            isGuest = false,
+            totalDocuments = 5,
+            usedDocuments = 0,
+            remainingDocuments = 5,
+            hasVerifiedQuota = true
+        )
+        // Yerel DataStore bilerek farklı (3/5) verilse bile ekran entitlementState (5/5) göstermeli
+        val mismatchedLocalQuota = DocumentQuotaState(
+            maxFreeDocuments = 5,
+            processedDocumentHashes = setOf("local1", "local2"),
+            isLoaded = true
+        )
+
+        composeRule.setContent {
+            ANLATheme(darkTheme = false) {
+                DocumentCompareScreen(
+                    doc1 = CompareDocumentSlot(name = "Belge1.pdf", text = "Metin 1"),
+                    doc2 = CompareDocumentSlot(name = "Belge2.pdf", text = "Metin 2"),
+                    quotaState = mismatchedLocalQuota,
+                    entitlementState = serverVerifiedState,
+                    quotaNotice = null,
+                    cameraNotice = null,
+                    isComparing = false,
+                    comparisonError = null,
+                    comparisonResult = null,
+                    isExportingPdf = false,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onScanDoc1 = {},
+                    onPickDoc1 = {},
+                    onPickFileDoc1 = {},
+                    onScanDoc2 = {},
+                    onPickDoc2 = {},
+                    onPickFileDoc2 = {},
+                    onCompare = {},
+                    onSavePdf = {},
+                    onCopyAll = {},
+                    onOpenPremium = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Ücretsiz Hak: 5 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("Ücretsiz Hak: 3 / 5 belge").assertDoesNotExist()
+    }
+
+    @Test
+    fun settingsScreen_switchesLightDarkSystemThemesCleanly() {
+        composeRule.setContent {
+            var mode by remember { mutableStateOf(AppThemeMode.LIGHT) }
+            val dark = when (mode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> false
+            }
+            ANLATheme(darkTheme = dark) {
+                SettingsScreen(
+                    themeMode = mode,
+                    onSelectThemeMode = { mode = it },
+                    onOpenPrivacyPolicy = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Açık Tema").assertIsDisplayed()
+        composeRule.onNodeWithText("Koyu Tema").performClick()
+        composeRule.onNodeWithText("Sistem Varsayılanı").performClick()
+        composeRule.onNodeWithText("Açık Tema").performClick()
+        composeRule.onNodeWithText("Görünüm Teması").assertIsDisplayed()
+    }
+}

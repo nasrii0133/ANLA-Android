@@ -105,13 +105,15 @@ fun AnlaAppNavRoot(
                 }
 
                 AnlaUiEvent.NavigateAfterAuthSuccess -> {
-                    navController.popBackStack(
-                        route = AnlaRoutes.PROFILE,
-                        inclusive = false
-                    ).let { poppedToProfile ->
-                        if (!poppedToProfile) {
-                            navController.navigateSingleTopTab(AnlaRoutes.PROFILE)
+                    // Giriş/kayıt akışı başarıyla tamamlandığında auth ekranlarını back stack'ten
+                    // temizleyip doğrudan Ana Sayfa'ya yönlendirir.
+                    navController.navigate(AnlaRoutes.HOME) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            inclusive = false
+                            saveState = false
                         }
+                        launchSingleTop = true
+                        restoreState = false
                     }
                 }
 
@@ -384,6 +386,8 @@ fun AnlaAppNavRoot(
                     doc1 = comparisonState.doc1,
                     doc2 = comparisonState.doc2,
                     quotaState = quotaState,
+                    entitlementState = entitlementQuotaState,
+                    onRetryQuota = { viewModel.refreshEntitlementAndQuota() },
                     quotaNotice = analysisState.quotaNotice,
                     cameraNotice = analysisState.cameraNotice,
                     isComparing = comparisonState.isComparing,

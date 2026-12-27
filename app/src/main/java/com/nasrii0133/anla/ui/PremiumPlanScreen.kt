@@ -143,10 +143,10 @@ fun PremiumPlanScreen(
                             color = colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = if (entitlementState.isLoading) {
-                                "Yükleniyor…"
-                            } else {
-                                "$usedCount / $maxDocs belge"
+                            text = when {
+                                entitlementState.isLoading -> "Yükleniyor…"
+                                !entitlementState.hasVerifiedQuota -> "Doğrulanamadı"
+                                else -> "$usedCount / $maxDocs belge"
                             },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -356,7 +356,7 @@ fun PremiumPlanScreen(
             }
 
             Text(
-                text = "Not: Kota takibi yalnızca cihazınızda SHA-256 belge özeti ile yerel olarak tutulur; belge içeriğiniz kota kontrolü için herhangi bir sunucuya gönderilmez.",
+                text = "Not: Oturum açık hesaplarda yapay zekâ belge kotası sunucu tarafından yalnızca SHA-256 belge özetiyle doğrulanır; misafir oturumunda cihaz içinde saklanır. Ham belge içeriğiniz kota kontrolü için depolanmaz.",
                 fontSize = 12.sp,
                 color = colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp

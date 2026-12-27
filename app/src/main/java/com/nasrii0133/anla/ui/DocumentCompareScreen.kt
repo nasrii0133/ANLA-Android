@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonResult
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 
 @Composable
 fun DocumentCompareScreen(
@@ -63,7 +64,9 @@ fun DocumentCompareScreen(
     onSavePdf: (DocumentComparisonResult) -> Unit,
     onCopyAll: (DocumentComparisonResult) -> Unit,
     onOpenPremium: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
+    onRetryQuota: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val canCompare = doc1.text.isNotBlank() &&
@@ -146,6 +149,8 @@ fun DocumentCompareScreen(
                 onPickFile = onPickFileDoc2
             )
 
+            val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
+            val remainingDocs = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -159,21 +164,40 @@ fun DocumentCompareScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Ücretsiz Hak: ${quotaState.remainingDocuments.coerceAtMost(quotaState.maxFreeDocuments)} / ${quotaState.maxFreeDocuments} belge",
+                        text = when {
+                            entitlementState.isLoading -> "Ücretsiz Hak: Yükleniyor…"
+                            !entitlementState.hasVerifiedQuota -> "Kota sunucudan doğrulanamadı"
+                            else -> "Ücretsiz Hak: $remainingDocs / $maxDocs belge"
+                        },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.onPrimaryContainer
+                        color = colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
                     )
-                    TextButton(
-                        onClick = onOpenPremium,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "Planlar",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.tertiary
-                        )
+                    if (!entitlementState.hasVerifiedQuota && onRetryQuota != null) {
+                        TextButton(
+                            onClick = onRetryQuota,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Tekrar Dene",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.tertiary
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = onOpenPremium,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Planlar",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.tertiary
+                            )
+                        }
                     }
                 }
             }

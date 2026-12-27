@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Xiaomi MIUI / HyperOS ve Android 10+ Force Dark motorunun uygulama içi Açık Tema renklerini
+         otomatik ters çevirmesini (açık arka plan üzerinde açık metin hatası) kesin olarak engeller. -->
+    <style name="Theme.ANLA" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

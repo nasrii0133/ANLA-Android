@@ -183,7 +183,8 @@
     <!-- Kota ve Üyelik -->
     <string name="quota_title">Ücretsiz belge hakkı</string>
     <string name="quota_loading_title">Kota bilgisi yükleniyor…</string>
-    <string name="quota_loading_hint">Yerel kullanım hakkınız kontrol ediliyor.</string>
+    <string name="quota_loading_hint">Kullanım hakkınız kontrol ediliyor.</string>
+    <string name="quota_unverified_title">Kota sunucudan doğrulanamadı</string>
     <string name="quota_retry_action">Tekrar Dene</string>
     <string name="quota_same_doc_hint">Aynı belge tekrar işlendiğinde hak düşmez.</string>
     <string name="quota_exhausted_hint">Yeni belge hakkınız doldu; önceki belgeler ve kayıtlı geçmiş açılabilir.</string>

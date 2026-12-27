@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "466400795086-jtqrrgb6llbohfrejs17glnrtkc24501.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.nasrii0133.anla",
+            "certificate_hash": "5535bfcc79fdaf756e6c5598d6589b253174b8bf"
+          }
+        },
+        {
           "client_id": "466400795086-vvgrg2qi5dcbd1pb7qev9gjcgn9ffjcn.apps.googleusercontent.com",
           "client_type": 3
         }

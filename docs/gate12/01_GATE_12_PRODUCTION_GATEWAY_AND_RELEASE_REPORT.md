@@ -59,3 +59,4 @@ Android UI (Home / Scan / Profile / Analysis / Chat / Compare)
 - **Play Console Rollback:** Kapalı test hattında önceki imzalı V5 (`1.0.4-internal`) sürümü korunmuştur; yeni sürümde sorun çıkarsa rollout durdurulabilir.
 - **Kod Rollback:** `git revert <GATE_12_COMMIT>` (veri silmez; Room v1 ve Firestore şeması değişmedi).
 - **Sonraki Aşama:** Kullanıcı v6 AAB imzalama & Play Console kapalı test Play Integrity canlı doğrulamasını tamamladıktan sonra orijinal yol haritasındaki **FAZ 6 (Google Play Billing, Gerçek Premium Abonelik Akışı ve Sunucu Satın Alma Doğrulaması)** aşamasına geçilebilir.
+- **GATE 12 Fiziksel Cihaz Bulguları ve v7 (`1.0.6`) Takip Raporu:** V6 kapalı test kullanıcı kabulünde tespit edilen Google Auth, kota tutarlılığı ve eski video kaynaklı tema sertleştirme düzeltmeleri için bkz. [`02_GATE_12_PHYSICAL_DEVICE_FINDINGS_AND_FIXES.md`](02_GATE_12_PHYSICAL_DEVICE_FINDINGS_AND_FIXES.md).

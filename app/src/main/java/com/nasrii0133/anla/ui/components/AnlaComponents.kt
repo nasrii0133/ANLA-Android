@@ -298,10 +298,10 @@ fun AnlaQuotaCard(
                         color = colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
                     Text(
-                        text = if (entitlementState.isLoading) {
-                            stringResource(R.string.quota_loading_title)
-                        } else {
-                            "Kalan: $remaining / $maxDocs belge"
+                        text = when {
+                            entitlementState.isLoading -> stringResource(R.string.quota_loading_title)
+                            !entitlementState.hasVerifiedQuota -> stringResource(R.string.quota_unverified_title)
+                            else -> "Kalan: $remaining / $maxDocs belge"
                         },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -332,6 +332,16 @@ fun AnlaQuotaCard(
                         .height(6.dp)
                         .clip(RoundedCornerShape(4.dp)),
                     color = colorScheme.primary,
+                    trackColor = colorScheme.surface.copy(alpha = 0.6f)
+                )
+            } else if (!entitlementState.hasVerifiedQuota) {
+                LinearProgressIndicator(
+                    progress = { 0f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = colorScheme.error,
                     trackColor = colorScheme.surface.copy(alpha = 0.6f)
                 )
             } else {

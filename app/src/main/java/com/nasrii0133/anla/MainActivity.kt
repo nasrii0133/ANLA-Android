@@ -37,6 +37,7 @@ import com.nasrii0133.anla.media.ImageFileValidator
 import com.nasrii0133.anla.navigation.AnlaAppNavRoot
 import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.ui.theme.ANLATheme
+import com.nasrii0133.anla.ui.theme.resolveDarkTheme
 import com.nasrii0133.anla.viewmodel.AnlaAppViewModel
 import com.nasrii0133.anla.viewmodel.CaptureTarget
 import kotlinx.coroutines.launch
@@ -70,10 +71,39 @@ private fun AnlaApplicationHost(
     val coroutineScope = rememberCoroutineScope()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
 
-    val darkTheme = when (themeMode) {
-        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
+    val systemDarkTheme = isSystemInDarkTheme()
+    val darkTheme = resolveDarkTheme(
+        themeMode = themeMode,
+        systemInDarkTheme = systemDarkTheme
+    )
+
+    // Sistem koyu tema açıkken uygulama içi Açık Tema seçildiğinde (ve tersi durumda)
+    // sistem durum ve gezinme çubuklarının uygulama temasıyla tam uyumlu kalmasını sağlar.
+    DisposableEffect(context, darkTheme) {
+        val activity = context as? ComponentActivity
+        if (activity != null) {
+            val statusStyle = if (darkTheme) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(
+                    scrim = AndroidColor.TRANSPARENT,
+                    darkScrim = AndroidColor.TRANSPARENT
+                )
+            }
+            val navStyle = if (darkTheme) {
+                SystemBarStyle.dark(AndroidColor.argb(0xCC, 0x0E, 0x17, 0x26))
+            } else {
+                SystemBarStyle.light(
+                    scrim = AndroidColor.argb(0xE6, 0xF5, 0xF8, 0xFA),
+                    darkScrim = AndroidColor.argb(0xCC, 0x0E, 0x17, 0x26)
+                )
+            }
+            activity.enableEdgeToEdge(
+                statusBarStyle = statusStyle,
+                navigationBarStyle = navStyle
+            )
+        }
+        onDispose {}
     }
 
     var activeCaptureTargetName by rememberSaveable { mutableStateOf(CaptureTarget.PRIMARY.name) }

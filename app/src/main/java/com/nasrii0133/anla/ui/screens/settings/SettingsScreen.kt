@@ -21,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -348,7 +349,11 @@ private fun ThemeOptionRow(
     ) {
         RadioButton(
             selected = selected,
-            onClick = null
+            onClick = null,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = colorScheme.primary,
+                unselectedColor = colorScheme.onSurfaceVariant
+            )
         )
         Column(
             modifier = Modifier

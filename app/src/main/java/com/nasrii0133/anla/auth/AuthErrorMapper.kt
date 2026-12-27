@@ -68,6 +68,26 @@ object AuthErrorMapper {
         }
     }
 
+    fun mapGoogleAuthExceptionToMessage(
+        throwable: Throwable,
+        fallbackMessage: String = "Google ile giriş tamamlanamadı. Lütfen tekrar deneyin."
+    ): String {
+        if (throwable is FirebaseAuthInvalidCredentialsException) {
+            return "Google kimlik doğrulaması sunucu tarafından kabul edilmedi. Lütfen tekrar deneyin."
+        }
+        if (throwable is FirebaseAuthException) {
+            when (throwable.errorCode.trim().uppercase()) {
+                "ERROR_INVALID_CREDENTIAL" ->
+                    return "Google kimlik doğrulaması sunucu tarafından kabul edilmedi. Lütfen tekrar deneyin."
+                "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                    return "Bu e-posta adresiyle başka bir yöntemle kayıtlı hesap bulunuyor. E-posta ve şifreyle giriş yapmayı deneyin."
+                "ERROR_OPERATION_NOT_ALLOWED" ->
+                    return "Google ile giriş şu anda sunucuda etkin değil."
+            }
+        }
+        return mapExceptionToMessage(throwable, fallbackMessage)
+    }
+
     fun isRequiresRecentLogin(throwable: Throwable): Boolean {
         if (throwable is FirebaseAuthRecentLoginRequiredException) return true
         if (throwable is FirebaseAuthException &&

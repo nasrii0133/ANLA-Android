@@ -363,7 +363,7 @@ class FirebaseAuthRepository internal constructor(
             throw e
         } catch (e: Exception) {
             AuthUserActionResult.Failure(
-                message = AuthErrorMapper.mapExceptionToMessage(
+                message = AuthErrorMapper.mapGoogleAuthExceptionToMessage(
                     throwable = e,
                     fallbackMessage = "Google ile giriş tamamlanamadı. Lütfen tekrar deneyin."
                 ),
@@ -503,7 +503,7 @@ class FirebaseAuthRepository internal constructor(
             throw e
         } catch (e: Exception) {
             AuthActionResult.Failure(
-                message = AuthErrorMapper.mapExceptionToMessage(
+                message = AuthErrorMapper.mapGoogleAuthExceptionToMessage(
                     throwable = e,
                     fallbackMessage = "Google hesabı yeniden doğrulanamadı. Lütfen tekrar deneyin."
                 ),

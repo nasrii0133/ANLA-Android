@@ -154,13 +154,18 @@ class QuotaEntitlementCoordinator(
         }
 
         // GATE 12: SERVER_VERIFIED durumda sunucu kotası nihai otoritedir; yerel veri silinse dahi
-        // sunucu kullanım sayısı korunur. Yerel ücretsiz modda cihaz DataStore sayacı kullanılır.
+        // sunucu kullanım sayısı korunur ve misafir yerel DataStore hash'leri hesaba sızmaz.
         val probeEntitlement = resolveEffectiveFreeEntitlement(entitlement, currentQuota.usedDocuments)
+        val knownHashesForEval = if (entitlement.source == EntitlementSource.SERVER_VERIFIED || !entitlement.isGuest) {
+            emptySet()
+        } else {
+            currentQuota.processedDocumentHashes
+        }
         val probeDecision = policyEvaluator.evaluateDocumentAccess(
             QuotaEvaluationRequest(
                 entitlement = probeEntitlement,
                 documentHash = "__camera_capture_probe__",
-                knownDocumentHashes = currentQuota.processedDocumentHashes,
+                knownDocumentHashes = knownHashesForEval,
                 nowMillis = clock(),
                 requireServerAuthoritativeForPaid = true
             )
@@ -221,12 +226,19 @@ class QuotaEntitlementCoordinator(
         val effectiveEntitlement = entitlement?.let {
             resolveEffectiveFreeEntitlement(it, currentQuota.usedDocuments)
         }
+        val knownHashesForEval = if (effectiveEntitlement != null &&
+            (effectiveEntitlement.source == EntitlementSource.SERVER_VERIFIED || !effectiveEntitlement.isGuest)
+        ) {
+            emptySet()
+        } else {
+            currentQuota.processedDocumentHashes
+        }
 
         val decision = policyEvaluator.evaluateDocumentAccess(
             QuotaEvaluationRequest(
                 entitlement = effectiveEntitlement,
                 documentHash = documentHash,
-                knownDocumentHashes = currentQuota.processedDocumentHashes,
+                knownDocumentHashes = knownHashesForEval,
                 operationId = operationId,
                 nowMillis = clock(),
                 requireServerAuthoritativeForPaid = true
@@ -253,7 +265,12 @@ class QuotaEntitlementCoordinator(
 
     /**
      * İşlem sonucuna göre yalnızca [ProcessingCompletionOutcome.SUCCEEDED] durumunda
-     * tek gerçek kaynak olan [DocumentQuotaManager] üzerinden kotayı tüketir.
+     * kota güncellemesini yönetir.
+     *
+     * - Oturum açık ve sunucu yetkili modda (ör. [com.nasrii0133.anla.gateway.FutureServerEntitlementRepository]):
+     *   Cihaz içi OCR / dosya okuma / karşılaştırma belgesi yükleme işlemleri yerel DataStore sayacını
+     *   tüketmez; tek yetkili kota tüketimi sunucudaki `analyzeDocumentGateway` atomik commit'idir.
+     * - Misafir veya yerel ücretsiz modda: [DocumentQuotaManager] (DataStore) tek kaynaktır.
      */
     suspend fun finishDocumentProcessing(
         documentHash: String,
@@ -271,6 +288,12 @@ class QuotaEntitlementCoordinator(
             return quotaManager.skipOnFailureOrCancel(reason)
         }
 
+        if (isSignedInServerAuthoritative()) {
+            return QuotaCommitResult.NotConsumed(
+                reason = "Kota yalnızca sunucu doğrulamalı yapay zekâ işlemlerinde tüketilir."
+            )
+        }
+
         val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)
         if (commitResult is QuotaCommitResult.Consumed) {
             try {
@@ -284,6 +307,12 @@ class QuotaEntitlementCoordinator(
         return commitResult
     }
 
+    private fun isSignedInServerAuthoritative(): Boolean {
+        val currentUid = latestUserId.value?.trim().orEmpty()
+        if (currentUid.isEmpty()) return false
+        return entitlementRepository is com.nasrii0133.anla.gateway.FutureServerEntitlementRepository
+    }
+
     private fun resolveEffectiveFreeEntitlement(
         entitlement: UserEntitlement,
         localUsedDocuments: Int
@@ -292,7 +321,11 @@ class QuotaEntitlementCoordinator(
         val safeLocalUsed = localUsedDocuments.coerceAtLeast(0)
         val authoritativeUsed = when (entitlement.source) {
             EntitlementSource.SERVER_VERIFIED -> entitlement.freeUsedDocuments.coerceAtLeast(0)
-            EntitlementSource.CACHED_DISPLAY_ONLY -> maxOf(entitlement.freeUsedDocuments.coerceAtLeast(0), safeLocalUsed)
+            EntitlementSource.CACHED_DISPLAY_ONLY -> if (!entitlement.isGuest) {
+                entitlement.freeUsedDocuments.coerceAtLeast(0)
+            } else {
+                maxOf(entitlement.freeUsedDocuments.coerceAtLeast(0), safeLocalUsed)
+            }
             EntitlementSource.LOCAL_FREE,
             EntitlementSource.UNKNOWN -> safeLocalUsed
         }

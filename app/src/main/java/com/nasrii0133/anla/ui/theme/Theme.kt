@@ -3,6 +3,7 @@ package com.nasrii0133.anla.ui.theme
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -13,8 +14,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.nasrii0133.anla.settings.AppThemeMode
 
-private val DarkColorScheme = darkColorScheme(
+internal val AnlaDarkColorScheme: ColorScheme = darkColorScheme(
     primary = AnlaTealDark,
     onPrimary = AnlaOnTealDark,
     primaryContainer = AnlaMintContainerDark,
@@ -24,18 +26,22 @@ private val DarkColorScheme = darkColorScheme(
     secondaryContainer = AnlaLavenderContainerDark,
     onSecondaryContainer = AnlaOnLavenderContainerDark,
     tertiary = AnlaTealAccentDark,
+    onTertiary = AnlaOnTealDark,
     background = AnlaBackgroundDark,
     onBackground = AnlaTextPrimaryDark,
     surface = AnlaSurfaceDark,
     onSurface = AnlaTextBodyDark,
+    surfaceVariant = AnlaSurfaceVariantDark,
     onSurfaceVariant = AnlaTextSecondaryDark,
     outline = AnlaOutlineDark,
+    outlineVariant = AnlaOutlineVariantDark,
     error = AnlaErrorDark,
+    onError = AnlaOnErrorDark,
     errorContainer = AnlaErrorContainerDark,
     onErrorContainer = AnlaOnErrorContainerDark
 )
 
-private val LightColorScheme = lightColorScheme(
+internal val AnlaLightColorScheme: ColorScheme = lightColorScheme(
     primary = AnlaTealLight,
     onPrimary = AnlaOnTealLight,
     primaryContainer = AnlaMintContainerLight,
@@ -45,16 +51,33 @@ private val LightColorScheme = lightColorScheme(
     secondaryContainer = AnlaLavenderContainerLight,
     onSecondaryContainer = AnlaOnLavenderContainerLight,
     tertiary = AnlaTealLight,
+    onTertiary = AnlaOnTealLight,
     background = AnlaBackgroundLight,
     onBackground = AnlaTextPrimaryLight,
     surface = AnlaSurfaceLight,
     onSurface = AnlaTextBodyLight,
+    surfaceVariant = AnlaSurfaceVariantLight,
     onSurfaceVariant = AnlaTextSecondaryLight,
     outline = AnlaOutlineLight,
+    outlineVariant = AnlaOutlineVariantLight,
     error = AnlaErrorLight,
+    onError = AnlaOnErrorLight,
     errorContainer = AnlaErrorContainerLight,
     onErrorContainer = AnlaOnErrorContainerLight
 )
+
+/**
+ * Uygulama içi tema tercihini (SYSTEM / LIGHT / DARK) cihazın sistem koyu tema
+ * durumundan bağımsız ve deterministik biçimde çözer.
+ */
+internal fun resolveDarkTheme(
+    themeMode: AppThemeMode,
+    systemInDarkTheme: Boolean
+): Boolean = when (themeMode) {
+    AppThemeMode.SYSTEM -> systemInDarkTheme
+    AppThemeMode.LIGHT -> false
+    AppThemeMode.DARK -> true
+}
 
 @Composable
 fun ANLATheme(
@@ -68,8 +91,8 @@ fun ANLATheme(
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
 
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
+        darkTheme -> AnlaDarkColorScheme
+        else -> AnlaLightColorScheme
     }
 
     val view = LocalView.current

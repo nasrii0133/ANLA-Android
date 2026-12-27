@@ -131,6 +131,23 @@ fun AuthSignInScreen(
             }
         )
 
+        val activeError = localError ?: errorMessage
+        if (!activeError.isNullOrBlank()) {
+            AuthBannerCard(
+                title = "Giriş Tamamlanamadı",
+                message = activeError,
+                isError = true
+            )
+        }
+
+        if (!infoMessage.isNullOrBlank()) {
+            AuthBannerCard(
+                title = "Bilgilendirme",
+                message = infoMessage,
+                isError = false
+            )
+        }
+
         AuthDividerRow(text = stringResource(R.string.auth_or_with_email))
 
         AuthEmailField(
@@ -179,23 +196,6 @@ fun AuthSignInScreen(
                     color = colorScheme.tertiary
                 )
             }
-        }
-
-        val activeError = localError ?: errorMessage
-        if (!activeError.isNullOrBlank()) {
-            AuthBannerCard(
-                title = "Giriş Tamamlanamadı",
-                message = activeError,
-                isError = true
-            )
-        }
-
-        if (!infoMessage.isNullOrBlank()) {
-            AuthBannerCard(
-                title = "Bilgilendirme",
-                message = infoMessage,
-                isError = false
-            )
         }
 
         AuthPrimaryActionButton(
@@ -309,6 +309,15 @@ fun AuthSignUpScreen(
             }
         )
 
+        val activeError = localError ?: errorMessage
+        if (!activeError.isNullOrBlank()) {
+            AuthBannerCard(
+                title = "Kayıt Tamamlanamadı",
+                message = activeError,
+                isError = true
+            )
+        }
+
         AuthDividerRow(text = stringResource(R.string.auth_or_with_email))
 
         OutlinedTextField(
@@ -365,15 +374,6 @@ fun AuthSignUpScreen(
             imeAction = ImeAction.Done,
             onDone = { submitSignUp() }
         )
-
-        val activeError = localError ?: errorMessage
-        if (!activeError.isNullOrBlank()) {
-            AuthBannerCard(
-                title = "Kayıt Tamamlanamadı",
-                message = activeError,
-                isError = true
-            )
-        }
 
         AuthPrimaryActionButton(
             text = stringResource(R.string.auth_register_cta),
@@ -670,14 +670,24 @@ private fun AuthGoogleButton(
         border = BorderStroke(1.5.dp, colorScheme.outline),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = colorScheme.surface,
-            contentColor = colorScheme.onBackground
+            contentColor = colorScheme.onBackground,
+            disabledContainerColor = colorScheme.surface.copy(alpha = 0.7f),
+            disabledContentColor = colorScheme.onSurfaceVariant
         )
     ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = colorScheme.primary,
+                strokeWidth = 2.dp
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+        }
         Text(
             text = stringResource(R.string.auth_google_continue),
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            color = colorScheme.onBackground
+            color = if (isLoading) colorScheme.onSurfaceVariant else colorScheme.onBackground
         )
     }
 }
@@ -954,9 +964,15 @@ private fun AuthBannerCard(
 @Composable
 private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = MaterialTheme.colorScheme.primary,
-    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
     focusedTextColor = MaterialTheme.colorScheme.onSurface,
     unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+    disabledTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
     focusedLabelColor = MaterialTheme.colorScheme.primary,
-    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    cursorColor = MaterialTheme.colorScheme.primary,
+    focusedContainerColor = MaterialTheme.colorScheme.surface,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surface
 )

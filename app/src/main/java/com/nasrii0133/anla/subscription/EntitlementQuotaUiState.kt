@@ -20,6 +20,7 @@ data class EntitlementQuotaUiState(
     val remainingDocuments: Int = 0,
     val isQuotaExhausted: Boolean = false,
     val isOperationInProgress: Boolean = false,
+    val hasVerifiedQuota: Boolean = true,
     val errorMessage: String? = null,
     val lastDecisionMessage: String? = null
 ) {
@@ -83,9 +84,34 @@ object EntitlementQuotaUiStateMapper {
             )
 
             is EntitlementLoadState.Error -> {
-                // Hata durumunda asla sahte Premium verilmez; sunucu önbelleği varsa yerel silmeyle düşürülmez.
+                // Hata durumunda asla sahte Premium verilmez.
                 val cached = entitlementLoadState.cachedEntitlement
-                val effectiveErrorUsed = maxOf(cached?.freeUsedDocuments ?: 0, usedFree)
+                val isSignedInUnverified = cached != null && !cached.isGuest && cached.verifiedAtMillis == null
+                if (isSignedInUnverified) {
+                    return EntitlementQuotaUiState(
+                        isLoading = false,
+                        activePlan = PlanTier.FREE,
+                        subscriptionStatus = SubscriptionStatus.NONE,
+                        entitlementSource = EntitlementSource.CACHED_DISPLAY_ONLY,
+                        isGuest = false,
+                        totalDocuments = maxFree,
+                        usedDocuments = 0,
+                        remainingDocuments = 0,
+                        isQuotaExhausted = false,
+                        isOperationInProgress = isOperationInProgress,
+                        hasVerifiedQuota = false,
+                        errorMessage = entitlementLoadState.message.ifBlank {
+                            "Sunucu kota bilgisi doğrulanamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+                        },
+                        lastDecisionMessage = lastDecisionMessage
+                    )
+                }
+
+                val effectiveErrorUsed = if (cached != null && !cached.isGuest) {
+                    cached.freeUsedDocuments.coerceAtLeast(0)
+                } else {
+                    maxOf(cached?.freeUsedDocuments ?: 0, usedFree)
+                }
                 val effectiveErrorRemaining = (maxFree - effectiveErrorUsed).coerceAtLeast(0)
                 val resolvedErrorSource = when {
                     cached == null -> EntitlementSource.LOCAL_FREE
@@ -103,6 +129,7 @@ object EntitlementQuotaUiStateMapper {
                     remainingDocuments = effectiveErrorRemaining,
                     isQuotaExhausted = effectiveErrorRemaining <= 0,
                     isOperationInProgress = isOperationInProgress,
+                    hasVerifiedQuota = true,
                     errorMessage = entitlementLoadState.message.ifBlank {
                         "Üyelik bilgisi doğrulanamadı. Ücretsiz plan kotasıyla devam ediliyor."
                     },
@@ -154,6 +181,7 @@ object EntitlementQuotaUiStateMapper {
                             remainingDocuments = authoritativeRemaining,
                             isQuotaExhausted = authoritativeRemaining <= 0,
                             isOperationInProgress = isOperationInProgress,
+                            hasVerifiedQuota = entitlement.source != EntitlementSource.UNKNOWN,
                             errorMessage = if (entitlement.source == EntitlementSource.UNKNOWN) {
                                 "Üyelik kaynağı doğrulanamadı."
                             } else {
