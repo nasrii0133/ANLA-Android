@@ -7,7 +7,7 @@ import com.nasrii0133.anla.subscription.SubscriptionStatus
 /**
  * ANLA sunucu yetkili (Firebase Cloud Functions v2 + Firestore) tek yetkili AI analiz geçidi sözleşmesi.
  *
- * GATE 11 kuralı:
+ * GATE 11 & GATE 12 kuralları:
  * - İstemci tarafında doğrudan AI SDK veya alternatif yapay zekâ erişim yolu bulunmaz.
  * - Tüm belge analizi, RAG ve karşılaştırma istekleri bu sözleşme üzerinden sunucu geçidine yönlendirilir.
  * - Geçit yapılandırılmadığında veya hata verdiğinde fail-closed davranılır.
@@ -18,7 +18,7 @@ interface SecureAnalysisGateway {
 }
 
 /**
- * Fail-closed sunucu geçidi: Sunucu gateway bu derlemede etkinleştirilmediğinde
+ * Fail-closed sunucu geçidi: Sunucu gateway bu derlemede kapalıysa
  * canlı ağ çağrısı veya doğrudan istemci AI fallback'i yapmadan güvenli ret döndürür.
  */
 class UnconfiguredServerAnalysisGateway : SecureAnalysisGateway {
@@ -47,5 +47,33 @@ class UnconfiguredServerAnalysisGateway : SecureAnalysisGateway {
                 source = EntitlementSource.UNKNOWN
             )
         )
+    }
+}
+
+/**
+ * Sunucu analiz veya kota yanıtlarından dönen doğrulanmış [RemoteQuotaSnapshot] bilgisini
+ * anlık olarak istemci sunucu-yetkili entitlement deposuna senkronize eden dekoratör.
+ *
+ * Başarısız çağrılarda kota düşürmez; yalnızca sunucu tarafından doğrulanmış başarılı yanıtları aktarır.
+ */
+class QuotaSyncingSecureAnalysisGateway(
+    private val delegate: SecureAnalysisGateway,
+    private val onQuotaSnapshot: suspend (RemoteQuotaSnapshot) -> Unit
+) : SecureAnalysisGateway {
+
+    override suspend fun analyzeDocument(request: SecureAnalysisRequest): SecureAnalysisResult {
+        val result = delegate.analyzeDocument(request)
+        if (result is SecureAnalysisResult.Success) {
+            onQuotaSnapshot(result.quotaSnapshot)
+        }
+        return result
+    }
+
+    override suspend fun getQuotaStatus(): RemoteQuotaSnapshot {
+        val snapshot = delegate.getQuotaStatus()
+        if (snapshot.entitlement.isAuthoritative) {
+            onQuotaSnapshot(snapshot)
+        }
+        return snapshot
     }
 }

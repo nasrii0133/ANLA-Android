@@ -3,7 +3,7 @@
 ANLA, kullanıcıların karmaşık belgeleri (sözleşmeler, faturalar, ders notları, resmî yazılar vb.) **JPG/JPEG, PNG, PDF, Microsoft Word (DOCX) ve TXT** formatlarında seçip cihaz içinde metne dönüştürmesini; ardından çevrimdışı hızlı özet veya **Google Gemini AI** ile sade Türkçe açıklama, yerel RAG soru-cevap, iki belge karşılaştırma, Türkçe sesli okuma (TTS) ve PDF dışa aktarma yapmasını sağlayan Kotlin, Jetpack Compose ve Material 3 tabanlı Android uygulamasıdır.
 
 - **Paket Adı:** `com.nasrii0133.anla`
-- **Mevcut Sürüm:** `1.0.2` (`versionCode = 3`)
+- **Mevcut Sürüm:** `1.0.5` (`versionCode = 6`)
 - **Teknolojiler:** Kotlin `2.0.21`, AGP `8.13.2`, Jetpack Compose (Material 3), Navigation Compose `2.8.5`, Google ML Kit Text Recognition `16.0.1`, PdfBox-Android `2.0.27.0`, Android `PdfRenderer`, Android `PdfDocument`, Firebase Callable Cloud Functions v2 (`europe-west1`) + Sunucu Yetkili Gemini Developer API (`gemini-3.5-flash-lite`, Google Cloud Secret Manager), Firebase App Check (Play Integrity), Android Jetpack Room & DataStore `1.1.1`, Firebase Authentication & Android Credential Manager, Android TextToSpeech.
 
 ---

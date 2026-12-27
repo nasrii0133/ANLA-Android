@@ -11,6 +11,8 @@ import com.nasrii0133.anla.analysis.DocumentAnalysisResult
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.gateway.AnlaGatewayProvider
+import com.nasrii0133.anla.gateway.FutureServerEntitlementRepository
+import com.nasrii0133.anla.gateway.QuotaSyncingSecureAnalysisGateway
 import com.nasrii0133.anla.gateway.SecureAnalysisGateway
 import com.nasrii0133.anla.auth.AuthActionResult
 import com.nasrii0133.anla.auth.AuthDeleteResult
@@ -54,7 +56,6 @@ import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.quota.QuotaCommitResult
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.EntitlementRepository
-import com.nasrii0133.anla.subscription.LocalFreeEntitlementRepository
 import com.nasrii0133.anla.subscription.ProcessingCompletionOutcome
 import com.nasrii0133.anla.subscription.QuotaDecision
 import com.nasrii0133.anla.subscription.QuotaEntitlementCoordinator
@@ -180,15 +181,23 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val appContext: Context = application.applicationContext
 
     private val offlineAnalyzer = OfflineRuleBasedAnalyzer()
-    private val secureAnalysisGateway: SecureAnalysisGateway = AnlaGatewayProvider.createDefaultGateway()
+    private val processorRegistry = DocumentProcessorRegistry()
+    private val quotaManager = DocumentQuotaManager.create(appContext)
+    private val rawServerGateway: SecureAnalysisGateway = AnlaGatewayProvider.createDefaultGateway()
+    private val serverEntitlementRepository = FutureServerEntitlementRepository(
+        gatewayProvider = { rawServerGateway },
+        localFreeUsedProvider = { quotaManager.getCurrentState().usedDocuments }
+    )
+    private val secureAnalysisGateway: SecureAnalysisGateway = QuotaSyncingSecureAnalysisGateway(
+        delegate = rawServerGateway,
+        onQuotaSnapshot = { snapshot ->
+            serverEntitlementRepository.applyServerQuotaSnapshot(snapshot)
+        }
+    )
     private val geminiAnalyzer = GeminiDocumentAnalyzer(gateway = secureAnalysisGateway)
     private val documentQaService = DocumentQaService(gateway = secureAnalysisGateway)
     private val comparisonService = DocumentComparisonService(gateway = secureAnalysisGateway)
-    private val processorRegistry = DocumentProcessorRegistry()
-    private val quotaManager = DocumentQuotaManager.create(appContext)
-    private val entitlementRepository: EntitlementRepository = LocalFreeEntitlementRepository(
-        freeUsedCountProvider = { quotaManager.getCurrentState().usedDocuments }
-    )
+    private val entitlementRepository: EntitlementRepository = serverEntitlementRepository
     private val quotaPolicyEvaluator = QuotaPolicyEvaluator()
     private val historyRepository: DocumentHistoryRepository = RoomDocumentHistoryRepository.create(appContext)
     private val authRepository = FirebaseAuthRepository.create()
@@ -861,6 +870,15 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     fun runGeminiAnalysis() {
         val current = _analysisState.value
         if (current.isAnalyzingAi || current.recognizedText.isBlank()) return
+        if (currentAuthUser.value == null) {
+            _analysisState.update {
+                it.copy(
+                    aiResult = null,
+                    aiError = "Yapay zekâ ile analiz için ANLA hesabınızla giriş yapmanız gerekir. Hızlı özet özelliği giriş yapmadan da kullanılabilir."
+                )
+            }
+            return
+        }
 
         val requestId = activeAiRequestId + 1
         activeAiRequestId = requestId
@@ -1070,6 +1088,21 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         val trimmedQuestion = question.trim()
         val currentDocText = _analysisState.value.recognizedText
         if (trimmedQuestion.isBlank() || currentDocText.isBlank() || _chatState.value.isAnswering) return
+        if (currentAuthUser.value == null) {
+            val botMsgId = nextChatMessageId++
+            _chatState.update {
+                it.copy(
+                    messages = it.messages + DocumentChatMessage(
+                        id = botMsgId,
+                        isUser = false,
+                        text = "Belgeye soru sorma (AI) özelliği için ANLA hesabınızla giriş yapmanız gerekir.",
+                        isError = true,
+                        retryQuestion = trimmedQuestion
+                    )
+                )
+            }
+            return
+        }
 
         val sessionId = activeChatSessionId
         val historySnapshot = _chatState.value.messages
@@ -1466,6 +1499,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         if (current.doc1.text.isBlank() || current.doc2.text.isBlank()) {
             _comparisonState.update {
                 it.copy(error = "Karşılaştırma için her iki belgenin de seçilip okunmuş olması gerekir.")
+            }
+            return
+        }
+        if (currentAuthUser.value == null) {
+            _comparisonState.update {
+                it.copy(error = "İki belgeyi yapay zekâ ile karşılaştırmak için ANLA hesabınızla giriş yapmanız gerekir.")
             }
             return
         }

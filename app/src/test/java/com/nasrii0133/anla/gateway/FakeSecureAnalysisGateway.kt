@@ -160,10 +160,19 @@ class FakeSecureAnalysisGateway(
                 val totalTokens = estimatedInput + outputTokens
                 dailyTokensUsed += totalTokens
 
+                val structuredJson = when (request.operationType) {
+                    GatewayOperationType.DOCUMENT_ANALYSIS ->
+                        """{"documentType":"Test Belgesi","detectedLanguage":"Türkçe","summary":"Fake gateway sonucu.","keyPoints":["Madde 1"],"difficultTerms":[]}"""
+                    GatewayOperationType.DOCUMENT_RAG ->
+                        """{"foundInDocument":true,"answer":"Fake gateway RAG cevabı.","citedSections":["Bölüm 1"],"generalInfoNote":""}"""
+                    GatewayOperationType.DOCUMENT_COMPARE ->
+                        """{"generalSummary":"Fake gateway karşılaştırma özeti.","commonPoints":["Ortak nokta"],"differences":["Fark 1"],"changedDates":[],"changedAmounts":[],"differentObligations":[],"attentionPoints":[]}"""
+                }
+
                 val snapshot = buildSnapshotLocked()
                 val success = SecureAnalysisResult.Success(
                     operationId = request.operationId,
-                    structuredJson = """{"documentType":"Test Belgesi","detectedLanguage":"Türkçe","summary":"Fake gateway sonucu.","keyPoints":["Madde 1"],"difficultTerms":[]}""",
+                    structuredJson = structuredJson,
                     documentFingerprint = serverFingerprint,
                     provider = "FAKE_SECURE_GATEWAY",
                     model = "gemini-3.5-flash-lite",

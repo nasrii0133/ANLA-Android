@@ -435,7 +435,7 @@ fun AnlaAppNavRoot(
                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onClearAllHistory = { viewModel.confirmClearAllHistory() },
                     onOpenPrivacyPolicy = { openPrivacyPolicyExternal() },
-                    onOpenInternalGatewayDiagnostics = if (BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY) {
+                    onOpenInternalGatewayDiagnostics = if (BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS) {
                         { navigateToSingleTop(AnlaRoutes.INTERNAL_GATEWAY_DIAGNOSTICS) }
                     } else {
                         null
@@ -444,7 +444,7 @@ fun AnlaAppNavRoot(
                 )
             }
 
-            if (BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY) {
+            if (BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS) {
                 composable(AnlaRoutes.INTERNAL_GATEWAY_DIAGNOSTICS) {
                     InternalGatewayDiagnosticsScreen(
                         currentUid = currentUser?.uid,

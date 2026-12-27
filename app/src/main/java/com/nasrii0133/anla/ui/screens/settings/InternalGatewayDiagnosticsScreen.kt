@@ -39,16 +39,16 @@ import com.nasrii0133.anla.ui.components.AnlaTopBar
 import kotlinx.coroutines.launch
 
 /**
- * Yalnızca kontrollü internal test derlemelerinde (`BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true`)
+ * Yalnızca kontrollü dahili tanı derlemelerinde (`BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS == true`)
  * erişilebilen sunucu güvenlik ve Release Play Integrity doğrulama ekranı.
- * Normal kullanıcı ve Closed Testing derlemelerinde erişilemez.
+ * Normal son kullanıcı ve Closed Testing release derlemelerinde kesinlikle erişilemez.
  */
 @Composable
 fun InternalGatewayDiagnosticsScreen(
     currentUid: String?,
     onBack: () -> Unit
 ) {
-    if (!BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY) {
+    if (!BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS) {
         return
     }
 

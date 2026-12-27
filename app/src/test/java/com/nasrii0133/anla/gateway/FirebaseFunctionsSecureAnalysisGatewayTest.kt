@@ -384,15 +384,16 @@ class FirebaseFunctionsSecureAnalysisGatewayTest {
     }
 
     @Test
-    fun gatewayProvider_failsClosedByDefaultAndEnablesProductionOnlyForInternalFlag() {
-        // Varsayılan derlemede (normal kullanıcı / closed testing) internal flag kapalı ve fail-closed kalmalı
-        assertFalse(BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY)
+    fun gatewayProvider_enablesProductionDefaultAndFailsClosedWhenExplicitlyDisabled() {
+        // GATE 12: Varsayılan production derlemesinde sunucu gateway açık, dahili tanı ekranı kapalı olmalı
+        assertTrue(BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY)
+        assertFalse(BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS)
 
-        val defaultConfig = AnlaGatewayProvider.resolveDefaultEndpointConfig(
+        val disabledConfig = AnlaGatewayProvider.resolveDefaultEndpointConfig(
             isDebugBuild = false,
             internalServerGatewayEnabled = false
         )
-        assertEquals(AiGatewayMode.DISABLED, defaultConfig.mode)
+        assertEquals(AiGatewayMode.DISABLED, disabledConfig.mode)
         assertTrue(
             AnlaGatewayProvider.createDefaultGateway(
                 isDebugBuild = false,
@@ -400,22 +401,22 @@ class FirebaseFunctionsSecureAnalysisGatewayTest {
             ) is UnconfiguredServerAnalysisGateway
         )
 
-        val internalProdConfig = AnlaGatewayProvider.resolveDefaultEndpointConfig(
+        val defaultProdConfig = AnlaGatewayProvider.resolveDefaultEndpointConfig(
             isDebugBuild = false,
             internalServerGatewayEnabled = true
         )
-        assertEquals(AiGatewayMode.PRODUCTION_SERVER, internalProdConfig.mode)
-        assertEquals("europe-west1", internalProdConfig.region)
-        assertNull(internalProdConfig.emulatorHost)
+        assertEquals(AiGatewayMode.PRODUCTION_SERVER, defaultProdConfig.mode)
+        assertEquals("europe-west1", defaultProdConfig.region)
+        assertNull(defaultProdConfig.emulatorHost)
 
-        val internalGateway = AnlaGatewayProvider.createDefaultGateway(
+        val prodGateway = AnlaGatewayProvider.createDefaultGateway(
             isDebugBuild = false,
             internalServerGatewayEnabled = true
         )
-        assertTrue(internalGateway is FirebaseFunctionsSecureAnalysisGateway)
-        internalGateway as FirebaseFunctionsSecureAnalysisGateway
-        assertEquals("europe-west1", internalGateway.endpointConfig.region)
-        assertFalse(internalGateway.endpointConfig.isEmulatorConfigured)
+        assertTrue(prodGateway is FirebaseFunctionsSecureAnalysisGateway)
+        prodGateway as FirebaseFunctionsSecureAnalysisGateway
+        assertEquals("europe-west1", prodGateway.endpointConfig.region)
+        assertFalse(prodGateway.endpointConfig.isEmulatorConfigured)
 
         // Release derlemesinde EMULATOR config'i verilse bile asla emülatör gateway oluşturulmaz
         val blockedReleaseEmulator = AnlaGatewayProvider.createForConfig(

@@ -3,13 +3,13 @@ package com.nasrii0133.anla.gateway
 import com.nasrii0133.anla.BuildConfig
 
 /**
- * ANLA güvenli sunucu-yetkili gateway oluşturucu (GATE 11: yalnızca sunucu yolu).
+ * ANLA güvenli sunucu-yetkili gateway oluşturucu (GATE 12: production default server gateway).
  *
- * - `BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == false` iken [AiGatewayMode.DISABLED]
- *   seçilir ve [UnconfiguredServerAnalysisGateway] ile fail-closed davranılır
- *   (doğrudan istemci AI SDK veya alternatif fallback yolu yoktur).
- * - `BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true` iken `europe-west1` üzerindeki
- *   gerçek [FirebaseFunctionsSecureAnalysisGateway] oluşturulur.
+ * - Varsayılan üretim ve kapalı test derlemelerinde (`BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true`)
+ *   `europe-west1` üzerindeki gerçek [FirebaseFunctionsSecureAnalysisGateway] oluşturulur.
+ * - Bayrak açıkça kapatılırsa (`false`) [AiGatewayMode.DISABLED] seçilir ve
+ *   [UnconfiguredServerAnalysisGateway] ile fail-closed davranılır.
+ * - Release derlemelerinde (`isDebugBuild == false`) yerel emülatör yönlendirmesi kesinlikle yasaktır.
  */
 object AnlaGatewayProvider {
 

@@ -83,17 +83,25 @@ object EntitlementQuotaUiStateMapper {
             )
 
             is EntitlementLoadState.Error -> {
-                // Hata durumunda asla sahte Premium verilmez; mevcut yerel FREE kotası korunur.
+                // Hata durumunda asla sahte Premium verilmez; sunucu önbelleği varsa yerel silmeyle düşürülmez.
+                val cached = entitlementLoadState.cachedEntitlement
+                val effectiveErrorUsed = maxOf(cached?.freeUsedDocuments ?: 0, usedFree)
+                val effectiveErrorRemaining = (maxFree - effectiveErrorUsed).coerceAtLeast(0)
+                val resolvedErrorSource = when {
+                    cached == null -> EntitlementSource.LOCAL_FREE
+                    cached.isGuest -> EntitlementSource.LOCAL_FREE
+                    else -> EntitlementSource.CACHED_DISPLAY_ONLY
+                }
                 EntitlementQuotaUiState(
                     isLoading = false,
                     activePlan = PlanTier.FREE,
                     subscriptionStatus = SubscriptionStatus.NONE,
-                    entitlementSource = EntitlementSource.LOCAL_FREE,
-                    isGuest = entitlementLoadState.cachedEntitlement?.isGuest ?: true,
+                    entitlementSource = resolvedErrorSource,
+                    isGuest = cached?.isGuest ?: true,
                     totalDocuments = maxFree,
-                    usedDocuments = usedFree.coerceAtMost(maxFree),
-                    remainingDocuments = remainingFree,
-                    isQuotaExhausted = freeExhausted,
+                    usedDocuments = effectiveErrorUsed.coerceAtMost(maxFree),
+                    remainingDocuments = effectiveErrorRemaining,
+                    isQuotaExhausted = effectiveErrorRemaining <= 0,
                     isOperationInProgress = isOperationInProgress,
                     errorMessage = entitlementLoadState.message.ifBlank {
                         "Üyelik bilgisi doğrulanamadı. Ücretsiz plan kotasıyla devam ediliyor."
@@ -119,28 +127,41 @@ object EntitlementQuotaUiStateMapper {
                 }
 
                 when (effectivePlan) {
-                    PlanTier.FREE -> EntitlementQuotaUiState(
-                        isLoading = false,
-                        activePlan = PlanTier.FREE,
-                        subscriptionStatus = SubscriptionStatus.NONE,
-                        entitlementSource = if (entitlement.source == EntitlementSource.UNKNOWN) {
-                            EntitlementSource.UNKNOWN
-                        } else {
-                            EntitlementSource.LOCAL_FREE
-                        },
-                        isGuest = entitlement.isGuest,
-                        totalDocuments = maxFree,
-                        usedDocuments = usedFree.coerceAtMost(maxFree),
-                        remainingDocuments = remainingFree,
-                        isQuotaExhausted = freeExhausted,
-                        isOperationInProgress = isOperationInProgress,
-                        errorMessage = if (entitlement.source == EntitlementSource.UNKNOWN) {
-                            "Üyelik kaynağı doğrulanamadı."
-                        } else {
-                            null
-                        },
-                        lastDecisionMessage = lastDecisionMessage
-                    )
+                    PlanTier.FREE -> {
+                        // GATE 12: SERVER_VERIFIED durumda sunucu kotası nihai otoritedir;
+                        // yerel DataStore silinse bile sunucudan gelen kullanım sayısı esas alınır.
+                        val authoritativeUsed = when (entitlement.source) {
+                            EntitlementSource.SERVER_VERIFIED -> entitlement.freeUsedDocuments.coerceAtLeast(0)
+                            EntitlementSource.CACHED_DISPLAY_ONLY -> maxOf(entitlement.freeUsedDocuments.coerceAtLeast(0), usedFree)
+                            EntitlementSource.LOCAL_FREE,
+                            EntitlementSource.UNKNOWN -> usedFree
+                        }
+                        val authoritativeRemaining = (maxFree - authoritativeUsed).coerceAtLeast(0)
+                        val resolvedSource = when (entitlement.source) {
+                            EntitlementSource.SERVER_VERIFIED -> EntitlementSource.SERVER_VERIFIED
+                            EntitlementSource.CACHED_DISPLAY_ONLY -> EntitlementSource.CACHED_DISPLAY_ONLY
+                            EntitlementSource.UNKNOWN -> EntitlementSource.UNKNOWN
+                            EntitlementSource.LOCAL_FREE -> EntitlementSource.LOCAL_FREE
+                        }
+                        EntitlementQuotaUiState(
+                            isLoading = false,
+                            activePlan = PlanTier.FREE,
+                            subscriptionStatus = SubscriptionStatus.NONE,
+                            entitlementSource = resolvedSource,
+                            isGuest = entitlement.isGuest,
+                            totalDocuments = maxFree,
+                            usedDocuments = authoritativeUsed.coerceAtMost(maxFree),
+                            remainingDocuments = authoritativeRemaining,
+                            isQuotaExhausted = authoritativeRemaining <= 0,
+                            isOperationInProgress = isOperationInProgress,
+                            errorMessage = if (entitlement.source == EntitlementSource.UNKNOWN) {
+                                "Üyelik kaynağı doğrulanamadı."
+                            } else {
+                                null
+                            },
+                            lastDecisionMessage = lastDecisionMessage
+                        )
+                    }
 
                     PlanTier.PLUS -> {
                         val plusMax = SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT

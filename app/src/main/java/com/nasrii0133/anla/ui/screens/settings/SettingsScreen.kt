@@ -279,7 +279,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY && onOpenInternalGatewayDiagnostics != null) {
+            if (BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS && onOpenInternalGatewayDiagnostics != null) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AnlaCorners.Md),

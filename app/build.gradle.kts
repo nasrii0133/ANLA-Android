@@ -16,28 +16,41 @@ android {
         applicationId = "com.nasrii0133.anla"
         minSdk = 24
         targetSdk = 36
+        // GATE 12: Production default server gateway aktif (europe-west1 Cloud Functions v2).
+        // Yalnızca negatif/acil durum doğrulaması için -PanlaInternalServerGateway=false ile kapatılabilir.
         val enableInternalServerGateway = providers
             .gradleProperty("anlaInternalServerGateway")
             .map { it.equals("true", ignoreCase = true) }
+            .getOrElse(true)
+        // Dahili GATE 10 tanı ekranı ve butonları normal kullanıcı release derlemelerinde KAPALIDIR.
+        // Yalnızca açık -PanlaInternalDiagnostics=true derlemelerinde açılır.
+        val enableInternalGatewayDiagnostics = providers
+            .gradleProperty("anlaInternalDiagnostics")
+            .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
-        val internalVersionCodeOverride = if (enableInternalServerGateway) {
-            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()
+        val internalVersionCodeOverride = if (enableInternalGatewayDiagnostics) {
+            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()?.takeIf { it >= 6 }
         } else {
             null
         }
-        val internalVersionNameOverride = if (enableInternalServerGateway) {
+        val internalVersionNameOverride = if (enableInternalGatewayDiagnostics) {
             providers.gradleProperty("anlaInternalVersionName").orNull?.takeIf { it.isNotBlank() }
         } else {
             null
         }
 
-        versionCode = internalVersionCodeOverride ?: 3
-        versionName = internalVersionNameOverride ?: "1.0.2"
+        versionCode = internalVersionCodeOverride ?: 6
+        versionName = internalVersionNameOverride ?: "1.0.5"
 
         buildConfigField(
             "boolean",
             "ENABLE_INTERNAL_SERVER_GATEWAY",
             enableInternalServerGateway.toString()
+        )
+        buildConfigField(
+            "boolean",
+            "ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS",
+            enableInternalGatewayDiagnostics.toString()
         )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

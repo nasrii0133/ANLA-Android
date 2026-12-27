@@ -43,6 +43,7 @@ class QuotaEntitlementCoordinator(
 
     private var previousObservedUserId: String? = null
     private var hasObservedFirstUser: Boolean = false
+    private var activeAutoRefreshJob: kotlinx.coroutines.Job? = null
 
     val quotaState: StateFlow<DocumentQuotaState> = quotaManager.quotaStateFlow
         .catch {
@@ -61,7 +62,8 @@ class QuotaEntitlementCoordinator(
         uid
     }.onEach { uid ->
         val normalizedUid = uid?.trim()?.takeIf { it.isNotEmpty() }
-        if (hasObservedFirstUser && previousObservedUserId != normalizedUid) {
+        val userChanged = hasObservedFirstUser && previousObservedUserId != normalizedUid
+        if (userChanged) {
             val prev = previousObservedUserId
             previousObservedUserId = normalizedUid
             latestUserId.value = normalizedUid
@@ -70,6 +72,18 @@ class QuotaEntitlementCoordinator(
             hasObservedFirstUser = true
             previousObservedUserId = normalizedUid
             latestUserId.value = normalizedUid
+        }
+        if (normalizedUid != null) {
+            activeAutoRefreshJob?.cancel()
+            activeAutoRefreshJob = scope.launch {
+                try {
+                    entitlementRepository.refreshEntitlement(normalizedUid)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Sunucu yenileme hatası observeEntitlement akışı üzerinden güvenle yönetilir.
+                }
+            }
         }
     }.flatMapLatest { uid ->
         entitlementRepository.observeEntitlement(uid)
@@ -139,10 +153,12 @@ class QuotaEntitlementCoordinator(
             return false
         }
 
-        // Üretimde yalnızca FREE yerel kotası değerlendirilir; kota dolduysa yeni tarama engellenir.
+        // GATE 12: SERVER_VERIFIED durumda sunucu kotası nihai otoritedir; yerel veri silinse dahi
+        // sunucu kullanım sayısı korunur. Yerel ücretsiz modda cihaz DataStore sayacı kullanılır.
+        val probeEntitlement = resolveEffectiveFreeEntitlement(entitlement, currentQuota.usedDocuments)
         val probeDecision = policyEvaluator.evaluateDocumentAccess(
             QuotaEvaluationRequest(
-                entitlement = entitlement.copy(freeUsedDocuments = currentQuota.usedDocuments),
+                entitlement = probeEntitlement,
                 documentHash = "__camera_capture_probe__",
                 knownDocumentHashes = currentQuota.processedDocumentHashes,
                 nowMillis = clock(),
@@ -203,11 +219,7 @@ class QuotaEntitlementCoordinator(
         val entitlement = fetchSafeEntitlement()
 
         val effectiveEntitlement = entitlement?.let {
-            if (it.plan == PlanTier.FREE) {
-                it.copy(freeUsedDocuments = currentQuota.usedDocuments)
-            } else {
-                it
-            }
+            resolveEffectiveFreeEntitlement(it, currentQuota.usedDocuments)
         }
 
         val decision = policyEvaluator.evaluateDocumentAccess(
@@ -270,6 +282,21 @@ class QuotaEntitlementCoordinator(
             }
         }
         return commitResult
+    }
+
+    private fun resolveEffectiveFreeEntitlement(
+        entitlement: UserEntitlement,
+        localUsedDocuments: Int
+    ): UserEntitlement {
+        if (entitlement.plan != PlanTier.FREE) return entitlement
+        val safeLocalUsed = localUsedDocuments.coerceAtLeast(0)
+        val authoritativeUsed = when (entitlement.source) {
+            EntitlementSource.SERVER_VERIFIED -> entitlement.freeUsedDocuments.coerceAtLeast(0)
+            EntitlementSource.CACHED_DISPLAY_ONLY -> maxOf(entitlement.freeUsedDocuments.coerceAtLeast(0), safeLocalUsed)
+            EntitlementSource.LOCAL_FREE,
+            EntitlementSource.UNKNOWN -> safeLocalUsed
+        }
+        return entitlement.copy(freeUsedDocuments = authoritativeUsed)
     }
 
     private suspend fun fetchSafeEntitlement(): UserEntitlement? {

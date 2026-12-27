@@ -11,6 +11,8 @@
 - `com.google.firebase:firebase-functions` (`22.1.0`, Firebase BoM `34.11.0`) aktiftir; `GeminiDocumentAnalyzer`, `DocumentQaService`, `DocumentComparisonService` ve `InternalGatewayDiagnosticsRunner` yalnızca `SecureAnalysisGateway` (`FirebaseFunctionsSecureAnalysisGateway`) sözleşmesini kullanır.
 - Tüm AI çağrıları `Firebase Auth` + `Firebase App Check` (`Release: Play Integrity`, `FirebaseAppCheckTokenPreflight`) + çift katmanlı `Privacy Shield` üzerinden `europe-west1` Cloud Functions v2 (`analyzeDocumentGateway`, `getQuotaStatusGateway`) ucuna yönlenir.
 
-## 3. Sürüm Politikası ve GATE 12 Sınırı
-- Varsayılan `app/build.gradle.kts` değerleri (`versionCode = 3`, `versionName = "1.0.2"`, `ENABLE_INTERNAL_SERVER_GATEWAY = false`) GATE 12 production default geçişine kadar korunmuştur.
-- GATE 10 canlı doğrulaması Play Store Closed Testing V5 (`1.0.4-internal`, `versionCode = 5`) ile `PASS` olmuştur.
+## 3. Sürüm Politikası ve GATE 12 Aktivasyonu
+- **GATE 12 (`PASS` — Kod/Artefact Hazır):** `app/build.gradle.kts` içinde `ENABLE_INTERNAL_SERVER_GATEWAY = true` (production default server gateway) ve `ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS = false` (normal son kullanıcı release ekranında dahili tanı UI gizli) olarak ayrıştırılmıştır.
+- `versionCode = 6`, `versionName = "1.0.5"` olarak artırılmıştır (dağıtılmış V5 `1.0.4-internal` / `versionCode = 5` üzerine).
+- `AnlaAppViewModel` artık `FutureServerEntitlementRepository` + `QuotaSyncingSecureAnalysisGateway` ile sunucu-yetkili kota/üyelik senkronizasyonu kullanır; yerel DataStore temizlenmesi sunucu kotasını sıfırlayamaz.
+- Ayrıntılı GATE 12 raporu: `docs/gate12/01_GATE_12_PRODUCTION_GATEWAY_AND_RELEASE_REPORT.md`.

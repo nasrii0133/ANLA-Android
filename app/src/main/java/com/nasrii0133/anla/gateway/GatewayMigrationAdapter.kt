@@ -173,11 +173,38 @@ class FutureServerEntitlementRepository(
 
     private val mutex = Mutex()
     private val scopedCache = MutableStateFlow<Map<String, EntitlementLoadState>>(emptyMap())
+    private val remoteSnapshots = MutableStateFlow<Map<String, RemoteQuotaSnapshot>>(emptyMap())
 
     override fun observeEntitlement(userId: String?): Flow<EntitlementLoadState> {
         val key = scopeKey(userId)
         return scopedCache.map { map ->
             map[key] ?: defaultInitialState(userId)
+        }
+    }
+
+    fun observeRemoteQuotaSnapshot(userId: String?): Flow<RemoteQuotaSnapshot?> {
+        val key = scopeKey(userId)
+        return remoteSnapshots.map { it[key] }
+    }
+
+    /**
+     * Başarılı bir sunucu analiz veya kota çağrısından dönen doğrulanmış [RemoteQuotaSnapshot]
+     * sonucunu ek bir ağ çağrısı yapmadan reaktif duruma yansıtır.
+     */
+    suspend fun applyServerQuotaSnapshot(snapshot: RemoteQuotaSnapshot) {
+        val cleanUid = (snapshot.entitlement.userId ?: snapshot.userId)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return
+        val key = scopeKey(cleanUid)
+        val mapped = GatewayMigrationAdapter.toUserEntitlement(
+            remoteQuota = snapshot,
+            isOfflineCacheOnly = false
+        )
+        val ready = EntitlementLoadState.Ready(mapped)
+        mutex.withLock {
+            scopedCache.value = scopedCache.value + (key to ready)
+            remoteSnapshots.value = remoteSnapshots.value + (key to snapshot)
         }
     }
 
@@ -200,7 +227,7 @@ class FutureServerEntitlementRepository(
             EntitlementLoadState.Loading -> UserEntitlement.signedInFree(
                 userId = cleanUid,
                 freeUsedDocuments = localFreeUsedProvider().coerceAtLeast(0),
-                source = EntitlementSource.LOCAL_FREE
+                source = EntitlementSource.CACHED_DISPLAY_ONLY
             )
         }
     }
@@ -223,19 +250,29 @@ class FutureServerEntitlementRepository(
                 isOfflineCacheOnly = false
             )
             val ready = EntitlementLoadState.Ready(mapped)
-            mutex.withLock { scopedCache.value = scopedCache.value + (key to ready) }
+            mutex.withLock {
+                scopedCache.value = scopedCache.value + (key to ready)
+                remoteSnapshots.value = remoteSnapshots.value + (key to snapshot)
+            }
             ready
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            val previous = (scopedCache.value[key] as? EntitlementLoadState.Ready)?.entitlement
+            val localUsed = localFreeUsedProvider().coerceAtLeast(0)
+            val previous = when (val prevState = scopedCache.value[key]) {
+                is EntitlementLoadState.Ready -> prevState.entitlement
+                is EntitlementLoadState.Error -> prevState.cachedEntitlement
+                else -> null
+            }
+            val safeCachedUsed = maxOf(previous?.freeUsedDocuments ?: 0, localUsed)
             val displayOnlyCache = previous?.copy(
                 plan = PlanTier.FREE,
                 subscriptionStatus = SubscriptionStatus.NONE,
-                source = EntitlementSource.CACHED_DISPLAY_ONLY
+                source = EntitlementSource.CACHED_DISPLAY_ONLY,
+                freeUsedDocuments = safeCachedUsed
             ) ?: UserEntitlement.signedInFree(
                 userId = cleanUid,
-                freeUsedDocuments = localFreeUsedProvider().coerceAtLeast(0),
+                freeUsedDocuments = safeCachedUsed,
                 source = EntitlementSource.CACHED_DISPLAY_ONLY
             )
             val errState = EntitlementLoadState.Error(
@@ -251,6 +288,7 @@ class FutureServerEntitlementRepository(
         val prevKey = scopeKey(previousUserId)
         mutex.withLock {
             scopedCache.value = scopedCache.value - prevKey
+            remoteSnapshots.value = remoteSnapshots.value - prevKey
         }
     }
 

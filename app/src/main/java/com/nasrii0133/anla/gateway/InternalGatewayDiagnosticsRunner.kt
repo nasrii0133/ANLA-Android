@@ -41,16 +41,17 @@ data class InternalGatewayDiagnosticsSnapshot(
 )
 
 /**
- * Yalnızca kontrollü internal test derlemelerinde (`BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true`)
+ * Yalnızca kontrollü dahili tanı derlemelerinde (`BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS == true`)
  * çalışan sunucu güvenlik doğrulama yürütücüsü.
  *
  * Güvenlik kuralları:
- * - Normal kullanıcı derlemelerinde (`ENABLE_INTERNAL_SERVER_GATEWAY == false`) hiçbir ağ çağrısı yapmaz.
+ * - Normal kullanıcı release derlemelerinde (`ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS == false`)
+ *   hiçbir dahili tanı çağrısı yapmaz ve UI'da görünmez.
  * - Gerçek kullanıcı belgesi, kişisel veri veya ham token/kimlik bilgisi kullanmaz ve göstermez.
  * - İstemci bayrağı sunucu yetkisi üretmez; tüm yetki ve App Check kararları sunucudadır.
  */
 class InternalGatewayDiagnosticsRunner(
-    private val internalEnabled: Boolean = BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY,
+    private val internalEnabled: Boolean = BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS,
     private val isDebugBuild: Boolean = BuildConfig.DEBUG,
     private val appCheckProviderName: String = AppCheckProviderInstaller.PROVIDER_NAME,
     private val appCheckStatusProvider: () -> String = { AppCheckProviderInstaller.statusSummary() },
