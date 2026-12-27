@@ -1,8 +1,9 @@
 # ANLA — Canlı Gemini Geçiş, Secret Manager ve Legacy Kapanış Runbook (GATE 9)
 
-- **Tarih:** 26 Aralık 2026
+- **Tarih:** 26–27 Aralık 2026
 - **Proje:** ANLA (`com.nasrii0133.anla`) | **Firebase:** `anla-f9e70` | **Bölge:** `europe-west1`
-- **Mevcut Canlı AI Durumu:** **`DISABLED`** (üretimde `DisabledLiveGeminiProvider` aktif; 0 canlı sunucu Gemini çağrısı)
+- **GATE 10 Durumu:** **`PASS`** (27 Aralık 2026 — fiziksel Play Store V5 `1.0.4-internal` cihazından `analyzeDocumentGateway` revizyon `analyzedocumentgateway-00006-xux` ve `GEMINI_API_KEY` v3 ile 1 kontrollü canlı analiz `g10live_925069594c12426b83a6be332cc23dc1` `COMPLETED`, token `188/250/438`, kota `5/5 → 4/5`, ardından kill switch anında `aiEnabled=false` olarak kapatıldı ve canlı doğrulandı).
+- **GATE 11 Durumu:** **`PASS`** (27 Aralık 2026 — `com.google.firebase:firebase-ai`, `FirebaseAiTextGenerator`, `FirebaseAiErrorMapper`, `LEGACY_CLIENT` ve üretim kaynaklarındaki `FakeSecureAnalysisGateway` kaldırıldı; tüm Android AI servisleri yalnızca `SecureAnalysisGateway` / `FirebaseFunctionsSecureAnalysisGateway` üzerinden sunucu-yetkili fail-closed modele bağlandı).
 
 ---
 
@@ -45,11 +46,12 @@ firebase.cmd functions:secrets:set GEMINI_API_KEY --project anla-f9e70
 
 ---
 
-## 4. Eski Doğrudan Gemini Anahtarı ve `LEGACY_CLIENT` Güvenli Geçiş Planı
+## 4. Eski Doğrudan Gemini Anahtarı ve `LEGACY_CLIENT` Kapanış Kaydı (GATE 10–12)
 
-Mevcut Closed Testing `1.0.2` (`versionCode = 3`) kullanıcılarının kesinti yaşamaması için sırayla:
-
-1. **Aşama A (Mevcut):** `1.0.2` kullanıcıları `LEGACY_CLIENT` (Firebase AI Logic + Play Integrity App Check) üzerinde sorunsuz çalışmaya devam eder; yeni sunucu gateway yalnızca Internal Testing ile doğrulanır.
-2. **Aşama B (Canlı Doğrulama Sonrası):** Fiziksel cihaz Play Integrity + tek sentetik canlı sunucu Gemini testi `PASS` olduktan sonra yeni Closed Testing sürümü (`PRODUCTION_SERVER` varsayılan) yayınlanır ve kullanıcıların geçişi gözlenir.
-3. **Aşama C (Eski Anahtar İptali):** Hiçbir istemci doğrudan API anahtarı kullanmadığı doğrulandıktan sonra kullanıcı eski doğrudan Gemini API anahtarını Google AI Studio / Google Cloud Console'dan manuel iptal eder.
-4. **Aşama D (`LEGACY_CLIENT` Kapanışı):** Tüm aktif test kullanıcıları sunucu gateway sürümüne geçtikten sonra `LEGACY_CLIENT` yolu kaldırılır.
+1. **GATE 10 (`PASS`):** `GEMINI_API_KEY` v3 yalnızca `analyzeDocumentGateway` fonksiyonuna (`Secret Manager`) bağlandı; gerçek cihaz Play Integrity + Auth + Privacy Shield + `LiveGeminiProvider` (`gemini-3.5-flash-lite`) uçtan uca doğrulandı ve `aiEnabled=false` ile güvenli kapatıldı.
+2. **GATE 11 (`PASS` — Server-Only AI Enforcement):**
+   - Android istemcisinden `com.google.firebase:firebase-ai` SDK'sı, `FirebaseAiTextGenerator`, `FirebaseAiErrorMapper` ve `AiGatewayMode.LEGACY_CLIENT` tamamen kaldırıldı.
+   - `GeminiDocumentAnalyzer`, `DocumentQaService` ve `DocumentComparisonService` yalnızca `SecureAnalysisGateway` (`FirebaseFunctionsSecureAnalysisGateway` → `europe-west1` `analyzeDocumentGateway`) üzerinden çalışır; varsayılan `ENABLE_INTERNAL_SERVER_GATEWAY=false` derlemelerinde fail-closed (`UnconfiguredServerAnalysisGateway`) davranır.
+   - İstemci tarafında Gemini API anahtarı, Secret Manager erişimi, doğrudan Gemini endpoint'i veya alternatif/legacy AI fallback yolu kesinlikle yasaktır ve kalıcı otomatik güvenlik testleriyle (`ServerOnlyAiEnforcementSecurityTest.kt`, `secretScan.mjs`) zorlanır.
+   - Dahili doğrulama ekranı (`InternalGatewayDiagnosticsScreen`) ve 4 güvenli gateway testi yalnızca `-PanlaInternalServerGateway=true` derlemelerinde korunur.
+3. **GATE 12 (Sıradaki Aşama):** Production default sunucu gateway aktivasyonu (`v5+` / kapalı test dağıtımı) ve kontrollü üretim açılışı.

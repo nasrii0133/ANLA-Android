@@ -98,7 +98,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
-    implementation(libs.firebase.ai)
     implementation(libs.firebase.functions)
     implementation(libs.firebase.appcheck)
     debugImplementation(libs.firebase.appcheck.debug)

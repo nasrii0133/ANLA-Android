@@ -384,15 +384,15 @@ class FirebaseFunctionsSecureAnalysisGatewayTest {
     }
 
     @Test
-    fun gatewayProvider_preservesLegacyDefaultAndEnablesProductionOnlyForInternalFlag() {
-        // Varsayılan derlemede (normal kullanıcı / closed testing) internal flag kapalı kalmalı
+    fun gatewayProvider_failsClosedByDefaultAndEnablesProductionOnlyForInternalFlag() {
+        // Varsayılan derlemede (normal kullanıcı / closed testing) internal flag kapalı ve fail-closed kalmalı
         assertFalse(BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY)
 
         val defaultConfig = AnlaGatewayProvider.resolveDefaultEndpointConfig(
             isDebugBuild = false,
             internalServerGatewayEnabled = false
         )
-        assertEquals(AiGatewayMode.LEGACY_CLIENT, defaultConfig.mode)
+        assertEquals(AiGatewayMode.DISABLED, defaultConfig.mode)
         assertTrue(
             AnlaGatewayProvider.createDefaultGateway(
                 isDebugBuild = false,

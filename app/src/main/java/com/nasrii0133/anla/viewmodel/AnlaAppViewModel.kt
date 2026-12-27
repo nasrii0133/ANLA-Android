@@ -8,9 +8,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nasrii0133.anla.analysis.AnalysisOutcome
 import com.nasrii0133.anla.analysis.DocumentAnalysisResult
-import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
+import com.nasrii0133.anla.gateway.AnlaGatewayProvider
+import com.nasrii0133.anla.gateway.SecureAnalysisGateway
 import com.nasrii0133.anla.auth.AuthActionResult
 import com.nasrii0133.anla.auth.AuthDeleteResult
 import com.nasrii0133.anla.auth.AuthState
@@ -179,10 +180,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val appContext: Context = application.applicationContext
 
     private val offlineAnalyzer = OfflineRuleBasedAnalyzer()
-    private val aiTextGenerator = FirebaseAiTextGenerator()
-    private val geminiAnalyzer = GeminiDocumentAnalyzer(aiGenerator = aiTextGenerator)
-    private val documentQaService = DocumentQaService(aiGenerator = aiTextGenerator)
-    private val comparisonService = DocumentComparisonService(aiGenerator = aiTextGenerator)
+    private val secureAnalysisGateway: SecureAnalysisGateway = AnlaGatewayProvider.createDefaultGateway()
+    private val geminiAnalyzer = GeminiDocumentAnalyzer(gateway = secureAnalysisGateway)
+    private val documentQaService = DocumentQaService(gateway = secureAnalysisGateway)
+    private val comparisonService = DocumentComparisonService(gateway = secureAnalysisGateway)
     private val processorRegistry = DocumentProcessorRegistry()
     private val quotaManager = DocumentQuotaManager.create(appContext)
     private val entitlementRepository: EntitlementRepository = LocalFreeEntitlementRepository(

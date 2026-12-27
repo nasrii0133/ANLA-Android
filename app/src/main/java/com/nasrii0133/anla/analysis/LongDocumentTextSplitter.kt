@@ -6,7 +6,7 @@ package com.nasrii0133.anla.analysis
  */
 object LongDocumentTextSplitter {
 
-    const val SINGLE_REQUEST_MAX_CHARS: Int = 24_000
+    const val SINGLE_REQUEST_MAX_CHARS: Int = 20_000
     const val CHUNK_TARGET_CHARS: Int = 18_000
     const val MAX_TOTAL_ANALYSIS_CHARS: Int = 180_000
     const val MAX_CHUNKS: Int = 10

@@ -10,13 +10,17 @@ import android.util.Log
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.nasrii0133.anla.analysis.AiGenerationRequest
-import com.nasrii0133.anla.analysis.AiGenerationResult
-import com.nasrii0133.anla.analysis.AiTextGenerator
 import com.nasrii0133.anla.analysis.AnalysisErrorType
 import com.nasrii0133.anla.analysis.AnalysisOutcome
-import com.nasrii0133.anla.analysis.FirebaseAiTextGenerator
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
+import com.nasrii0133.anla.gateway.AnlaGatewayProvider
+import com.nasrii0133.anla.gateway.GatewayError
+import com.nasrii0133.anla.gateway.GatewayErrorCategory
+import com.nasrii0133.anla.gateway.RemoteQuotaSnapshot
+import com.nasrii0133.anla.gateway.SecureAnalysisGateway
+import com.nasrii0133.anla.gateway.SecureAnalysisRequest
+import com.nasrii0133.anla.gateway.SecureAnalysisResult
+import com.nasrii0133.anla.gateway.UnconfiguredServerAnalysisGateway
 import com.nasrii0133.anla.compare.DocumentComparisonOutcome
 import com.nasrii0133.anla.compare.DocumentComparisonService
 import com.nasrii0133.anla.rag.DocumentQaService
@@ -245,37 +249,63 @@ class EndToEndMultiFormatVerificationInstrumentedTest {
     }
 
     /**
-     * Faz 3.1: Firebase AI Logic hata yönetimi ve yapılandırılmış JSON ayrıştırma doğrulaması (MOCK).
+     * GATE 11: Sunucu-yetkili gateway hata yönetimi ve yapılandırılmış JSON ayrıştırma doğrulaması (MOCK).
      */
     @Test
-    fun firebaseAiErrorAndStructuredParsing_workEndToEndWithMockGenerator(): Unit = runBlocking {
-        fun analyzerWith(result: AiGenerationResult): GeminiDocumentAnalyzer {
-            return GeminiDocumentAnalyzer(aiGenerator = object : AiTextGenerator {
-                override suspend fun generate(request: AiGenerationRequest): AiGenerationResult = result
-            })
-        }
+    fun serverGatewayErrorAndStructuredParsing_workEndToEndWithMockGateway(): Unit = runBlocking {
+        fun mockGateway(responder: (SecureAnalysisRequest) -> SecureAnalysisResult): SecureAnalysisGateway =
+            object : SecureAnalysisGateway {
+                override suspend fun analyzeDocument(request: SecureAnalysisRequest): SecureAnalysisResult =
+                    responder(request)
 
-        val emptyRes = analyzerWith(AiGenerationResult.Success("{}")).analyze("   ")
+                override suspend fun getQuotaStatus(): RemoteQuotaSnapshot =
+                    RemoteQuotaSnapshot(userId = "inst_test_uid")
+            }
+
+        fun okResp(req: SecureAnalysisRequest, json: String): SecureAnalysisResult =
+            SecureAnalysisResult.Success(
+                operationId = req.operationId,
+                structuredJson = json,
+                documentFingerprint = "a".repeat(64),
+                provider = "TEST_SERVER_GATEWAY",
+                model = "gemini-3.5-flash-lite",
+                quotaSnapshot = RemoteQuotaSnapshot(userId = "inst_test_uid")
+            )
+
+        fun analyzerWith(responder: (SecureAnalysisRequest) -> SecureAnalysisResult): GeminiDocumentAnalyzer =
+            GeminiDocumentAnalyzer(gateway = mockGateway(responder))
+
+        val emptyRes = analyzerWith { req -> okResp(req, "{}") }.analyze("   ")
         assertTrue(emptyRes is AnalysisOutcome.Failure && emptyRes.type == AnalysisErrorType.EMPTY_TEXT)
 
-        val appCheckFail = analyzerWith(
-            AiGenerationResult.Failure(AnalysisErrorType.APP_CHECK_FAILED, "İstek doğrulanamadı.")
-        ).analyze("Örnek metin")
+        val appCheckFail = analyzerWith { req ->
+            SecureAnalysisResult.Failure(
+                req.operationId,
+                GatewayError(GatewayErrorCategory.APP_CHECK_FAILED, "İstek doğrulanamadı.")
+            )
+        }.analyze("Örnek metin")
         assertTrue(appCheckFail is AnalysisOutcome.Failure && appCheckFail.type == AnalysisErrorType.APP_CHECK_FAILED)
 
-        val rateLimitFail = analyzerWith(
-            AiGenerationResult.Failure(AnalysisErrorType.RATE_LIMITED, "Kullanım sınırına ulaşıldı.")
-        ).analyze("Örnek metin")
+        val rateLimitFail = analyzerWith { req ->
+            SecureAnalysisResult.Failure(
+                req.operationId,
+                GatewayError(GatewayErrorCategory.RATE_LIMITED, "Kullanım sınırına ulaşıldı.")
+            )
+        }.analyze("Örnek metin")
         assertTrue(rateLimitFail is AnalysisOutcome.Failure && rateLimitFail.type == AnalysisErrorType.RATE_LIMITED)
 
-        val safetyFail = analyzerWith(
-            AiGenerationResult.Success(text = "", finishReason = "SAFETY")
-        ).analyze("Örnek metin")
-        assertTrue(safetyFail is AnalysisOutcome.Failure)
+        val safetyFail = analyzerWith { req ->
+            SecureAnalysisResult.Failure(
+                req.operationId,
+                GatewayError(GatewayErrorCategory.SAFETY_BLOCKED, "Güvenlik engeli.")
+            )
+        }.analyze("Örnek metin")
+        assertTrue(safetyFail is AnalysisOutcome.Failure && safetyFail.type == AnalysisErrorType.SAFETY_BLOCKED)
 
-        val fencedJson = analyzerWith(
-            AiGenerationResult.Success(
-                text = """
+        val fencedJson = analyzerWith { req ->
+            okResp(
+                req,
+                """
                     ```json
                     {
                       "documentType": "Ders Notu",
@@ -287,31 +317,29 @@ class EndToEndMultiFormatVerificationInstrumentedTest {
                     ```
                 """.trimIndent()
             )
-        ).analyze("Yapay zekâ ve makine öğrenmesi temelleri.")
+        }.analyze("Yapay zekâ ve makine öğrenmesi temelleri.")
         assertTrue(fencedJson is AnalysisOutcome.Success)
         val ok = (fencedJson as AnalysisOutcome.Success).result
         assertEquals("Ders Notu", ok.documentType)
         assertEquals(2, ok.keyPoints.size)
         assertEquals(1, ok.difficultTerms.size)
 
-        // Mock RAG & Karşılaştırma yapılandırılmış JSON testi
-        val ragMock = DocumentQaService(aiGenerator = object : AiTextGenerator {
-            override suspend fun generate(request: AiGenerationRequest): AiGenerationResult {
-                return AiGenerationResult.Success(
-                    """{"foundInDocument":true,"answer":"SQL sorgulama dilidir.","citedSections":["Bölüm 1"],"generalInfoNote":""}"""
-                )
-            }
+        // Mock RAG & Karşılaştırma yapılandırılmış JSON testi (yalnızca SecureAnalysisGateway)
+        val ragMock = DocumentQaService(gateway = mockGateway { req ->
+            okResp(
+                req,
+                """{"foundInDocument":true,"answer":"SQL sorgulama dilidir.","citedSections":["Bölüm 1"],"generalInfoNote":""}"""
+            )
         })
         val ragOut = ragMock.askQuestion("Bölüm 1: SQL ilişkisel veri tabanlarını sorgular.", "SQL nedir?")
         assertTrue(ragOut is RagAnswerOutcome.Success)
         assertTrue((ragOut as RagAnswerOutcome.Success).answer.foundInDocument)
 
-        val cmpMock = DocumentComparisonService(aiGenerator = object : AiTextGenerator {
-            override suspend fun generate(request: AiGenerationRequest): AiGenerationResult {
-                return AiGenerationResult.Success(
-                    """{"generalSummary":"TXT desteği eklendi.","commonPoints":["PDF"],"differences":["Belge 2'de TXT var"],"changedDates":[],"changedAmounts":[],"differentObligations":[],"attentionPoints":[]}"""
-                )
-            }
+        val cmpMock = DocumentComparisonService(gateway = mockGateway { req ->
+            okResp(
+                req,
+                """{"generalSummary":"TXT desteği eklendi.","commonPoints":["PDF"],"differences":["Belge 2'de TXT var"],"changedDates":[],"changedAmounts":[],"differentObligations":[],"attentionPoints":[]}"""
+            )
         })
         val docxBytes = buildSyntheticDocxBytes(
             """<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>PDF ve TXT desteklenir.</w:t></w:r></w:p></w:body></w:document>"""
@@ -321,47 +349,28 @@ class EndToEndMultiFormatVerificationInstrumentedTest {
         assertTrue(cmpOut is DocumentComparisonOutcome.Success)
         assertFalse((cmpOut as DocumentComparisonOutcome.Success).result.differences.isEmpty())
 
-        Log.i("ANLA_VERIFY", "FIREBASE_AI_MOCK_E2E_PASS")
+        Log.i("ANLA_VERIFY", "SERVER_GATEWAY_MOCK_E2E_PASS")
         Unit
     }
 
     /**
-     * Faz 3.1: Canlı Firebase AI Logic + App Check emülatör bağlantı yoklaması.
-     * Konsol / App Check token kaydı yapılmamışsa çökmeden BLOCKED bilgisini loglar;
-     * canlı yanıt dönerse LIVE_FIREBASE_AI_PASS olarak loglar.
+     * GATE 11: Varsayılan derlemede legacy istemci AI yolu kapalı ve sunucu gateway fail-closed davranır.
      */
     @Test
-    fun liveFirebaseAiLogicProbe_checksRealFirebaseProxyWithoutCrashing(): Unit = runBlocking {
-        val analyzer = GeminiDocumentAnalyzer(
-            aiGenerator = FirebaseAiTextGenerator(
-                timeoutMs = 25_000L,
-                retryDelaysMs = longArrayOf() // Yoklamada gereksiz bekleme yapma
-            )
+    fun serverOnlyGatewayFailClosed_blocksDirectClientAiWithoutCrashing(): Unit = runBlocking {
+        val defaultGateway = AnlaGatewayProvider.createDefaultGateway(
+            isDebugBuild = true,
+            internalServerGatewayEnabled = false
         )
-        val t0 = System.currentTimeMillis()
-        val outcome = analyzer.analyze(
-            "ANLA Test Belgesi: Yapay zekâ, makinelerin bilişsel görevleri yerine getirmesini sağlayan yöntemlerdir."
+        assertTrue(defaultGateway is UnconfiguredServerAnalysisGateway)
+        val outcome = GeminiDocumentAnalyzer(gateway = defaultGateway).analyze(
+            "ANLA Test Belgesi: Sunucu-yetkili fail-closed doğrulaması."
         )
-        val dt = System.currentTimeMillis() - t0
-        when (outcome) {
-            is AnalysisOutcome.Success -> {
-                assertTrue(outcome.result.summary.isNotBlank())
-                Log.i(
-                    "ANLA_VERIFY",
-                    "LIVE_FIREBASE_AI_PASS elapsedMs=$dt summaryLen=${outcome.result.summary.length} keyPoints=${outcome.result.keyPoints.size}"
-                )
-            }
-
-            is AnalysisOutcome.Failure -> {
-                // Canlı Firebase AI Logic API / App Check konsol etkinleştirmesi dış bağımlılıktır;
-                // uygulamanın çökmeden anlaşılır Türkçe hata döndürdüğünü doğrularız.
-                assertTrue(outcome.message.isNotBlank())
-                Log.w(
-                    "ANLA_VERIFY",
-                    "LIVE_FIREBASE_AI_BLOCKED elapsedMs=$dt type=${outcome.type} msg=${outcome.message}"
-                )
-            }
-        }
+        assertTrue(outcome is AnalysisOutcome.Failure)
+        val fail = outcome as AnalysisOutcome.Failure
+        assertEquals(AnalysisErrorType.CONFIGURATION_ERROR, fail.type)
+        assertTrue(fail.message.isNotBlank())
+        Log.i("ANLA_VERIFY", "SERVER_ONLY_FAIL_CLOSED_PASS type=${fail.type}")
         Unit
     }
 }

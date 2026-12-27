@@ -1,8 +1,5 @@
 package com.nasrii0133.anla.privacy
 
-import com.nasrii0133.anla.analysis.AiGenerationRequest
-import com.nasrii0133.anla.analysis.AiGenerationResult
-import com.nasrii0133.anla.analysis.AiTextGenerator
 import com.nasrii0133.anla.analysis.AnalysisOutcome
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.compare.DocumentComparisonOutcome
@@ -11,7 +8,10 @@ import com.nasrii0133.anla.gateway.CallableTransport
 import com.nasrii0133.anla.gateway.FirebaseFunctionsSecureAnalysisGateway
 import com.nasrii0133.anla.gateway.GatewayOperationType
 import com.nasrii0133.anla.gateway.OperationId
+import com.nasrii0133.anla.gateway.RemoteQuotaSnapshot
+import com.nasrii0133.anla.gateway.SecureAnalysisGateway
 import com.nasrii0133.anla.gateway.SecureAnalysisRequest
+import com.nasrii0133.anla.gateway.SecureAnalysisResult
 import com.nasrii0133.anla.rag.DocumentQaService
 import com.nasrii0133.anla.rag.RagAnswerOutcome
 import kotlinx.coroutines.runBlocking
@@ -112,40 +112,52 @@ class PrivacyShieldSanitizerTest {
     }
 
     @Test
-    fun outboundPipelines_maskPiiBeforeReachingAiGeneratorAndCallableTransport() = runBlocking {
-        val capturedPrompts = mutableListOf<String>()
-        val fakeGenerator = object : AiTextGenerator {
-            override suspend fun generate(request: AiGenerationRequest): AiGenerationResult {
-                capturedPrompts.add(request.userPrompt)
-                val plainText = when (request.operationName) {
-                    "DocumentRAG" -> "Ödeme bilgileri gizlilik kalkanı ile maskelenmiştir."
-                    "DocumentCompare" -> "İki belge arasında ödeme hesabı ve koşullarda farklar bulunmaktadır."
-                    else -> "Belge özeti güvenli biçimde oluşturuldu."
+    fun outboundPipelines_maskPiiBeforeReachingServerGatewayAndCallableTransport() = runBlocking {
+        val capturedPayloadsText = mutableListOf<String>()
+        val fakeGateway = object : SecureAnalysisGateway {
+            override suspend fun analyzeDocument(request: SecureAnalysisRequest): SecureAnalysisResult {
+                capturedPayloadsText.add(
+                    listOfNotNull(request.text, request.secondaryText, request.question).joinToString("\n")
+                )
+                val plainText = when (request.operationType) {
+                    GatewayOperationType.DOCUMENT_RAG -> "Ödeme bilgileri gizlilik kalkanı ile maskelenmiştir."
+                    GatewayOperationType.DOCUMENT_COMPARE -> "İki belge arasında ödeme hesabı ve koşullarda farklar bulunmaktadır."
+                    GatewayOperationType.DOCUMENT_ANALYSIS -> "Belge özeti güvenli biçimde oluşturuldu."
                 }
-                return AiGenerationResult.Success(text = plainText)
+                return SecureAnalysisResult.Success(
+                    operationId = request.operationId,
+                    structuredJson = plainText,
+                    documentFingerprint = "a".repeat(64),
+                    provider = "TEST_GATEWAY",
+                    model = "gemini-3.5-flash-lite",
+                    quotaSnapshot = RemoteQuotaSnapshot(userId = "uid_pii_test")
+                )
             }
+
+            override suspend fun getQuotaStatus(): RemoteQuotaSnapshot =
+                RemoteQuotaSnapshot(userId = "uid_pii_test")
         }
 
         val sensitiveDoc = "Kiracı TCKN $syntheticValidTckn, e-posta kiraci@ornek.invalid, IBAN $syntheticTrIban."
 
         // 1. GeminiDocumentAnalyzer
-        val analysisOutcome = GeminiDocumentAnalyzer(aiGenerator = fakeGenerator).analyze(sensitiveDoc)
+        val analysisOutcome = GeminiDocumentAnalyzer(gateway = fakeGateway).analyze(sensitiveDoc)
         assertTrue(analysisOutcome is AnalysisOutcome.Success)
         assertTrue((analysisOutcome as AnalysisOutcome.Success).result.notice.orEmpty().contains("Gizlilik Kalkanı"))
 
         // 2. DocumentQaService (RAG)
-        val ragOutcome = DocumentQaService(aiGenerator = fakeGenerator)
+        val ragOutcome = DocumentQaService(gateway = fakeGateway)
             .askQuestion(sensitiveDoc, "kiraci@ornek.invalid adresine ödeme ne zaman?")
         assertTrue(ragOutcome is RagAnswerOutcome.Success)
 
         // 3. DocumentComparisonService
-        val cmpOutcome = DocumentComparisonService(aiGenerator = fakeGenerator)
+        val cmpOutcome = DocumentComparisonService(gateway = fakeGateway)
             .compare(sensitiveDoc, "Yeni sözleşme IBAN: $syntheticDeIban")
         assertTrue(cmpOutcome is DocumentComparisonOutcome.Success)
         assertTrue((cmpOutcome as DocumentComparisonOutcome.Success).result.notice.orEmpty().contains("Gizlilik Kalkanı"))
 
-        assertEquals(3, capturedPrompts.size)
-        for (prompt in capturedPrompts) {
+        assertEquals(3, capturedPayloadsText.size)
+        for (prompt in capturedPayloadsText) {
             assertFalse("Ham TCKN AI'ya gitmemeli", prompt.contains(syntheticValidTckn))
             assertFalse("Ham e-posta AI'ya gitmemeli", prompt.contains("kiraci@ornek.invalid"))
             assertFalse("Ham TR IBAN AI'ya gitmemeli", prompt.contains("TR33"))

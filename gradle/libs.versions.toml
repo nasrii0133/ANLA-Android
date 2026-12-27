@@ -43,7 +43,6 @@ mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition"
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
-firebase-ai = { group = "com.google.firebase", name = "firebase-ai" }
 firebase-functions = { group = "com.google.firebase", name = "firebase-functions" }
 firebase-appcheck = { group = "com.google.firebase", name = "firebase-appcheck" }
 firebase-appcheck-debug = { group = "com.google.firebase", name = "firebase-appcheck-debug" }

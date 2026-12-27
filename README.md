@@ -4,7 +4,7 @@ ANLA, kullanıcıların karmaşık belgeleri (sözleşmeler, faturalar, ders not
 
 - **Paket Adı:** `com.nasrii0133.anla`
 - **Mevcut Sürüm:** `1.0.2` (`versionCode = 3`)
-- **Teknolojiler:** Kotlin `2.0.21`, AGP `8.13.2`, Jetpack Compose (Material 3), Navigation Compose `2.8.5`, Google ML Kit Text Recognition `16.0.1`, PdfBox-Android `2.0.27.0`, Android `PdfRenderer`, Android `PdfDocument`, Google Gemini API (`gemini-3.5-flash-lite`), Android Jetpack DataStore `1.1.1`, Firebase Authentication & Android Credential Manager, Android TextToSpeech.
+- **Teknolojiler:** Kotlin `2.0.21`, AGP `8.13.2`, Jetpack Compose (Material 3), Navigation Compose `2.8.5`, Google ML Kit Text Recognition `16.0.1`, PdfBox-Android `2.0.27.0`, Android `PdfRenderer`, Android `PdfDocument`, Firebase Callable Cloud Functions v2 (`europe-west1`) + Sunucu Yetkili Gemini Developer API (`gemini-3.5-flash-lite`, Google Cloud Secret Manager), Firebase App Check (Play Integrity), Android Jetpack Room & DataStore `1.1.1`, Firebase Authentication & Android Credential Manager, Android TextToSpeech.
 
 ---
 
@@ -29,7 +29,7 @@ ANLA, kullanıcıların karmaşık belgeleri (sözleşmeler, faturalar, ders not
 - **Dijital PDF vs Taranmış PDF:** Dijital PDF'lerde metin doğrudan `PdfBox-Android` ile çıkarılır; metin katmanı olmayan taranmış sayfalarda ise `PdfRenderer` ile sınırlı çözünürlükte görüntü üretilip mevcut Google ML Kit OCR motoruna aktarılır.
 - **DOCX vs Eski `.doc`:** Yalnızca modern OOXML `.docx` desteklenir; eski Word 97–2003 (`.doc`) biçimi desteklenmez.
 - **Gömülü Görseller ve Şifreli Belgeler:** Word (`.docx`) içindeki gömülü görsellerin OCR ile okunması ve şifre korumalı PDF/Word dosyalarının açılması bu sürümde desteklenmemektedir.
-- **Yerel Çıkarma ve Yapay Zekâ Ayrımı:** Belge metninin çıkarılması, hızlı özet, kopyalama, PDF dışa aktarma ve ücretsiz kota kontrolü cihaz üzerinde çevrimdışı çalışır. Gemini AI analizi, belgeye soru sor (RAG) ve iki belge karşılaştırma için internet bağlantısı ve yapılandırılmış Gemini API erişimi gerekir. Ham ikili PDF/Word dosyaları Gemini'ye gönderilmez; yalnızca çıkarılan metin gönderilir.
+- **Yerel Çıkarma ve Sunucu-Yetkili Yapay Zekâ Ayrımı (GATE 11):** Belge metninin çıkarılması, hızlı özet, kopyalama, PDF dışa aktarma ve yerel geçmiş cihaz üzerinde çevrimdışı çalışır. AI analizi, belgeye soru sor (RAG) ve iki belge karşılaştırma istekleri **yalnızca Firebase Callable Cloud Functions (`europe-west1`) sunucu geçidi** üzerinden yürütülür; Android istemcisinde doğrudan Gemini API anahtarı veya istemci-tarafı Firebase AI Logic SDK'sı bulunmaz. Gönderim öncesinde çift katmanlı **Privacy Shield** hassas verileri maskeler; Auth, Play Integrity App Check veya kill switch engeli durumunda uygulama **fail-closed** davranır ve alternatif doğrudan AI yoluna düşmez. Ham ikili PDF/Word dosyaları sunucuya gönderilmez.
 
 ---
 

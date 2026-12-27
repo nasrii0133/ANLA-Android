@@ -445,12 +445,12 @@ class SecureAnalysisGatewayUnitTest {
     }
 
     @Test
-    fun gatewayModeResolver_blocksEmulatorInReleaseAndPreservesLegacyDefault() {
+    fun gatewayModeResolver_blocksEmulatorInReleaseAndFailsClosedWhenDisabled() {
         val releaseEmulatorAttempt = AiGatewayModeResolver.resolveSafeConfig(
             requestedMode = AiGatewayMode.EMULATOR,
             isDebugBuild = false
         )
-        assertEquals(AiGatewayMode.LEGACY_CLIENT, releaseEmulatorAttempt.mode)
+        assertEquals(AiGatewayMode.DISABLED, releaseEmulatorAttempt.mode)
         assertFalse(releaseEmulatorAttempt.isEmulatorConfigured)
         assertEquals(null, releaseEmulatorAttempt.emulatorHost)
 
@@ -459,7 +459,7 @@ class SecureAnalysisGatewayUnitTest {
             isDebugBuild = false,
             productionServerEnabled = false
         )
-        assertEquals(AiGatewayMode.LEGACY_CLIENT, releaseProdDisabled.mode)
+        assertEquals(AiGatewayMode.DISABLED, releaseProdDisabled.mode)
 
         val debugEmulator = AiGatewayModeResolver.resolveSafeConfig(
             requestedMode = AiGatewayMode.EMULATOR,

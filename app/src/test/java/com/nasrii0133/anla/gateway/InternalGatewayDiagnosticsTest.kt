@@ -46,7 +46,7 @@ class InternalGatewayDiagnosticsTest {
 
         val snap = runner.createInitialSnapshot("uid_sensitive_123456789")
         assertFalse(snap.isInternalBuildEnabled)
-        assertEquals(AiGatewayMode.LEGACY_CLIENT, snap.endpointMode)
+        assertEquals(AiGatewayMode.DISABLED, snap.endpointMode)
         assertEquals("uid_se...", snap.maskedUid)
         assertNull(InternalGatewayDiagnosticsRunner.maskUid("   "))
 

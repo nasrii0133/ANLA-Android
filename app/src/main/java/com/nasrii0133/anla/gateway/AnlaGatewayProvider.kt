@@ -3,12 +3,13 @@ package com.nasrii0133.anla.gateway
 import com.nasrii0133.anla.BuildConfig
 
 /**
- * ANLA güvenli gateway oluşturucu.
+ * ANLA güvenli sunucu-yetkili gateway oluşturucu (GATE 11: yalnızca sunucu yolu).
  *
- * - Normal kullanıcı derlemelerinde (`BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == false`)
- *   mevcut `LEGACY_CLIENT` davranışı korunur ve canlı Cloud Functions istemcisi etkinleştirilmez.
- * - Yalnızca kontrollü internal test yapılandırmasında (`-PanlaInternalServerGateway=true`)
- *   `europe-west1` üzerindeki gerçek [FirebaseFunctionsSecureAnalysisGateway] oluşturulur.
+ * - `BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == false` iken [AiGatewayMode.DISABLED]
+ *   seçilir ve [UnconfiguredServerAnalysisGateway] ile fail-closed davranılır
+ *   (doğrudan istemci AI SDK veya alternatif fallback yolu yoktur).
+ * - `BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true` iken `europe-west1` üzerindeki
+ *   gerçek [FirebaseFunctionsSecureAnalysisGateway] oluşturulur.
  */
 object AnlaGatewayProvider {
 
@@ -19,7 +20,7 @@ object AnlaGatewayProvider {
         val requested = if (internalServerGatewayEnabled) {
             AiGatewayMode.PRODUCTION_SERVER
         } else {
-            AiGatewayMode.LEGACY_CLIENT
+            AiGatewayMode.DISABLED
         }
         return AiGatewayModeResolver.resolveSafeConfig(
             requestedMode = requested,
@@ -44,7 +45,7 @@ object AnlaGatewayProvider {
         isDebugBuild: Boolean = BuildConfig.DEBUG
     ): SecureAnalysisGateway {
         return when (config.mode) {
-            AiGatewayMode.LEGACY_CLIENT -> UnconfiguredServerAnalysisGateway()
+            AiGatewayMode.DISABLED -> UnconfiguredServerAnalysisGateway()
             AiGatewayMode.EMULATOR -> {
                 if (!isDebugBuild || !config.isEmulatorConfigured) {
                     UnconfiguredServerAnalysisGateway()

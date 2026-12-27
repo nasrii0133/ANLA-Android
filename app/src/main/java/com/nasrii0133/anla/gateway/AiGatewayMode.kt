@@ -1,20 +1,20 @@
 package com.nasrii0133.anla.gateway
 
 /**
- * ANLA AI analiz yürütme yolu geçiş bayrağı (Faz 5.5 hazırlık).
+ * ANLA sunucu-yetkili AI analiz yürütme yolu modu (GATE 11: Legacy istemci AI kapatıldı).
  *
- * - [LEGACY_CLIENT]: Mevcut çalışan Firebase AI Logic istemci yolu (varsayılan; kapalı test korunur).
+ * - [DISABLED]: Sunucu gateway etkinleştirilmediğinde fail-closed kapalı mod (0 doğrudan AI çağrısı).
  * - [EMULATOR]: Yalnızca DEBUG derlemelerinde yerel Firebase Functions Emulator testi için.
- * - [PRODUCTION_SERVER]: Faz 5.6 kullanıcı onayı ve Blaze deploy sonrası sunucu yetkili gateway.
+ * - [PRODUCTION_SERVER]: `europe-west1` üzerindeki Firebase Callable Cloud Functions gateway.
  */
 enum class AiGatewayMode {
-    LEGACY_CLIENT,
+    DISABLED,
     EMULATOR,
     PRODUCTION_SERVER
 }
 
 data class GatewayEndpointConfig(
-    val mode: AiGatewayMode = AiGatewayMode.LEGACY_CLIENT,
+    val mode: AiGatewayMode = AiGatewayMode.DISABLED,
     val region: String = DEFAULT_REGION,
     val callableTimeoutMillis: Long = DEFAULT_CALLABLE_TIMEOUT_MS,
     val emulatorHost: String? = null,
@@ -36,8 +36,8 @@ data class GatewayEndpointConfig(
 }
 
 /**
- * Release derlemelerinde yanlışlıkla yerel emülatör adresine veya doğrulanmamış
- * sunucu yoluna yönlenmeyi engelleyen güvenli mod çözümleyici.
+ * Release derlemelerinde yanlışlıkla yerel emülatör adresine veya etkinleştirilmemiş
+ * sunucu yoluna yönlenmeyi engelleyen fail-closed mod çözümleyici.
  */
 object AiGatewayModeResolver {
 
@@ -47,12 +47,12 @@ object AiGatewayModeResolver {
         productionServerEnabled: Boolean = false
     ): GatewayEndpointConfig {
         val safeMode = when (requestedMode) {
-            AiGatewayMode.LEGACY_CLIENT -> AiGatewayMode.LEGACY_CLIENT
-            AiGatewayMode.EMULATOR -> if (isDebugBuild) AiGatewayMode.EMULATOR else AiGatewayMode.LEGACY_CLIENT
+            AiGatewayMode.DISABLED -> AiGatewayMode.DISABLED
+            AiGatewayMode.EMULATOR -> if (isDebugBuild) AiGatewayMode.EMULATOR else AiGatewayMode.DISABLED
             AiGatewayMode.PRODUCTION_SERVER -> if (productionServerEnabled) {
                 AiGatewayMode.PRODUCTION_SERVER
             } else {
-                AiGatewayMode.LEGACY_CLIENT
+                AiGatewayMode.DISABLED
             }
         }
 

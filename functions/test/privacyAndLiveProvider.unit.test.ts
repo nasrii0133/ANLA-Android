@@ -796,3 +796,68 @@ describe("9. Kontrollü Sunucu Test Hesabı İzolasyonu ve Atomik Günlük Limit
     assert.equal(slowProvider.callCount, 1);
   });
 });
+
+describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (GATE 11)", () => {
+  it("functions/src/index.ts yalnızca getQuotaStatusGateway ve analyzeDocumentGateway callable fonksiyonlarını dışa aktarır", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const indexSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "index.ts"),
+      "utf8"
+    );
+    const exportedFunctions = Array.from(
+      indexSource.matchAll(/export\s+const\s+([A-Za-z0-9_]+)\s*=\s*onCall\s*\(/g),
+      (m) => m[1]
+    ).sort();
+    assert.deepEqual(exportedFunctions, ["analyzeDocumentGateway", "getQuotaStatusGateway"]);
+    assert.equal(indexSource.includes("firebase-ai"), false);
+    assert.equal(indexSource.includes("LEGACY_CLIENT"), false);
+  });
+
+  it("Üretimde sağlayıcı fabrikası secret eksikliğinde veya hata durumunda asla alternatif/mock sağlayıcıya geri düşmez", async () => {
+    const { createSafeServerProvider, resolveServerProviderMode } = await import(
+      "../src/providers/providerFactory"
+    );
+    const { DisabledLiveGeminiProvider } = await import("../src/providers/aiProvider");
+
+    // Production projectId + emulator=false -> secret yoksa DISABLED (MockGeminiProvider ASLA dönmez)
+    assert.equal(
+      resolveServerProviderMode({
+        config: CLOSED_TEST_PRODUCTION_CONFIG,
+        projectId: "anla-f9e70",
+        isEmulator: false,
+        liveGeminiEnvFlag: "true",
+        hasConfiguredSecret: false,
+        apiKeyProvider: () => undefined
+      }),
+      "DISABLED"
+    );
+
+    // Production projectId + emulator=true sahte bayrağı -> demo-* olmadığı için yine DISABLED (MockGeminiProvider ASLA dönmez)
+    assert.equal(
+      resolveServerProviderMode({
+        config: CLOSED_TEST_PRODUCTION_CONFIG,
+        projectId: "anla-f9e70",
+        isEmulator: true,
+        liveGeminiEnvFlag: "false",
+        hasConfiguredSecret: false,
+        apiKeyProvider: () => undefined
+      }),
+      "DISABLED"
+    );
+
+    const provider = createSafeServerProvider({
+      config: CLOSED_TEST_PRODUCTION_CONFIG,
+      projectId: "anla-f9e70",
+      isEmulator: true,
+      liveGeminiEnvFlag: "false",
+      hasConfiguredSecret: false,
+      apiKeyProvider: () => undefined
+    });
+    assert.ok(provider instanceof DisabledLiveGeminiProvider);
+    await assert.rejects(
+      () => provider.generateStructured(),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+  });
+});

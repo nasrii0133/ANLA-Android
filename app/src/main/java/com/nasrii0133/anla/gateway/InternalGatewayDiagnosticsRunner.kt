@@ -329,7 +329,7 @@ class InternalGatewayDiagnosticsRunner(
             kind = kind,
             outcome = InternalDiagnosticOutcome.EXPECTED_REJECTION,
             categoryLabel = "INTERNAL_DISABLED",
-            summary = "Dahili sunucu doğrulaması normal kullanıcı derlemelerinde kapalıdır (LEGACY_CLIENT korunuyor).",
+            summary = "Dahili sunucu doğrulaması normal kullanıcı derlemelerinde kapalıdır (sunucu-only fail-closed mod).",
             timestampMillis = clock()
         )
 
