@@ -5,7 +5,11 @@ import { GatewayError } from "../src/errors/gatewayErrors";
 import { AnalysisGatewayService } from "../src/gateway/analysisGatewayService";
 import { InMemoryReservationStore } from "../src/operations/reservationService";
 import { ProviderGenerationRequest, ServerAiProvider } from "../src/providers/aiProvider";
-import { FetchLike, LiveGeminiProvider } from "../src/providers/liveGeminiProvider";
+import {
+  FetchLike,
+  LiveGeminiProvider,
+  ProviderDiagnosticEvent
+} from "../src/providers/liveGeminiProvider";
 import { sanitizeTextForAiProvider } from "../src/security/privacyShield";
 
 import { AnalysisRequestPayload } from "../src/shared/types";
@@ -215,6 +219,339 @@ describe("8. LiveGeminiProvider Hazırlık ve Fail-Closed Güvenlik Testleri (S�
         }),
       (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
     );
+  });
+
+  it("400, 401, 403, 404, 429, 5xx, timeout, network ve bozuk JSON durumlarında güvenli redacted tanılama üretir ve gizli veri sızdırmaz", async () => {
+    const secretMarker = "AIza" + "SyntheticSecretMarker99999999999999";
+    const docMarker = "GIZLI_BELGE_ICERIGI_ORNEK_98765";
+    const events: ProviderDiagnosticEvent[] = [];
+    let tick = 1_766_800_000_000;
+    const advancingClock = () => {
+      tick += 45;
+      return tick;
+    };
+
+    const makeDiagProvider = (fn: FetchLike) =>
+      new LiveGeminiProvider(
+        CLOSED_TEST_PRODUCTION_CONFIG,
+        () => secretMarker,
+        fn,
+        (ev) => events.push(ev),
+        advancingClock
+      );
+
+    const baseReq = {
+      operationId: "op_diag_probe_0001",
+      operationType: "DOCUMENT_ANALYSIS" as const,
+      text: docMarker,
+      model: "gemini-3.5-flash-lite",
+      maxOutputTokens: 1024,
+      thinkingBudgetTokens: 0
+    };
+
+    // 1) HTTP 400 INVALID_ARGUMENT + API_KEY_INVALID (ham mesajda secret/URL olsa bile sızmamalı)
+    let fetchCalls = 0;
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => {
+          fetchCalls += 1;
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              error: {
+                code: 400,
+                message: `API key not valid https://generativelanguage.googleapis.com ${secretMarker} ${docMarker}`,
+                status: "INVALID_ARGUMENT",
+                details: [{ reason: "API_KEY_INVALID" }]
+              }
+            })
+          };
+        }).generateStructured(baseReq),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.code === "INTERNAL_ERROR" &&
+        err.retryable === false &&
+        !err.userMessage.includes("API_KEY_INVALID") &&
+        !err.userMessage.includes(secretMarker)
+    );
+    assert.equal(fetchCalls, 1); // Otomatik retry yok
+    assert.equal(events[0].httpStatus, 400);
+    assert.equal(events[0].upstreamStatus, "INVALID_ARGUMENT");
+    assert.equal(events[0].upstreamReason, "API_KEY_INVALID");
+    assert.equal(events[0].providerErrorCategory, "UPSTREAM_4XX_CONFIGURATION");
+    assert.equal(events[0].model, "gemini-3.5-flash-lite");
+    assert.equal(events[0].operationId, "op_diag_probe_0001");
+    assert.ok(events[0].durationMs > 0);
+
+    // 2) HTTP 401 UNAUTHENTICATED
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: false,
+          status: 401,
+          json: async () => ({
+            error: { code: 401, status: "UNAUTHENTICATED", message: "raw unauth" }
+          })
+        })).generateStructured(baseReq),
+      (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
+    );
+    assert.equal(events[1].httpStatus, 401);
+    assert.equal(events[1].upstreamStatus, "UNAUTHENTICATED");
+    assert.equal(events[1].upstreamReason, "UNKNOWN");
+
+    // 3) HTTP 403 PERMISSION_DENIED + SERVICE_DISABLED
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: false,
+          status: 403,
+          json: async () => ({
+            error: {
+              code: 403,
+              status: "PERMISSION_DENIED",
+              message: "Generative Language API has not been used",
+              details: [{ reason: "SERVICE_DISABLED" }]
+            }
+          })
+        })).generateStructured(baseReq),
+      (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
+    );
+    assert.equal(events[2].httpStatus, 403);
+    assert.equal(events[2].upstreamStatus, "PERMISSION_DENIED");
+    assert.equal(events[2].upstreamReason, "SERVICE_DISABLED");
+
+    // 4) HTTP 404 NOT_FOUND + allowlist dışı reason güvenli UNKNOWN fallback
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: false,
+          status: 404,
+          json: async () => ({
+            error: {
+              code: 404,
+              status: "NOT_FOUND",
+              message: "models/gemini-3.5-flash-lite is not found",
+              details: [{ reason: `UNTRUSTED_REASON_${secretMarker}` }]
+            }
+          })
+        })).generateStructured(baseReq),
+      (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
+    );
+    assert.equal(events[3].httpStatus, 404);
+    assert.equal(events[3].upstreamStatus, "NOT_FOUND");
+    assert.equal(events[3].upstreamReason, "UNKNOWN");
+
+    // 5) HTTP 429 mevcut RATE_LIMITED davranışını korur
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: false,
+          status: 429,
+          json: async () => ({
+            error: {
+              code: 429,
+              status: "RESOURCE_EXHAUSTED",
+              details: [{ reason: "RATE_LIMIT_EXCEEDED" }]
+            }
+          })
+        })).generateStructured(baseReq),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.code === "RATE_LIMITED" &&
+        err.retryable === true &&
+        err.retryAfterSeconds === 30
+    );
+    assert.equal(events[4].httpStatus, 429);
+    assert.equal(events[4].upstreamStatus, "RESOURCE_EXHAUSTED");
+    assert.equal(events[4].upstreamReason, "RATE_LIMIT_EXCEEDED");
+    assert.equal(events[4].providerErrorCategory, "RATE_LIMITED");
+
+    // 6) HTTP 500 + eksik upstream status
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: false,
+          status: 500,
+          json: async () => ({ error: { code: 500 } })
+        })).generateStructured(baseReq),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.code === "PROVIDER_UNAVAILABLE" &&
+        err.retryable === true
+    );
+    assert.equal(events[5].httpStatus, 500);
+    assert.equal(events[5].upstreamStatus, "UNKNOWN");
+    assert.equal(events[5].upstreamReason, "UNKNOWN");
+    assert.equal(events[5].providerErrorCategory, "PROVIDER_UNAVAILABLE");
+
+    // 7) Malformed JSON hata gövdesi (HTTP 403) -> güvenli fallback, çökme yok
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: false,
+          status: 403,
+          json: async () => {
+            throw new SyntaxError("Unexpected token < in JSON");
+          }
+        })).generateStructured(baseReq),
+      (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
+    );
+    assert.equal(events[6].httpStatus, 403);
+    assert.equal(events[6].upstreamStatus, "UNKNOWN");
+    assert.equal(events[6].upstreamReason, "MALFORMED_ERROR_BODY");
+
+    // 8) Ağ hatası ve fetch sırası timeout (AbortSignal)
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => {
+          throw new Error(`connect ECONNREFUSED https://generativelanguage.googleapis.com ${secretMarker}`);
+        }).generateStructured(baseReq),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE"
+    );
+    assert.equal(events[7].httpStatus, null);
+    assert.equal(events[7].providerErrorCategory, "NETWORK_ERROR");
+
+    const timeoutAc = new AbortController();
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => {
+          timeoutAc.abort();
+          throw new Error("aborted");
+        }).generateStructured({ ...baseReq, signal: timeoutAc.signal }),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.code === "PROVIDER_TIMEOUT" &&
+        err.retryable === false
+    );
+    assert.equal(events[8].httpStatus, null);
+    assert.equal(events[8].providerErrorCategory, "PROVIDER_TIMEOUT");
+
+    // 9) HTTP 200 ancak bozuk JSON yanıt gövdesi
+    await assert.rejects(
+      () =>
+        makeDiagProvider(async () => ({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError("bad 200 json");
+          }
+        })).generateStructured(baseReq),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE"
+    );
+    assert.equal(events[9].httpStatus, 200);
+    assert.equal(events[9].upstreamReason, "MALFORMED_RESPONSE_BODY");
+    assert.equal(events[9].providerErrorCategory, "MALFORMED_RESPONSE");
+
+    // Gizlilik / sızıntı doğrulaması: hiçbir tanılama kaydında API key, URL, prompt veya belge metni yok
+    const serializedAllEvents = JSON.stringify(events);
+    assert.equal(serializedAllEvents.includes(secretMarker), false);
+    assert.equal(serializedAllEvents.includes(docMarker), false);
+    assert.equal(serializedAllEvents.includes("https://"), false);
+    assert.equal(serializedAllEvents.includes("generativelanguage"), false);
+    assert.equal(serializedAllEvents.includes("x-goog-api-key"), false);
+    assert.equal(serializedAllEvents.includes("BELGE_METNI"), false);
+  });
+
+  it("LiveGeminiProvider 404/403 başarısızlığında AnalysisGatewayService kotayı rollback eder ve App Check zorunluluğunu korur", async () => {
+    const now = 1_766_850_000_000;
+    const cfg = { ...CLOSED_TEST_PRODUCTION_CONFIG };
+    const store = new InMemoryReservationStore(cfg, now);
+    store.aiControl = {
+      aiEnabled: true,
+      freeAnalysisEnabled: false,
+      premiumAnalysisEnabled: false,
+      maintenanceMode: false,
+      maxGlobalDailyRequests: 1,
+      maxGlobalDailyTokens: 20_000,
+      updatedAtMs: now,
+      internalTestOnly: true,
+      allowedTestUids: ["uid_diag_rollback_1"],
+      maxTestDailyRequests: 1
+    };
+
+    const diagEvents: ProviderDiagnosticEvent[] = [];
+    let fetchCount = 0;
+    const liveProvider = new LiveGeminiProvider(
+      cfg,
+      () => "fake_key_rollback_test",
+      async () => {
+        fetchCount += 1;
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({
+            error: { code: 404, status: "NOT_FOUND", message: "model not found" }
+          })
+        };
+      },
+      (ev) => diagEvents.push(ev),
+      () => now + 120
+    );
+
+    const service = new AnalysisGatewayService(store, liveProvider, cfg, () => now);
+
+    // App Check olmadan çağrı provider'a ulaşmadan reddedilir
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "uid_diag_rollback_1", appCheckVerified: false },
+          {
+            operationId: "op_diag_no_appcheck_1",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Sentetik test metni"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "APP_CHECK_FAILED"
+    );
+    assert.equal(fetchCount, 0);
+
+    // App Check geçerli iken 1 provider çağrısı başarısız olur -> rollback & 0 kota tüketimi
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "uid_diag_rollback_1", appCheckVerified: true },
+          {
+            operationId: "op_diag_rb_404_001",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Sentetik test metni"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "INTERNAL_ERROR"
+    );
+    assert.equal(fetchCount, 1);
+    assert.equal(diagEvents.length, 1);
+    assert.equal(diagEvents[0].httpStatus, 404);
+    assert.equal(diagEvents[0].upstreamStatus, "NOT_FOUND");
+    assert.equal(diagEvents[0].operationId, "op_diag_rb_404_001");
+
+    const opDoc = store.operations.get("op_diag_rb_404_001");
+    assert.equal(opDoc?.status, "FAILED");
+    assert.equal(opDoc?.errorCategory, "INTERNAL_ERROR");
+
+    const quota = await service.getQuotaStatus({ uid: "uid_diag_rollback_1", appCheckVerified: true });
+    assert.equal(quota.consumedUniqueDocuments, 0);
+    assert.equal(quota.remainingUniqueDocuments, 5);
+    assert.equal(quota.dailyRequestCount, 0);
+
+    const dayUsage = store.dailyUsage.get("2025-12-25") ?? Array.from(store.dailyUsage.values())[0];
+    assert.equal(dayUsage?.totalRequests, 0);
+    assert.equal(dayUsage?.activeReservedRequests, 0);
+
+    // Aynı operationId tekrar gönderilirse IDEMPOTENCY_CONFLICT -> 2. provider çağrısı yok
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: "uid_diag_rollback_1", appCheckVerified: true },
+          {
+            operationId: "op_diag_rb_404_001",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Sentetik test metni"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "IDEMPOTENCY_CONFLICT"
+    );
+    assert.equal(fetchCount, 1);
   });
 });
 
