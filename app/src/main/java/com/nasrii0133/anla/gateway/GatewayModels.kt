@@ -1,5 +1,7 @@
 package com.nasrii0133.anla.gateway
 
+import com.nasrii0133.anla.quota.DocumentFeatureRight
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.subscription.EntitlementSource
 import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.subscription.SubscriptionCatalog
@@ -63,6 +65,7 @@ enum class GatewayErrorCategory {
     APP_CHECK_FAILED,
     INVALID_REQUEST,
     QUOTA_EXHAUSTED,
+    FEATURE_RIGHT_EXHAUSTED,
     RATE_LIMITED,
     TOKEN_BUDGET_EXCEEDED,
     GLOBAL_LIMIT_EXCEEDED,
@@ -121,6 +124,9 @@ data class RemoteQuotaSnapshot(
     val costLimitStatus: CostLimitStatus = CostLimitStatus.WITHIN_BUDGET,
     val aiEnabled: Boolean = true,
     val verifiedAtMillis: Long? = null,
+    val policyVersion: Int = 2,
+    val knownDocumentFingerprints: Set<String> = emptySet(),
+    val documentFeatureRights: Map<String, Map<DocumentFeatureType, DocumentFeatureRight>> = emptyMap(),
     val entitlement: RemoteEntitlementSnapshot = RemoteEntitlementSnapshot(
         userId = userId,
         plan = plan,
@@ -140,6 +146,7 @@ data class SecureAnalysisRequest(
     val secondaryText: String? = null,
     val question: String? = null,
     val clientDocumentHash: String? = null,
+    val secondaryClientDocumentHash: String? = null,
     val locale: String = "tr-TR",
     val documentGroupId: String? = null,
     val chunkIndex: Int? = null,
@@ -150,6 +157,68 @@ data class SecureAnalysisRequest(
 sealed interface GatewayQuotaResult {
     data class Success(val snapshot: RemoteQuotaSnapshot) : GatewayQuotaResult
     data class Failure(val error: GatewayError) : GatewayQuotaResult
+}
+
+data class RegisterDocumentScanRequest(
+    val operationId: OperationId,
+    val documentFingerprint: String,
+    val sourceFileHash: String? = null,
+    val extractionFeature: DocumentFeatureType
+)
+
+sealed interface RegisterDocumentScanResult {
+    data class Consumed(
+        val operationId: OperationId,
+        val documentFingerprint: String,
+        val featureRights: Map<DocumentFeatureType, DocumentFeatureRight>,
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : RegisterDocumentScanResult
+
+    data class AlreadyCounted(
+        val operationId: OperationId,
+        val documentFingerprint: String,
+        val featureRights: Map<DocumentFeatureType, DocumentFeatureRight>,
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : RegisterDocumentScanResult
+
+    data class QuotaExhausted(
+        val operationId: OperationId,
+        val error: GatewayError
+    ) : RegisterDocumentScanResult
+
+    data class Failure(
+        val operationId: OperationId,
+        val error: GatewayError
+    ) : RegisterDocumentScanResult
+}
+
+data class ConsumeDocumentFeatureRequest(
+    val operationId: OperationId,
+    val documentFingerprint: String,
+    val feature: DocumentFeatureType
+)
+
+sealed interface ConsumeDocumentFeatureResult {
+    data class Consumed(
+        val operationId: OperationId,
+        val documentFingerprint: String,
+        val feature: DocumentFeatureType,
+        val featureRights: Map<DocumentFeatureType, DocumentFeatureRight>,
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : ConsumeDocumentFeatureResult
+
+    data class AlreadyUsed(
+        val operationId: OperationId,
+        val documentFingerprint: String,
+        val feature: DocumentFeatureType,
+        val featureRights: Map<DocumentFeatureType, DocumentFeatureRight>,
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : ConsumeDocumentFeatureResult
+
+    data class Failure(
+        val operationId: OperationId,
+        val error: GatewayError
+    ) : ConsumeDocumentFeatureResult
 }
 
 sealed interface GatewayCallUiState<out T> {
@@ -199,6 +268,7 @@ object GatewayRetryPolicy {
             GatewayErrorCategory.PROVIDER_UNAVAILABLE -> true
             GatewayErrorCategory.TIMEOUT,
             GatewayErrorCategory.QUOTA_EXHAUSTED,
+            GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED,
             GatewayErrorCategory.RATE_LIMITED,
             GatewayErrorCategory.TOKEN_BUDGET_EXCEEDED,
             GatewayErrorCategory.GLOBAL_LIMIT_EXCEEDED,

@@ -29,7 +29,7 @@ android {
             .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
         val internalVersionCodeOverride = if (enableInternalGatewayDiagnostics) {
-            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()?.takeIf { it >= 8 }
+            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()?.takeIf { it >= 9 }
         } else {
             null
         }
@@ -39,8 +39,8 @@ android {
             null
         }
 
-        versionCode = internalVersionCodeOverride ?: 8
-        versionName = internalVersionNameOverride ?: "1.0.7"
+        versionCode = internalVersionCodeOverride ?: 9
+        versionName = internalVersionNameOverride ?: "1.0.8"
 
         buildConfigField(
             "boolean",
@@ -108,6 +108,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.mlkit.text.recognition.japanese)
     implementation(libs.androidx.datastore.preferences)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)

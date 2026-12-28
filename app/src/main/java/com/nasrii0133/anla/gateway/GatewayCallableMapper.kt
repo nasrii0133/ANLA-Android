@@ -1,5 +1,7 @@
 package com.nasrii0133.anla.gateway
 
+import com.nasrii0133.anla.quota.DocumentFeatureRight
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.subscription.EntitlementSource
 import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.subscription.SubscriptionCatalog
@@ -18,6 +20,8 @@ object GatewayCallableMapper {
 
     const val CALLABLE_GET_QUOTA_STATUS: String = "getQuotaStatusGateway"
     const val CALLABLE_ANALYZE_DOCUMENT: String = "analyzeDocumentGateway"
+    const val CALLABLE_REGISTER_DOCUMENT_SCAN: String = "registerDocumentScanGateway"
+    const val CALLABLE_CONSUME_DOCUMENT_FEATURE: String = "consumeDocumentFeatureGateway"
 
     private const val STATUS_COMPLETED: String = "COMPLETED"
     private const val NEAR_DAILY_LIMIT_RATIO: Double = 0.8
@@ -35,6 +39,9 @@ object GatewayCallableMapper {
         }
         request.clientDocumentHash?.trim()?.takeIf { it.isNotEmpty() }?.let {
             payload["clientDocumentHash"] = it
+        }
+        request.secondaryClientDocumentHash?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            payload["secondaryClientDocumentHash"] = it
         }
         request.locale.trim().takeIf { it.isNotEmpty() }?.let {
             payload["locale"] = it
@@ -77,6 +84,9 @@ object GatewayCallableMapper {
         val dailyTokLimit = map.readInt("dailyTokenLimit", 100_000).coerceAtLeast(0)
         val aiEnabled = map.readBoolean("aiEnabled", defaultValue = false)
         val verifiedAtMs = map.readLongOrNull("verifiedAtMs")
+        val policyVersion = map.readInt("policyVersion", 1)
+        val knownFingerprints = parseStringSet(map["knownDocumentFingerprints"])
+        val docFeatureRights = parseDocumentFeatureRightsByDoc(map["documentFeatureRights"])
 
         val quotaStatus = deriveQuotaStatus(
             aiEnabled = aiEnabled,
@@ -109,6 +119,9 @@ object GatewayCallableMapper {
             costLimitStatus = costStatus,
             aiEnabled = aiEnabled,
             verifiedAtMillis = verifiedAtMs,
+            policyVersion = policyVersion,
+            knownDocumentFingerprints = knownFingerprints,
+            documentFeatureRights = docFeatureRights,
             entitlement = RemoteEntitlementSnapshot(
                 userId = uid,
                 plan = safePlan,
@@ -175,6 +188,169 @@ object GatewayCallableMapper {
             usage = usage,
             quotaSnapshot = quotaSnapshot
         )
+    }
+
+    fun toRegisterDocumentScanMap(request: RegisterDocumentScanRequest): Map<String, Any> {
+        val payload = LinkedHashMap<String, Any>()
+        payload["operationId"] = request.operationId.value
+        payload["documentFingerprint"] = request.documentFingerprint.trim().lowercase()
+        request.sourceFileHash?.trim()?.lowercase()?.takeIf { it.length == 64 }?.let {
+            payload["sourceFileHash"] = it
+        }
+        payload["extractionFeature"] = request.extractionFeature.serverKey
+        return payload
+    }
+
+    fun parseRegisterDocumentScanResult(
+        expectedOperationId: OperationId,
+        raw: Any?
+    ): RegisterDocumentScanResult {
+        val map = asStringMap(raw) ?: return RegisterDocumentScanResult.Failure(
+            operationId = expectedOperationId,
+            error = GatewayError(
+                category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessage = "Sunucu belge tarama yanıtı doğrulanamadı.",
+                retryable = false
+            )
+        )
+        val status = map.readNonBlankString("status")
+        val docFp = map.readNonBlankString("documentFingerprint")
+        val quotaSnapshot = parseQuotaSnapshot(map["quotaSnapshot"])
+        if (status == null || docFp == null || quotaSnapshot == null) {
+            return RegisterDocumentScanResult.Failure(
+                operationId = expectedOperationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessage = "Sunucu belge tarama yanıtı eksik.",
+                    retryable = false
+                )
+            )
+        }
+        val rights = parseFeatureRightsMap(map["featureRights"])
+        return when (status) {
+            "CONSUMED" -> RegisterDocumentScanResult.Consumed(
+                operationId = expectedOperationId,
+                documentFingerprint = docFp,
+                featureRights = rights,
+                quotaSnapshot = quotaSnapshot
+            )
+
+            "ALREADY_COUNTED" -> RegisterDocumentScanResult.AlreadyCounted(
+                operationId = expectedOperationId,
+                documentFingerprint = docFp,
+                featureRights = rights,
+                quotaSnapshot = quotaSnapshot
+            )
+
+            else -> RegisterDocumentScanResult.Failure(
+                operationId = expectedOperationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessage = "Bilinmeyen sunucu tarama durumu.",
+                    retryable = false
+                )
+            )
+        }
+    }
+
+    fun toConsumeDocumentFeatureMap(request: ConsumeDocumentFeatureRequest): Map<String, Any> {
+        return linkedMapOf(
+            "operationId" to request.operationId.value,
+            "documentFingerprint" to request.documentFingerprint.trim().lowercase(),
+            "featureKey" to request.feature.serverKey
+        )
+    }
+
+    fun parseConsumeDocumentFeatureResult(
+        expectedOperationId: OperationId,
+        expectedFeature: DocumentFeatureType,
+        raw: Any?
+    ): ConsumeDocumentFeatureResult {
+        val map = asStringMap(raw) ?: return ConsumeDocumentFeatureResult.Failure(
+            operationId = expectedOperationId,
+            error = GatewayError(
+                category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessage = "Sunucu özellik hakkı yanıtı doğrulanamadı.",
+                retryable = false
+            )
+        )
+        val status = map.readNonBlankString("status")
+        val docFp = map.readNonBlankString("documentFingerprint")
+        val quotaSnapshot = parseQuotaSnapshot(map["quotaSnapshot"])
+        if (status == null || docFp == null || quotaSnapshot == null) {
+            return ConsumeDocumentFeatureResult.Failure(
+                operationId = expectedOperationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessage = "Sunucu özellik hakkı yanıtı eksik.",
+                    retryable = false
+                )
+            )
+        }
+        val rights = parseFeatureRightsMap(map["featureRights"])
+        return when (status) {
+            "CONSUMED" -> ConsumeDocumentFeatureResult.Consumed(
+                operationId = expectedOperationId,
+                documentFingerprint = docFp,
+                feature = expectedFeature,
+                featureRights = rights,
+                quotaSnapshot = quotaSnapshot
+            )
+
+            "ALREADY_USED" -> ConsumeDocumentFeatureResult.AlreadyUsed(
+                operationId = expectedOperationId,
+                documentFingerprint = docFp,
+                feature = expectedFeature,
+                featureRights = rights,
+                quotaSnapshot = quotaSnapshot
+            )
+
+            else -> ConsumeDocumentFeatureResult.Failure(
+                operationId = expectedOperationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessage = "Bilinmeyen özellik hakkı durumu.",
+                    retryable = false
+                )
+            )
+        }
+    }
+
+    private fun parseStringSet(raw: Any?): Set<String> {
+        val list = raw as? List<*> ?: return emptySet()
+        return list.mapNotNull { (it as? String)?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }.toSet()
+    }
+
+    private fun parseDocumentFeatureRightsByDoc(
+        raw: Any?
+    ): Map<String, Map<DocumentFeatureType, DocumentFeatureRight>> {
+        val outer = asStringMap(raw) ?: return emptyMap()
+        val result = LinkedHashMap<String, Map<DocumentFeatureType, DocumentFeatureRight>>()
+        for ((docIdRaw, value) in outer) {
+            val docId = docIdRaw.trim().lowercase().takeIf { it.isNotEmpty() } ?: continue
+            result[docId] = parseFeatureRightsMap(value)
+        }
+        return result
+    }
+
+    private fun parseFeatureRightsMap(raw: Any?): Map<DocumentFeatureType, DocumentFeatureRight> {
+        val map = asStringMap(raw) ?: return emptyMap()
+        val out = LinkedHashMap<DocumentFeatureType, DocumentFeatureRight>()
+        for ((key, entry) in map) {
+            val feature = DocumentFeatureType.fromServerKey(key) ?: continue
+            val entryMap = asStringMap(entry) ?: continue
+            val limit = entryMap.readInt("limit", DocumentFeatureType.DEFAULT_LIMIT_PER_DOCUMENT)
+                .coerceAtLeast(1)
+            val used = entryMap.readInt("used", 0).coerceIn(0, limit)
+            val lastUsed = entryMap.readLongOrNull("lastUsedAtMs")
+            out[feature] = DocumentFeatureRight(
+                feature = feature,
+                limit = limit,
+                used = used,
+                lastUsedAtMillis = lastUsed
+            )
+        }
+        return out
     }
 
     private fun parseUsageMetadata(raw: Any?): GatewayTokenUsage {

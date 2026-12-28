@@ -28,7 +28,9 @@ class DocumentComparisonService(
         document1Text: String,
         document2Text: String,
         document1Name: String = "Belge 1",
-        document2Name: String = "Belge 2"
+        document2Name: String = "Belge 2",
+        document1Id: String? = null,
+        document2Id: String? = null
     ): DocumentComparisonOutcome {
         val doc1Clean = document1Text.trim()
         val doc2Clean = document2Text.trim()
@@ -78,7 +80,9 @@ class DocumentComparisonService(
             operationId = OperationId.generate("cmp"),
             operationType = GatewayOperationType.DOCUMENT_COMPARE,
             text = formattedDoc1,
-            secondaryText = formattedDoc2
+            secondaryText = formattedDoc2,
+            clientDocumentHash = document1Id,
+            secondaryClientDocumentHash = document2Id
         )
 
         return when (val rawResult = gateway.analyzeDocument(request)) {

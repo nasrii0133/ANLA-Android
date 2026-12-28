@@ -5,6 +5,7 @@ import com.nasrii0133.anla.analysis.AnalysisErrorType
 data class CompareDocumentSlot(
     val name: String = "",
     val text: String = "",
+    val documentId: String? = null,
     val status: String = "",
     val isProcessingOcr: Boolean = false
 )

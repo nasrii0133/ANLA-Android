@@ -1,5 +1,7 @@
 package com.nasrii0133.anla.gateway
 
+import com.nasrii0133.anla.quota.DocumentFeatureRight
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.quota.DocumentFingerprint
 import com.nasrii0133.anla.subscription.EntitlementSource
 import com.nasrii0133.anla.subscription.PlanTier
@@ -25,6 +27,8 @@ class FakeSecureAnalysisGateway(
 
     private val mutex = Mutex()
     private val consumedFingerprints = mutableSetOf<String>()
+    private val fileHashAliases = mutableMapOf<String, String>()
+    private val featureRightsByDoc = mutableMapOf<String, MutableMap<DocumentFeatureType, DocumentFeatureRight>>()
     private val completedOperations = mutableMapOf<String, Pair<String, SecureAnalysisResult.Success>>()
 
     var aiEnabled: Boolean = true
@@ -40,6 +44,126 @@ class FakeSecureAnalysisGateway(
         coroutineContext.ensureActive()
         return mutex.withLock {
             buildSnapshotLocked()
+        }
+    }
+
+    override suspend fun registerDocumentScan(
+        request: RegisterDocumentScanRequest
+    ): RegisterDocumentScanResult {
+        coroutineContext.ensureActive()
+        return mutex.withLock {
+            if (userId.isNullOrBlank()) {
+                return@withLock RegisterDocumentScanResult.Failure(
+                    operationId = request.operationId,
+                    error = GatewayError(
+                        category = GatewayErrorCategory.UNAUTHENTICATED,
+                        userMessage = "Belge kaydı için hesap girişi gereklidir."
+                    )
+                )
+            }
+            simulatedError?.let { injected ->
+                return@withLock RegisterDocumentScanResult.Failure(
+                    operationId = request.operationId,
+                    error = injected
+                )
+            }
+            val cleanFp = request.documentFingerprint.trim().lowercase()
+            val cleanFileHash = request.sourceFileHash?.trim()?.lowercase()?.takeIf { it.length == 64 }
+            val matchedCanonical = when {
+                cleanFp in consumedFingerprints -> cleanFp
+                cleanFileHash != null && fileHashAliases[cleanFileHash] in consumedFingerprints ->
+                    fileHashAliases[cleanFileHash]
+                else -> null
+            }
+            if (matchedCanonical != null) {
+                if (cleanFileHash != null) {
+                    fileHashAliases[cleanFileHash] = matchedCanonical
+                }
+                return@withLock RegisterDocumentScanResult.AlreadyCounted(
+                    operationId = request.operationId,
+                    documentFingerprint = matchedCanonical,
+                    featureRights = featureRightsByDoc[matchedCanonical].orEmpty().toMap(),
+                    quotaSnapshot = buildSnapshotLocked()
+                )
+            }
+            if (consumedFingerprints.size >= freeLimit) {
+                return@withLock RegisterDocumentScanResult.QuotaExhausted(
+                    operationId = request.operationId,
+                    error = GatewayError(
+                        category = GatewayErrorCategory.QUOTA_EXHAUSTED,
+                        userMessage = "Ücretsiz plandaki $freeLimit benzersiz belge tarama hakkınız doldu."
+                    )
+                )
+            }
+            consumedFingerprints.add(cleanFp)
+            if (cleanFileHash != null) {
+                fileHashAliases[cleanFileHash] = cleanFp
+            }
+            val now = clock()
+            val map = featureRightsByDoc.getOrPut(cleanFp) { linkedMapOf() }
+            map[request.extractionFeature] = DocumentFeatureRight(
+                feature = request.extractionFeature,
+                limit = 1,
+                used = 1,
+                lastUsedAtMillis = now
+            )
+            RegisterDocumentScanResult.Consumed(
+                operationId = request.operationId,
+                documentFingerprint = cleanFp,
+                featureRights = map.toMap(),
+                quotaSnapshot = buildSnapshotLocked()
+            )
+        }
+    }
+
+    override suspend fun consumeDocumentFeature(
+        request: ConsumeDocumentFeatureRequest
+    ): ConsumeDocumentFeatureResult {
+        coroutineContext.ensureActive()
+        return mutex.withLock {
+            if (userId.isNullOrBlank()) {
+                return@withLock ConsumeDocumentFeatureResult.Failure(
+                    operationId = request.operationId,
+                    error = GatewayError(
+                        category = GatewayErrorCategory.UNAUTHENTICATED,
+                        userMessage = "Özellik hakkı için hesap girişi gereklidir."
+                    )
+                )
+            }
+            val cleanFp = request.documentFingerprint.trim().lowercase()
+            if (cleanFp !in consumedFingerprints) {
+                return@withLock ConsumeDocumentFeatureResult.Failure(
+                    operationId = request.operationId,
+                    error = GatewayError(
+                        category = GatewayErrorCategory.INVALID_REQUEST,
+                        userMessage = "Belge henüz kayıtlı değil."
+                    )
+                )
+            }
+            val map = featureRightsByDoc.getOrPut(cleanFp) { linkedMapOf() }
+            val existing = map[request.feature]
+            if (existing?.isUsed == true) {
+                return@withLock ConsumeDocumentFeatureResult.AlreadyUsed(
+                    operationId = request.operationId,
+                    documentFingerprint = cleanFp,
+                    feature = request.feature,
+                    featureRights = map.toMap(),
+                    quotaSnapshot = buildSnapshotLocked()
+                )
+            }
+            map[request.feature] = DocumentFeatureRight(
+                feature = request.feature,
+                limit = 1,
+                used = 1,
+                lastUsedAtMillis = clock()
+            )
+            ConsumeDocumentFeatureResult.Consumed(
+                operationId = request.operationId,
+                documentFingerprint = cleanFp,
+                feature = request.feature,
+                featureRights = map.toMap(),
+                quotaSnapshot = buildSnapshotLocked()
+            )
         }
     }
 
@@ -225,6 +349,9 @@ class FakeSecureAnalysisGateway(
             costLimitStatus = costStatus,
             aiEnabled = aiEnabled,
             verifiedAtMillis = now,
+            policyVersion = 2,
+            knownDocumentFingerprints = consumedFingerprints.toSet(),
+            documentFeatureRights = featureRightsByDoc.mapValues { it.value.toMap() },
             entitlement = RemoteEntitlementSnapshot(
                 userId = userId,
                 plan = PlanTier.FREE,

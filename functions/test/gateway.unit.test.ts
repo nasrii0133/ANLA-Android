@@ -62,17 +62,44 @@ describe("1. Sunucu Kota, Girdi Doğrulama ve Entitlement Testleri (Bölüm 9 & 
     assert.equal(doc1Res.quotaSnapshot.consumedUniqueDocuments, 1);
     assert.equal(doc1Res.quotaSnapshot.remainingUniqueDocuments, 4);
 
-    // Test 3: Aynı belge tekrar (hak düşmez ama günlük istek/token artar)
+    // Test 3 (GATE 12 v2): Aynı belgede 2. AI analizi belge başına limit=1 nedeniyle
+    // 0 provider çağrısıyla FEATURE_RIGHT_EXHAUSTED döner; aynı belge tekrar tarama
+    // (registerDocumentScan) ise ek ana tarama hakkı tüketmez (ALREADY_COUNTED, 1/5 korunur).
     now += 2_000;
-    const repeatRes = await service.analyzeDocument(AUTH_ALICE, {
-      operationId: "op_quota_doc1_0002",
-      operationType: "DOCUMENT_ANALYSIS",
-      text: "  Kira sözleşmesi   aylık bedeli 18.000 TL'dir.  "
+    const callsBeforeRepeat = provider.callCount;
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_quota_doc1_0002",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "  Kira sözleşmesi   aylık bedeli 18.000 TL'dir.  "
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "FEATURE_RIGHT_EXHAUSTED"
+    );
+    assert.equal(provider.callCount, callsBeforeRepeat);
+
+    const repeatScan = await service.registerDocumentScan(AUTH_ALICE, {
+      operationId: "op_scan_doc1_repeat",
+      documentFingerprint: doc1Res.documentFingerprint,
+      extractionFeature: "ocrExtraction"
     });
-    assert.equal(repeatRes.documentFingerprint, doc1Res.documentFingerprint);
-    assert.equal(repeatRes.quotaSnapshot.consumedUniqueDocuments, 1);
-    assert.equal(repeatRes.quotaSnapshot.remainingUniqueDocuments, 4);
-    assert.equal(repeatRes.quotaSnapshot.dailyRequestCount, 2);
+    assert.equal(repeatScan.status, "ALREADY_COUNTED");
+    assert.equal(repeatScan.consumedScanSlot, false);
+    assert.equal(repeatScan.quotaSnapshot.consumedUniqueDocuments, 1);
+    assert.equal(repeatScan.quotaSnapshot.remainingUniqueDocuments, 4);
+
+    // Aynı belgede bağımsız RAG (documentQa) hakkı (1/1) ek ana hak tüketmeden çalışır
+    now += 2_000;
+    const doc1Rag = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_rag_doc1_00001",
+      operationType: "DOCUMENT_RAG",
+      text: "Kira sözleşmesi aylık bedeli 18.000 TL'dir.",
+      question: "Aylık kira bedeli nedir?",
+      clientDocumentHash: doc1Res.documentFingerprint
+    });
+    assert.equal(doc1Rag.quotaSnapshot.consumedUniqueDocuments, 1);
+    assert.equal(doc1Rag.quotaSnapshot.remainingUniqueDocuments, 4);
+    assert.equal(doc1Rag.quotaSnapshot.dailyRequestCount, 2);
 
     // Test 4: 2., 3., 4. ve 5. benzersiz belgeler
     for (let i = 2; i <= 5; i++) {
@@ -755,6 +782,125 @@ describe("6. Production Hardening, Maliyet Tahmini ve Provider Factory Güvenli�
           thinkingBudgetTokens: 0
         }),
       (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+  });
+
+  it("GATE 12 v2: Belge-merkezli tarama kotası, 0/5'te mevcut belge özellik hakları, A-B/B-A karşılaştırma ve eski 4/5 uyumluluğu", async () => {
+    const now = 1_700_000_000_000;
+    const cfg = createTestConfig({ failClosedOnMissingConfig: true });
+    const store = new InMemoryReservationStore(cfg, now);
+    // AI bakım modunda kapalı (aiEnabled=false) olsa dahi belge tarama ve yerel özellik hakları çalışır!
+    store.aiControl = { ...createDefaultAiControlDoc(now), aiEnabled: false };
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    // 1. 5 benzersiz belge taraması (AI kapalıyken 5/5 -> 0/5)
+    const docFps: string[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const fp = computeServerDocumentFingerprint(`Japonca belge #${i}: 日本語のテスト文書`);
+      const fileHash = computeServerDocumentFingerprint(`file-bytes-${i}`);
+      docFps.push(fp);
+      const scanRes = await service.registerDocumentScan(AUTH_ALICE, {
+        operationId: `op_v9_scan_${i}_1234`,
+        documentFingerprint: fp,
+        sourceFileHash: fileHash,
+        extractionFeature: "ocrExtraction"
+      });
+      assert.equal(scanRes.status, "CONSUMED");
+      assert.equal(scanRes.consumedScanSlot, true);
+      assert.equal(scanRes.quotaSnapshot.remainingUniqueDocuments, 5 - i);
+    }
+
+    // 2. 6. yeni belge taraması 0/5 kotada QUOTA_EXHAUSTED ile engellenir
+    const doc6Fp = computeServerDocumentFingerprint("6. yeni belge");
+    await assert.rejects(
+      () =>
+        service.registerDocumentScan(AUTH_ALICE, {
+          operationId: "op_v9_scan_6_1234",
+          documentFingerprint: doc6Fp,
+          extractionFeature: "ocrExtraction"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "QUOTA_EXHAUSTED"
+    );
+
+    // 3. 0/5 kotada mevcut Belge 1 tekrar tarandığında ALREADY_COUNTED döner (engellenmez!)
+    const dupRes = await service.registerDocumentScan(AUTH_ALICE, {
+      operationId: "op_v9_scan_dup_01",
+      documentFingerprint: docFps[0],
+      extractionFeature: "ocrExtraction"
+    });
+    assert.equal(dupRes.status, "ALREADY_COUNTED");
+    assert.equal(dupRes.quotaSnapshot.remainingUniqueDocuments, 0);
+
+    // 4. 0/5 kotada mevcut Belge 1 üzerinde kullanılmamış yerel özellikler (quickSummary, pdfExport) çalışır (limit = 1)
+    const quick1 = await service.consumeDocumentFeature(AUTH_ALICE, {
+      operationId: "op_v9_quick_1_001",
+      documentFingerprint: docFps[0],
+      featureKey: "quickSummary"
+    });
+    assert.equal(quick1.status, "CONSUMED");
+    assert.equal(quick1.consumedFeatureRight, true);
+
+    const quick2 = await service.consumeDocumentFeature(AUTH_ALICE, {
+      operationId: "op_v9_quick_2_002",
+      documentFingerprint: docFps[0],
+      featureKey: "quickSummary"
+    });
+    assert.equal(quick2.status, "ALREADY_USED");
+    assert.equal(quick2.consumedFeatureRight, false);
+
+    // 5. AI bakımdayken AI özellikleri 0 tüketimle KILL_SWITCH_ACTIVE döner (hak korunur!)
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_v9_ai_maint_01",
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Japonca belge #1: 日本語のテスト文書"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "KILL_SWITCH_ACTIVE"
+    );
+    assert.equal(provider.callCount, 0);
+
+    // 6. AI açıldığında 0/5 ana kotaya rağmen mevcut Belge 1 AI analizi ve Belge 1-2 karşılaştırması çalışır;
+    // ters sıra B-A karşılaştırması FEATURE_RIGHT_EXHAUSTED ile ikinci AI çağrısını engeller!
+    store.aiControl = createDefaultAiControlDoc(now);
+    const aiOk = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_v9_ai_doc1_001",
+      operationType: "DOCUMENT_ANALYSIS",
+      text: "Japonca belge #1: 日本語のテスト文書"
+    });
+    assert.equal(aiOk.status, "COMPLETED");
+    assert.equal(aiOk.quotaSnapshot.remainingUniqueDocuments, 0);
+
+    const cmpAB = await service.analyzeDocument(AUTH_ALICE, {
+      operationId: "op_v9_cmp_ab_0001",
+      operationType: "DOCUMENT_COMPARE",
+      text: "Japonca belge #1: 日本語のテスト文書",
+      secondaryText: "Japonca belge #2: 日本語のテスト文書"
+    });
+    assert.equal(cmpAB.status, "COMPLETED");
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(AUTH_ALICE, {
+          operationId: "op_v9_cmp_ba_0002",
+          operationType: "DOCUMENT_COMPARE",
+          text: "Japonca belge #2: 日本語のテスト文書",
+          secondaryText: "Japonca belge #1: 日本語のテスト文書"
+        }),
+      (err: unknown) => err instanceof GatewayError && err.code === "FEATURE_RIGHT_EXHAUSTED"
+    );
+
+    // 7. İstemci spoofing alanları (forceDuplicate, bypassQuota, resetFeature) reddedilir
+    await assert.rejects(
+      () =>
+        service.registerDocumentScan(AUTH_ALICE, {
+          operationId: "op_v9_spoof_00001",
+          documentFingerprint: doc6Fp,
+          extractionFeature: "ocrExtraction",
+          forceDuplicate: true
+        } as unknown as Parameters<typeof service.registerDocumentScan>[1]),
+      (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
     );
   });
 });

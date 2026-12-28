@@ -11,7 +11,9 @@ import com.nasrii0133.anla.analysis.DocumentAnalysisResult
 import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.gateway.AnlaGatewayProvider
+import com.nasrii0133.anla.gateway.ConsumeDocumentFeatureRequest
 import com.nasrii0133.anla.gateway.FutureServerEntitlementRepository
+import com.nasrii0133.anla.gateway.OperationId
 import com.nasrii0133.anla.gateway.QuotaSyncingSecureAnalysisGateway
 import com.nasrii0133.anla.gateway.SecureAnalysisGateway
 import com.nasrii0133.anla.auth.AuthActionResult
@@ -52,10 +54,16 @@ import com.nasrii0133.anla.history.HistoryUiState
 import com.nasrii0133.anla.history.RoomDocumentHistoryRepository
 import com.nasrii0133.anla.media.ImageFileValidator
 import com.nasrii0133.anla.media.ImageValidationResult
+import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.quota.DocumentFingerprint
+import com.nasrii0133.anla.quota.DocumentIdentityResolver
 import com.nasrii0133.anla.quota.DocumentQuotaManager
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.quota.DocumentRightsRepository
+import com.nasrii0133.anla.quota.FeatureConsumeOutcome
 import com.nasrii0133.anla.quota.QuotaCommitResult
+import com.nasrii0133.anla.quota.SavedDocumentQaRecord
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.EntitlementRepository
 import com.nasrii0133.anla.subscription.ProcessingCompletionOutcome
@@ -101,7 +109,9 @@ enum class CaptureTarget {
 
 data class PendingPdfExport(
     val title: String,
-    val content: String
+    val content: String,
+    val documentId: String? = null,
+    val trackFeatureConsumption: Boolean = false
 )
 
 data class AnalysisUiState(
@@ -184,10 +194,18 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val offlineAnalyzer = OfflineRuleBasedAnalyzer()
     private val processorRegistry = DocumentProcessorRegistry()
     private val quotaManager = DocumentQuotaManager.create(appContext)
+    private val documentRightsRepository = DocumentRightsRepository.create(appContext)
     private val rawServerGateway: SecureAnalysisGateway = AnlaGatewayProvider.createDefaultGateway()
     private val serverEntitlementRepository = FutureServerEntitlementRepository(
         gatewayProvider = { rawServerGateway },
-        localFreeUsedProvider = { quotaManager.getCurrentState().usedDocuments }
+        localFreeUsedProvider = { quotaManager.getCurrentState().usedDocuments },
+        onServerSnapshotSynced = { uid, snapshot ->
+            documentRightsRepository.syncFromServerSnapshot(
+                ownerScope = HistoryOwnerScope.fromUid(uid),
+                knownFingerprints = snapshot.knownDocumentFingerprints,
+                serverFeatureRights = snapshot.documentFeatureRights
+            )
+        }
     )
     private val secureAnalysisGateway: SecureAnalysisGateway = QuotaSyncingSecureAnalysisGateway(
         delegate = rawServerGateway,
@@ -243,12 +261,32 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         entitlementRepository = entitlementRepository,
         authUserIdFlow = currentAuthUser.map { it?.uid },
         scope = viewModelScope,
-        policyEvaluator = quotaPolicyEvaluator
+        policyEvaluator = quotaPolicyEvaluator,
+        documentRightsRepository = documentRightsRepository,
+        documentScanRegistrar = { request -> secureAnalysisGateway.registerDocumentScan(request) }
     )
 
     val quotaState: StateFlow<DocumentQuotaState> = quotaEntitlementCoordinator.quotaState
 
     val entitlementQuotaState: StateFlow<EntitlementQuotaUiState> = quotaEntitlementCoordinator.uiState
+
+    val aiMaintenanceActive: StateFlow<Boolean> = currentAuthUser
+        .map { it?.uid }
+        .distinctUntilChanged()
+        .flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
+                kotlinx.coroutines.flow.flowOf(false)
+            } else {
+                serverEntitlementRepository.observeRemoteQuotaSnapshot(uid).map { snapshot ->
+                    snapshot?.let { !it.aiEnabled } ?: false
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = false
+        )
 
     val activeOwnerScope: StateFlow<String> = currentAuthUser
         .map { HistoryOwnerScope.fromUid(it?.uid) }
@@ -369,6 +407,19 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val _analysisState = MutableStateFlow(AnalysisUiState())
     val analysisState: StateFlow<AnalysisUiState> = _analysisState.asStateFlow()
 
+    val activeDocumentFeatureRights: StateFlow<DocumentFeatureRightsSnapshot> = combine(
+        activeOwnerScope,
+        _analysisState.map { it.documentHash }.distinctUntilChanged()
+    ) { scope, docHash ->
+        scope to docHash
+    }.flatMapLatest { (scope, docHash) ->
+        documentRightsRepository.observeDocumentRights(scope, docHash)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = DocumentFeatureRightsSnapshot()
+    )
+
     private val _chatState = MutableStateFlow(ChatUiState())
     val chatState: StateFlow<ChatUiState> = _chatState.asStateFlow()
 
@@ -469,13 +520,33 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         return true
     }
 
-    fun preparePdfExport(title: String, content: String): Boolean {
+    fun preparePdfExport(
+        title: String,
+        content: String,
+        documentId: String? = _analysisState.value.documentHash,
+        trackFeatureConsumption: Boolean = true
+    ): Boolean {
         if (_analysisState.value.isExportingPdf) return false
         if (content.isBlank()) {
             emitFeedback("Kaydedilecek metin bulunamadı.")
             return false
         }
-        pendingPdfExport = PendingPdfExport(title = title, content = content)
+        val cleanDocId = documentId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (trackFeatureConsumption && cleanDocId != null) {
+            val currentRight = activeDocumentFeatureRights.value
+                .takeIf { it.documentId == cleanDocId }
+                ?.rightFor(DocumentFeatureType.PDF_EXPORT)
+            if (currentRight?.isUsed == true) {
+                emitFeedback("Bu belge için PDF'e dönüştürme hakkı (1/1) daha önce kullanıldı.")
+                return false
+            }
+        }
+        pendingPdfExport = PendingPdfExport(
+            title = title,
+            content = content,
+            documentId = cleanDocId,
+            trackFeatureConsumption = trackFeatureConsumption
+        )
         return true
     }
 
@@ -488,7 +559,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         pendingPdfExport = null
 
         if (uri == null) {
-            emitFeedback("PDF kaydetme iptal edildi.")
+            emitFeedback("PDF kaydetme iptal edildi; hakkın korunuyor.")
             return
         }
         if (exportRequest == null || exportRequest.content.isBlank()) {
@@ -508,12 +579,24 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     )
                 ) {
                     is PdfExportResult.Success -> {
+                        val docId = exportRequest.documentId
+                        if (exportRequest.trackFeatureConsumption && !docId.isNullOrBlank()) {
+                            val scope = activeOwnerScope.value
+                            val consumed = documentRightsRepository.tryConsumeFeature(
+                                ownerScope = scope,
+                                canonicalDocumentId = docId,
+                                feature = DocumentFeatureType.PDF_EXPORT
+                            )
+                            if (consumed is FeatureConsumeOutcome.Consumed && currentAuthUser.value != null) {
+                                syncLocalFeatureConsumptionToServer(docId, DocumentFeatureType.PDF_EXPORT)
+                            }
+                        }
                         val pageLabel = if (result.pageCount == 1) "1 sayfa" else "${result.pageCount} sayfa"
                         emitFeedback("PDF başarıyla kaydedildi ($pageLabel).")
                     }
 
                     is PdfExportResult.Error -> {
-                        emitFeedback(result.message)
+                        emitFeedback("${result.message} Hakkın korunuyor.")
                     }
                 }
             } finally {
@@ -619,40 +702,25 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                val documentHash = DocumentFingerprint.sha256FromUri(appContext, uri)
+                val fileHash = DocumentFingerprint.sha256FromUri(appContext, uri)
                 if (activeOcrRequestId != ocrRequestId) {
                     onFinished?.invoke()
                     return@launch
                 }
 
-                if (documentHash == null) {
-                    val err = "Belge açılamadı veya dosya içeriği boş."
+                if (fileHash == null) {
+                    val err = "Belge açılamadı veya dosya içeriği boş. Hakkın korunuyor."
                     _analysisState.update { it.copy(status = err, isProcessingOcr = false) }
                     emitFeedback(err)
                     onFinished?.invoke()
                     return@launch
                 }
 
-                when (val quotaDecision = quotaEntitlementCoordinator.evaluateDocumentAccess(documentHash)) {
-                    is QuotaDecision.LimitReached -> {
-                        _analysisState.update {
-                            it.copy(
-                                quotaNotice = "Ücretsiz plandaki ${quotaDecision.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz."
-                            )
-                        }
-                        onFinished?.invoke()
-                        return@launch
-                    }
-
+                // Ön kontrol: Üyelik / hesap geçerliliği kontrolü (0/5 durumunda aynı belge metin
+                // parmak iziyle tanınabilmesi için çıkarım sonrası kesin karar verilir).
+                when (val preDecision = quotaEntitlementCoordinator.evaluateDocumentAccess(fileHash, fileHash = fileHash)) {
                     is QuotaDecision.InvalidRequest -> {
-                        _analysisState.update { it.copy(status = quotaDecision.reason) }
-                        onFinished?.invoke()
-                        return@launch
-                    }
-
-                    is QuotaDecision.TemporarilyUnavailable -> {
-                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
+                        _analysisState.update { it.copy(status = preDecision.reason) }
                         onFinished?.invoke()
                         return@launch
                     }
@@ -670,11 +738,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is QuotaDecision.RateLimited -> {
-                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
+                        _analysisState.update { it.copy(quotaNotice = preDecision.reason) }
                         onFinished?.invoke()
                         return@launch
                     }
 
+                    is QuotaDecision.LimitReached,
+                    is QuotaDecision.TemporarilyUnavailable,
                     is QuotaDecision.Allowed,
                     is QuotaDecision.AlreadyCounted -> {
                         _analysisState.update { it.copy(quotaNotice = null) }
@@ -706,7 +776,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 _analysisState.update {
                     it.copy(
                         documentDisplayName = displayName,
-                        documentHash = documentHash,
+                        documentHash = fileHash,
                         documentMimeType = mimeType,
                         documentSource = source,
                         documentType = docType,
@@ -751,8 +821,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 onFinished?.invoke()
 
                 if (activeOcrRequestId != ocrRequestId) {
-                    quotaEntitlementCoordinator.finishDocumentProcessing(
-                        documentHash = documentHash,
+                    quotaEntitlementCoordinator.registerDocumentScan(
+                        canonicalDocumentId = fileHash,
+                        fileHash = fileHash,
+                        extractionFeature = DocumentIdentityResolver.extractionFeatureFor(docType, null),
                         outcome = ProcessingCompletionOutcome.CANCELLED,
                         skipReason = "Daha yeni bir belge seçildiği için kota düşülmedi."
                     )
@@ -761,8 +833,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
                 when (result) {
                     is DocumentProcessingResult.Failure -> {
-                        quotaEntitlementCoordinator.finishDocumentProcessing(
-                            documentHash = documentHash,
+                        quotaEntitlementCoordinator.registerDocumentScan(
+                            canonicalDocumentId = fileHash,
+                            fileHash = fileHash,
+                            extractionFeature = DocumentIdentityResolver.extractionFeatureFor(docType, null),
                             outcome = ProcessingCompletionOutcome.FAILED,
                             skipReason = "Belge işleme başarısız olduğu için kota düşülmedi (${result.reason})."
                         )
@@ -777,39 +851,67 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is DocumentProcessingResult.Extracted -> {
+                        val identity = DocumentIdentityResolver.resolveIdentity(
+                            fileHash = fileHash,
+                            extractedText = result.text
+                        )
+                        val canonicalDocId = identity?.canonicalDocumentId ?: fileHash
+                        val extractionFeature = DocumentIdentityResolver.extractionFeatureFor(
+                            documentType = docType,
+                            extractionMethod = result.extractionMethod
+                        )
                         val maxDocs = entitlementQuotaState.value.totalDocuments.coerceAtLeast(1)
+
                         when (
-                            val commitResult = quotaEntitlementCoordinator.finishDocumentProcessing(
-                                documentHash = documentHash,
+                            val commitResult = quotaEntitlementCoordinator.registerDocumentScan(
+                                canonicalDocumentId = canonicalDocId,
+                                fileHash = fileHash,
+                                extractionFeature = extractionFeature,
                                 outcome = ProcessingCompletionOutcome.SUCCEEDED
                             )
                         ) {
                             is QuotaCommitResult.Consumed -> {
                                 _analysisState.update {
                                     it.copy(
+                                        documentHash = commitResult.documentHash,
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = result.text,
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
-                                        status = "Belge içeriği başarıyla çıkarıldı. " +
-                                            "(Kalan ücretsiz hak: ${commitResult.remainingDocuments}/$maxDocs)"
+                                        status = "Yeni belge başarıyla tarandı. " +
+                                            "(Tarama hakkın: ${commitResult.remainingDocuments}/$maxDocs)"
                                     )
                                 }
                             }
 
                             is QuotaCommitResult.AlreadyCounted -> {
+                                val resolvedDocId = commitResult.documentHash
+                                val scope = activeOwnerScope.value
+                                val savedHistory = historyRepository.findByHash(scope, resolvedDocId)
+                                val savedQa = documentRightsRepository.getSavedQaResult(scope, resolvedDocId)
+                                if (savedQa != null) {
+                                    _chatState.value = ChatUiState(
+                                        messages = DocumentRightsRepository.toChatMessages(savedQa),
+                                        isAnswering = false
+                                    )
+                                    nextChatMessageId = 3L
+                                }
                                 _analysisState.update {
                                     it.copy(
+                                        documentHash = resolvedDocId,
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = result.text,
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
-                                        status = "Belge içeriği başarıyla çıkarıldı. " +
-                                            "(Daha önce işlenen belge — ek hak düşülmedi.)"
+                                        summaryText = savedHistory?.quickSummary?.ifBlank {
+                                            if (savedHistory.isAiAnalysis) "" else savedHistory.summary
+                                        }.orEmpty(),
+                                        aiResult = savedHistory?.takeIf { h -> h.isAiAnalysis }?.toDocumentAnalysisResult(),
+                                        status = "Aynı belge daha önce tarandı; yeni tarama hakkı kullanılmadı."
                                     )
                                 }
                             }
@@ -821,8 +923,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                         processingProgress = "",
                                         recognizedText = "",
                                         status = "",
-                                        quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                            "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                        quotaNotice = "Tarama hakkın kalmadı (${commitResult.maxDocuments}/${commitResult.maxDocuments}). " +
+                                            "Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
                                     )
                                 }
                             }
@@ -830,13 +932,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             is QuotaCommitResult.NotConsumed -> {
                                 _analysisState.update {
                                     it.copy(
+                                        documentHash = canonicalDocId,
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = result.text,
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
-                                        status = "Belge içeriği başarıyla çıkarıldı."
+                                        status = commitResult.reason.ifBlank { "Belge içeriği başarıyla çıkarıldı." }
                                     )
                                 }
                             }
@@ -872,9 +975,49 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         val snapshot = _analysisState.value
         val text = snapshot.recognizedText
         if (text.isBlank()) return
-        val quick = offlineAnalyzer.createQuickSummary(text)
-        _analysisState.update { it.copy(summaryText = quick) }
-        persistQuickSummaryToHistory(snapshot, quick)
+        val docId = snapshot.documentHash
+        val scope = activeOwnerScope.value
+
+        viewModelScope.launch {
+            if (!docId.isNullOrBlank()) {
+                val rights = documentRightsRepository.getDocumentRights(scope, docId)
+                if (rights.rightFor(DocumentFeatureType.QUICK_SUMMARY).isUsed) {
+                    val savedQuick = snapshot.summaryText.ifBlank {
+                        historyRepository.findByHash(scope, docId)?.let { item ->
+                            item.quickSummary.ifBlank { if (!item.isAiAnalysis) item.summary else "" }
+                        }.orEmpty()
+                    }
+                    if (savedQuick.isNotBlank()) {
+                        _analysisState.update { it.copy(summaryText = savedQuick) }
+                        emitFeedback("Özellik daha önce kullanıldı; kayıtlı sonuç açılıyor.")
+                        return@launch
+                    }
+                    emitFeedback("Bu belge için hızlı özet hakkı (1/1) daha önce kullanıldı.")
+                    return@launch
+                }
+            }
+
+            val quick = offlineAnalyzer.createQuickSummary(text)
+            if (quick.isBlank() || quick == "Özet oluşturulamadı.") {
+                _analysisState.update { it.copy(summaryText = quick) }
+                emitFeedback("Hızlı özet oluşturulamadı; hakkın korunuyor.")
+                return@launch
+            }
+
+            if (!docId.isNullOrBlank()) {
+                val consumeOutcome = documentRightsRepository.tryConsumeFeature(
+                    ownerScope = scope,
+                    canonicalDocumentId = docId,
+                    feature = DocumentFeatureType.QUICK_SUMMARY
+                )
+                if (consumeOutcome is FeatureConsumeOutcome.Consumed && currentAuthUser.value != null) {
+                    syncLocalFeatureConsumptionToServer(docId, DocumentFeatureType.QUICK_SUMMARY)
+                }
+            }
+
+            _analysisState.update { it.copy(summaryText = quick) }
+            persistQuickSummaryToHistory(snapshot, quick)
+        }
     }
 
     fun runGeminiAnalysis() {
@@ -890,6 +1033,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val docId = current.documentHash
+        val scope = activeOwnerScope.value
         val requestId = activeAiRequestId + 1
         activeAiRequestId = requestId
         val textSnapshot = current.recognizedText
@@ -897,9 +1042,43 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         _analysisState.update { it.copy(isAnalyzingAi = true, aiError = null) }
         aiJob = viewModelScope.launch {
             try {
+                if (!docId.isNullOrBlank()) {
+                    val existingSaved = current.aiResult
+                        ?: historyRepository.findByHash(scope, docId)
+                            ?.takeIf { it.isAiAnalysis }
+                            ?.toDocumentAnalysisResult()
+                    val right = documentRightsRepository.getDocumentRights(scope, docId)
+                        .rightFor(DocumentFeatureType.AI_ANALYSIS)
+
+                    if (existingSaved != null && right.isUsed) {
+                        if (activeAiRequestId == requestId) {
+                            _analysisState.update { it.copy(aiResult = existingSaved, aiError = null) }
+                            emitFeedback("Özellik daha önce kullanıldı; kayıtlı sonuç açılıyor.")
+                        }
+                        return@launch
+                    }
+                    if (right.isUsed) {
+                        if (activeAiRequestId == requestId) {
+                            _analysisState.update {
+                                it.copy(
+                                    aiError = "Bu belge için yapay zekâ analizi hakkı (1/1) daha önce kullanıldı."
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+                }
+
                 when (val outcome = geminiAnalyzer.analyze(textSnapshot)) {
                     is AnalysisOutcome.Success -> {
                         if (activeAiRequestId == requestId) {
+                            if (!docId.isNullOrBlank()) {
+                                documentRightsRepository.markFeatureUsed(
+                                    ownerScope = scope,
+                                    canonicalDocumentId = docId,
+                                    feature = DocumentFeatureType.AI_ANALYSIS
+                                )
+                            }
                             _analysisState.update {
                                 it.copy(aiResult = outcome.result, aiError = null)
                             }
@@ -912,8 +1091,18 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
                     is AnalysisOutcome.Failure -> {
                         if (activeAiRequestId == requestId) {
+                            val friendlyError = if (
+                                outcome.type == com.nasrii0133.anla.analysis.AnalysisErrorType.CONFIGURATION_ERROR ||
+                                outcome.message.contains("bakım", ignoreCase = true) ||
+                                outcome.message.contains("kapalı", ignoreCase = true) ||
+                                outcome.message.contains("duraklat", ignoreCase = true)
+                            ) {
+                                "AI geçici olarak bakımda; hakkın korunuyor."
+                            } else {
+                                "${outcome.message} Hakkın korunuyor."
+                            }
                             _analysisState.update {
-                                it.copy(aiResult = null, aiError = outcome.message)
+                                it.copy(aiResult = null, aiError = friendlyError)
                             }
                         }
                     }
@@ -927,9 +1116,36 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun syncLocalFeatureConsumptionToServer(
+        canonicalDocumentId: String,
+        feature: DocumentFeatureType
+    ) {
+        viewModelScope.launch {
+            try {
+                secureAnalysisGateway.consumeDocumentFeature(
+                    ConsumeDocumentFeatureRequest(
+                        operationId = OperationId.generate("feat"),
+                        documentFingerprint = canonicalDocumentId,
+                        feature = feature
+                    )
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Çevrimdışıysa yerel kullanım korunur; bir sonraki oturumda sunucuyla eşitlenir.
+            }
+        }
+    }
+
     fun observeHistoryDetail(historyId: Long): Flow<DocumentHistoryItem?> {
         return activeOwnerScope.flatMapLatest { scope ->
             historyRepository.observeItem(scope, historyId).catch { emit(null) }
+        }
+    }
+
+    fun observeDocumentFeatureRights(documentHash: String?): Flow<DocumentFeatureRightsSnapshot> {
+        return activeOwnerScope.flatMapLatest { scope ->
+            documentRightsRepository.observeDocumentRights(scope, documentHash)
         }
     }
 
@@ -1114,6 +1330,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val docId = _analysisState.value.documentHash
+        val scope = activeOwnerScope.value
         val sessionId = activeChatSessionId
         val historySnapshot = _chatState.value.messages
 
@@ -1133,31 +1351,96 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         _chatState.update { it.copy(isAnswering = true) }
         chatJob = viewModelScope.launch {
             try {
+                if (!docId.isNullOrBlank()) {
+                    val savedQa = documentRightsRepository.getSavedQaResult(scope, docId)
+                    val qaRight = documentRightsRepository.getDocumentRights(scope, docId)
+                        .rightFor(DocumentFeatureType.DOCUMENT_QA)
+                    if (savedQa != null && savedQa.question.equals(trimmedQuestion, ignoreCase = true)) {
+                        val botMsgId = nextChatMessageId++
+                        _chatState.update {
+                            it.copy(
+                                messages = it.messages + DocumentChatMessage(
+                                    id = botMsgId,
+                                    isUser = false,
+                                    text = savedQa.answerText,
+                                    citedSections = savedQa.citedSections,
+                                    foundInDocument = savedQa.foundInDocument,
+                                    generalInfoNote = savedQa.generalInfoNote
+                                )
+                            )
+                        }
+                        emitFeedback("Özellik daha önce kullanıldı; kayıtlı sonuç açılıyor.")
+                        return@launch
+                    }
+                    if (qaRight.isUsed) {
+                        val botMsgId = nextChatMessageId++
+                        _chatState.update {
+                            it.copy(
+                                messages = it.messages + DocumentChatMessage(
+                                    id = botMsgId,
+                                    isUser = false,
+                                    text = "Bu belge için soru sorma hakkı (1/1) daha önce kullanıldı. Kayıtlı yanıtı görüntüleyebilirsiniz.",
+                                    isError = true
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
                 val outcome = documentQaService.askQuestion(
                     documentText = currentDocText,
                     question = trimmedQuestion,
-                    recentHistory = historySnapshot
+                    recentHistory = historySnapshot,
+                    canonicalDocumentId = docId
                 )
                 if (activeChatSessionId != sessionId) return@launch
 
                 val botMsgId = nextChatMessageId++
                 val botMessage = when (outcome) {
-                    is RagAnswerOutcome.Success -> DocumentChatMessage(
-                        id = botMsgId,
-                        isUser = false,
-                        text = outcome.answer.answerText,
-                        citedSections = outcome.answer.citedSections,
-                        foundInDocument = outcome.answer.foundInDocument,
-                        generalInfoNote = outcome.answer.generalInfoNote
-                    )
+                    is RagAnswerOutcome.Success -> {
+                        if (!docId.isNullOrBlank()) {
+                            documentRightsRepository.saveQaResult(
+                                ownerScope = scope,
+                                canonicalDocumentId = docId,
+                                record = SavedDocumentQaRecord(
+                                    question = trimmedQuestion,
+                                    answerText = outcome.answer.answerText,
+                                    citedSections = outcome.answer.citedSections,
+                                    foundInDocument = outcome.answer.foundInDocument,
+                                    generalInfoNote = outcome.answer.generalInfoNote
+                                )
+                            )
+                        }
+                        DocumentChatMessage(
+                            id = botMsgId,
+                            isUser = false,
+                            text = outcome.answer.answerText,
+                            citedSections = outcome.answer.citedSections,
+                            foundInDocument = outcome.answer.foundInDocument,
+                            generalInfoNote = outcome.answer.generalInfoNote
+                        )
+                    }
 
-                    is RagAnswerOutcome.Failure -> DocumentChatMessage(
-                        id = botMsgId,
-                        isUser = false,
-                        text = outcome.message,
-                        isError = true,
-                        retryQuestion = trimmedQuestion
-                    )
+                    is RagAnswerOutcome.Failure -> {
+                        val msg = if (
+                            outcome.type == com.nasrii0133.anla.analysis.AnalysisErrorType.CONFIGURATION_ERROR ||
+                            outcome.message.contains("bakım", ignoreCase = true) ||
+                            outcome.message.contains("kapalı", ignoreCase = true) ||
+                            outcome.message.contains("duraklat", ignoreCase = true)
+                        ) {
+                            "AI geçici olarak bakımda; hakkın korunuyor."
+                        } else {
+                            "${outcome.message} Hakkın korunuyor."
+                        }
+                        DocumentChatMessage(
+                            id = botMsgId,
+                            isUser = false,
+                            text = msg,
+                            isError = true,
+                            retryQuestion = trimmedQuestion
+                        )
+                    }
                 }
                 _chatState.update { it.copy(messages = it.messages + botMessage) }
             } finally {
@@ -1180,7 +1463,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     doc1 = CompareDocumentSlot(
                         name = current.documentDisplayName,
                         text = current.recognizedText,
-                        status = "Aktif belge Belge 1 olarak aktarıldı.",
+                        documentId = current.documentHash,
+                        status = "Aktif belge Belge 1 olarak aktarıldı (ek tarama hakkı kullanılmaz).",
                         isProcessingOcr = false
                     )
                 )
@@ -1278,18 +1562,18 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                val documentHash = DocumentFingerprint.sha256FromUri(appContext, uri)
+                val fileHash = DocumentFingerprint.sha256FromUri(appContext, uri)
                 if (!isCurrentRequest()) {
                     onFinished?.invoke()
                     return@launch
                 }
 
-                if (documentHash == null) {
+                if (fileHash == null) {
                     updateSlotIfCurrent(
                         CompareDocumentSlot(
                             name = displayName,
                             text = "",
-                            status = "Belge açılamadı veya dosya boş.",
+                            status = "Belge açılamadı veya dosya boş. Hakkın korunuyor.",
                             isProcessingOcr = false
                         )
                     )
@@ -1297,18 +1581,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                when (val quotaDecision = quotaEntitlementCoordinator.evaluateDocumentAccess(documentHash)) {
-                    is QuotaDecision.LimitReached -> {
-                        _analysisState.update {
-                            it.copy(
-                                quotaNotice = "Ücretsiz plandaki ${quotaDecision.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz."
-                            )
-                        }
-                        onFinished?.invoke()
-                        return@launch
-                    }
-
+                when (val quotaDecision = quotaEntitlementCoordinator.evaluateDocumentAccess(fileHash, fileHash = fileHash)) {
                     is QuotaDecision.InvalidRequest -> {
                         updateSlotIfCurrent(
                             CompareDocumentSlot(
@@ -1318,12 +1591,6 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 isProcessingOcr = false
                             )
                         )
-                        onFinished?.invoke()
-                        return@launch
-                    }
-
-                    is QuotaDecision.TemporarilyUnavailable -> {
-                        _analysisState.update { it.copy(quotaNotice = quotaDecision.reason) }
                         onFinished?.invoke()
                         return@launch
                     }
@@ -1346,6 +1613,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
 
+                    is QuotaDecision.LimitReached,
+                    is QuotaDecision.TemporarilyUnavailable,
                     is QuotaDecision.Allowed,
                     is QuotaDecision.AlreadyCounted -> {
                         _analysisState.update { it.copy(quotaNotice = null) }
@@ -1393,8 +1662,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 onFinished?.invoke()
 
                 if (!isCurrentRequest()) {
-                    quotaEntitlementCoordinator.finishDocumentProcessing(
-                        documentHash = documentHash,
+                    quotaEntitlementCoordinator.registerDocumentScan(
+                        canonicalDocumentId = fileHash,
+                        fileHash = fileHash,
+                        extractionFeature = DocumentIdentityResolver.extractionFeatureFor(docType, null),
                         outcome = ProcessingCompletionOutcome.CANCELLED,
                         skipReason = "Daha yeni belge seçildiği için kota düşülmedi."
                     )
@@ -1403,8 +1674,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
                 when (result) {
                     is DocumentProcessingResult.Failure -> {
-                        quotaEntitlementCoordinator.finishDocumentProcessing(
-                            documentHash = documentHash,
+                        quotaEntitlementCoordinator.registerDocumentScan(
+                            canonicalDocumentId = fileHash,
+                            fileHash = fileHash,
+                            extractionFeature = DocumentIdentityResolver.extractionFeatureFor(docType, null),
                             outcome = ProcessingCompletionOutcome.FAILED,
                             skipReason = "Karşılaştırma belge işleme başarısız olduğu için kota düşülmedi."
                         )
@@ -1419,10 +1692,21 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is DocumentProcessingResult.Extracted -> {
+                        val identity = DocumentIdentityResolver.resolveIdentity(
+                            fileHash = fileHash,
+                            extractedText = result.text
+                        )
+                        val canonicalDocId = identity?.canonicalDocumentId ?: fileHash
+                        val extractionFeature = DocumentIdentityResolver.extractionFeatureFor(
+                            documentType = docType,
+                            extractionMethod = result.extractionMethod
+                        )
                         val maxDocs = entitlementQuotaState.value.totalDocuments.coerceAtLeast(1)
                         when (
-                            val commitResult = quotaEntitlementCoordinator.finishDocumentProcessing(
-                                documentHash = documentHash,
+                            val commitResult = quotaEntitlementCoordinator.registerDocumentScan(
+                                canonicalDocumentId = canonicalDocId,
+                                fileHash = fileHash,
+                                extractionFeature = extractionFeature,
                                 outcome = ProcessingCompletionOutcome.SUCCEEDED
                             )
                         ) {
@@ -1431,7 +1715,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                     CompareDocumentSlot(
                                         name = displayName,
                                         text = result.text,
-                                        status = "Metin çıkarıldı (Kalan hak: ${commitResult.remainingDocuments}/$maxDocs).",
+                                        documentId = commitResult.documentHash,
+                                        status = "Yeni belge tarandı (Tarama hakkın: ${commitResult.remainingDocuments}/$maxDocs).",
                                         isProcessingOcr = false
                                     )
                                 )
@@ -1442,7 +1727,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                     CompareDocumentSlot(
                                         name = displayName,
                                         text = result.text,
-                                        status = "Metin çıkarıldı (Daha önce işlenen belge — ek hak düşülmedi).",
+                                        documentId = commitResult.documentHash,
+                                        status = "Aynı belge daha önce tarandı; yeni tarama hakkı kullanılmadı.",
                                         isProcessingOcr = false
                                     )
                                 )
@@ -1453,14 +1739,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                     CompareDocumentSlot(
                                         name = displayName,
                                         text = "",
-                                        status = "Ücretsiz belge kotası dolduğu için işlenemedi.",
+                                        status = "Tarama hakkın kalmadı; mevcut belgelerini seçerek devam edebilirsin.",
                                         isProcessingOcr = false
                                     )
                                 )
                                 _analysisState.update {
                                     it.copy(
-                                        quotaNotice = "Ücretsiz plandaki ${commitResult.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                                            "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan Premium seçeneklerini inceleyebilirsiniz."
+                                        quotaNotice = "Tarama hakkın kalmadı (${commitResult.maxDocuments}/${commitResult.maxDocuments}). " +
+                                            "Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
                                     )
                                 }
                             }
@@ -1470,7 +1756,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                     CompareDocumentSlot(
                                         name = displayName,
                                         text = result.text,
-                                        status = "Metin başarıyla çıkarıldı.",
+                                        documentId = canonicalDocId,
+                                        status = commitResult.reason.ifBlank { "Metin başarıyla çıkarıldı." },
                                         isProcessingOcr = false
                                     )
                                 )
@@ -1527,23 +1814,74 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         val doc2Text = current.doc2.text
         val doc1Name = current.doc1.name.ifBlank { "Belge 1" }
         val doc2Name = current.doc2.name.ifBlank { "Belge 2" }
+        val doc1Id = current.doc1.documentId ?: DocumentIdentityResolver.canonicalTextSha256(doc1Text)
+        val doc2Id = current.doc2.documentId ?: DocumentIdentityResolver.canonicalTextSha256(doc2Text)
+        val scope = activeOwnerScope.value
 
         compareJob = viewModelScope.launch {
             try {
+                if (!doc1Id.isNullOrBlank() && !doc2Id.isNullOrBlank()) {
+                    // A-B / B-A sıradan bağımsız kayıtlı karşılaştırma sonucunu kontrol et (0 tüketim, 0 AI çağrısı)
+                    val cached = documentRightsRepository.getSavedComparisonResult(scope, doc1Id, doc2Id)
+                    if (cached != null) {
+                        if (activeCompareRequestId == requestId) {
+                            _comparisonState.update { it.copy(result = cached, error = null) }
+                            emitFeedback("Özellik daha önce kullanıldı; kayıtlı sonuç açılıyor.")
+                        }
+                        return@launch
+                    }
+
+                    val right1 = documentRightsRepository.getDocumentRights(scope, doc1Id)
+                        .rightFor(DocumentFeatureType.DOCUMENT_COMPARE)
+                    val right2 = documentRightsRepository.getDocumentRights(scope, doc2Id)
+                        .rightFor(DocumentFeatureType.DOCUMENT_COMPARE)
+                    if (right1.isUsed || right2.isUsed) {
+                        if (activeCompareRequestId == requestId) {
+                            _comparisonState.update {
+                                it.copy(
+                                    result = null,
+                                    error = "Seçilen belgelerden en az biri için karşılaştırma özelliği hakkı (1/1) daha önce kullanıldı."
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+                }
+
                 val outcome = comparisonService.compare(
                     document1Text = doc1Text,
                     document2Text = doc2Text,
                     document1Name = doc1Name,
-                    document2Name = doc2Name
+                    document2Name = doc2Name,
+                    document1Id = doc1Id,
+                    document2Id = doc2Id
                 )
                 if (activeCompareRequestId != requestId) return@launch
                 when (outcome) {
                     is DocumentComparisonOutcome.Success -> {
+                        if (!doc1Id.isNullOrBlank() && !doc2Id.isNullOrBlank()) {
+                            documentRightsRepository.saveComparisonResult(
+                                ownerScope = scope,
+                                docIdA = doc1Id,
+                                docIdB = doc2Id,
+                                result = outcome.result
+                            )
+                        }
                         _comparisonState.update { it.copy(result = outcome.result, error = null) }
                     }
 
                     is DocumentComparisonOutcome.Failure -> {
-                        _comparisonState.update { it.copy(result = null, error = outcome.message) }
+                        val msg = if (
+                            outcome.type == com.nasrii0133.anla.analysis.AnalysisErrorType.CONFIGURATION_ERROR ||
+                            outcome.message.contains("bakım", ignoreCase = true) ||
+                            outcome.message.contains("kapalı", ignoreCase = true) ||
+                            outcome.message.contains("duraklat", ignoreCase = true)
+                        ) {
+                            "AI geçici olarak bakımda; hakkın korunuyor."
+                        } else {
+                            "${outcome.message} Hakkın korunuyor."
+                        }
+                        _comparisonState.update { it.copy(result = null, error = msg) }
                     }
                 }
             } finally {
@@ -1897,7 +2235,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         when (result) {
             AuthDeleteResult.Success -> {
                 if (!deletedUid.isNullOrBlank()) {
-                    historyRepository.clearAllForOwner(HistoryOwnerScope.fromUid(deletedUid))
+                    val deletedScope = HistoryOwnerScope.fromUid(deletedUid)
+                    historyRepository.clearAllForOwner(deletedScope)
+                    documentRightsRepository.clearOwnerData(deletedScope)
                 }
                 GoogleSignInHelper.clearCredentialStateSafely(appContext)
                 refreshedAuthUser.value = null

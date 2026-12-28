@@ -49,12 +49,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.history.DocumentHistoryItem
+import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.ui.components.AnlaCorners
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaSpacing
 import com.nasrii0133.anla.ui.components.AnlaTopBar
+import com.nasrii0133.anla.ui.components.DocumentFeatureRightsCard
 import com.nasrii0133.anla.ui.screens.analysis.AiAnalysisResultCard
 import com.nasrii0133.anla.ui.screens.analysis.QuickSummaryResultCard
 
@@ -73,7 +75,9 @@ fun HistoryDetailScreen(
     onSpeakTts: (targetId: String, text: String) -> Unit,
     onPauseTts: () -> Unit,
     onResumeTts: () -> Unit,
-    onStopTts: () -> Unit
+    onStopTts: () -> Unit,
+    featureRightsSnapshot: DocumentFeatureRightsSnapshot = DocumentFeatureRightsSnapshot(),
+    aiMaintenanceActive: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -250,6 +254,16 @@ fun HistoryDetailScreen(
                             }
                         }
                     }
+
+                    // Belge başına bağımsız özellik hakları
+                    DocumentFeatureRightsCard(
+                        snapshot = featureRightsSnapshot,
+                        documentType = item.documentType,
+                        extractionMethod = item.extractionMethod,
+                        aiMaintenanceActive = aiMaintenanceActive,
+                        hasSavedQuickSummary = item.quickSummary.isNotBlank() || (!item.isAiAnalysis && item.summary.isNotBlank()),
+                        hasSavedAiAnalysis = item.isAiAnalysis
+                    )
 
                     // Kayıtlı AI analiz kartı (mevcut AnalysisResultScreen bileşeni yeniden kullanılır)
                     if (aiResult != null) {

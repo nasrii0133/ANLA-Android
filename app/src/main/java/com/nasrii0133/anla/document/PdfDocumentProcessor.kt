@@ -8,8 +8,6 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.core.graphics.createBitmap
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -20,15 +18,12 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Dijital (metin tabanlı), taranmış (görsel tabanlı) ve karma PDF belgeleri için birleşik işleyici.
@@ -43,7 +38,8 @@ class PdfDocumentProcessor(
     private val maxOutputChars: Int = DocumentLimits.MAX_EXTRACTED_TEXT_CHARS,
     private val maxRenderDimensionPx: Int = 1600,
     private val minNativeCharsPerPage: Int = 20,
-    private val sparseMixedPageMaxNativeChars: Int = 400
+    private val sparseMixedPageMaxNativeChars: Int = 400,
+    private val ocrEngine: MultiScriptOcrEngine = MultiScriptOcrEngine()
 ) : DocumentProcessor {
 
     override val supportedTypes: Set<DocumentType> = setOf(DocumentType.PDF)
@@ -279,7 +275,7 @@ class PdfDocumentProcessor(
         val results = linkedMapOf<Int, String?>()
         var pfd: ParcelFileDescriptor? = null
         var renderer: PdfRenderer? = null
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val ocrSession = ocrEngine.openSession()
 
         try {
             pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -312,8 +308,9 @@ class PdfDocumentProcessor(
                     }
 
                     val renderedBitmap = bitmap
-                    val ocrText = recognizeBitmapText(recognizer, InputImage.fromBitmap(renderedBitmap, 0))
-                    results[pageIndex] = ocrText?.let { normalizePageText(it) }
+                    val ocrSelection = ocrSession.recognize(InputImage.fromBitmap(renderedBitmap, 0))
+                    val ocrText = ocrSelection.text
+                    results[pageIndex] = ocrText.takeIf { it.isNotBlank() }?.let { normalizePageText(it) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: OutOfMemoryError) {
@@ -330,7 +327,7 @@ class PdfDocumentProcessor(
             // PdfRenderer açılamazsa yerel metin sonucu korunur.
         } finally {
             try {
-                recognizer.close()
+                ocrSession.close()
             } catch (_: Exception) {
                 // Kapatma hatasını yut.
             }
@@ -347,28 +344,6 @@ class PdfDocumentProcessor(
         }
 
         return results
-    }
-
-    private suspend fun recognizeBitmapText(
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
-        image: InputImage
-    ): String = suspendCancellableCoroutine { continuation ->
-        recognizer.process(image)
-            .addOnSuccessListener { visionText ->
-                if (continuation.isActive) {
-                    continuation.resume(visionText.text)
-                }
-            }
-            .addOnFailureListener { error ->
-                if (continuation.isActive) {
-                    continuation.resumeWithException(error)
-                }
-            }
-            .addOnCanceledListener {
-                if (continuation.isActive) {
-                    continuation.cancel()
-                }
-            }
     }
 
     private suspend fun copyWithLimit(
@@ -447,7 +422,7 @@ class PdfDocumentProcessor(
             if (cleanOcr.isEmpty()) return cleanNative
 
             fun normalizeForCompare(line: String): String =
-                line.lowercase().replace(Regex("[^a-z0-9çğıöşü]+"), " ").trim()
+                line.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
             val nativeNormSet = cleanNative.lines()
                 .map { normalizeForCompare(it) }

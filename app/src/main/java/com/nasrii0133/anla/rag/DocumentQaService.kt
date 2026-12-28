@@ -25,7 +25,8 @@ class DocumentQaService(
     suspend fun askQuestion(
         documentText: String,
         question: String,
-        recentHistory: List<DocumentChatMessage> = emptyList()
+        recentHistory: List<DocumentChatMessage> = emptyList(),
+        canonicalDocumentId: String? = null
     ): RagAnswerOutcome {
         val cleanedDocument = documentText.trim()
         if (cleanedDocument.isBlank()) {
@@ -75,7 +76,7 @@ class DocumentQaService(
             operationType = GatewayOperationType.DOCUMENT_RAG,
             text = contextText,
             question = sanitizedQuestion,
-            clientDocumentHash = DocumentFingerprint.sha256FromText(sanitizedDoc)
+            clientDocumentHash = canonicalDocumentId ?: DocumentFingerprint.sha256FromText(sanitizedDoc)
         )
 
         return when (val callResult = gateway.analyzeDocument(request)) {

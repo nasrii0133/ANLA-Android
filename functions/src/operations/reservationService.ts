@@ -11,13 +11,22 @@ import {
   createDefaultFreeEntitlementDoc,
   createInitialUserQuotaDoc,
   evaluateServerQuotaPolicy,
-  normalizeQuotaWindows
+  normalizeQuotaWindows,
+  resolveEffectivePlan
 } from "../quota/quotaPolicyEngine";
 import {
+  AiDocumentFeatureKey,
   AnalysisOperationType,
+  ConsumeDocumentFeatureResponse,
+  DocumentComparisonPairDoc,
+  DocumentFeatureKey,
+  DocumentFeatureRightDoc,
+  DocumentFeatureRightsMap,
   DocumentFingerprintDoc,
   GatewayErrorCode,
+  LocalDocumentFeatureKey,
   QuotaSnapshotResponse,
+  RegisterDocumentScanResponse,
   SystemAiControlDoc,
   SystemUsageDailyDoc,
   TokenUsageMetadata,
@@ -26,17 +35,96 @@ import {
   UserQuotaDoc
 } from "../shared/types";
 
+const MAX_SOURCE_FILE_HASH_ALIASES = 8;
+const DEFAULT_FEATURE_LIMIT = 1;
+
+export function aiFeatureKeyForOperation(
+  operationType: AnalysisOperationType
+): AiDocumentFeatureKey {
+  switch (operationType) {
+    case "DOCUMENT_ANALYSIS":
+      return "aiAnalysis";
+    case "DOCUMENT_RAG":
+      return "documentQa";
+    case "DOCUMENT_COMPARE":
+      return "comparison";
+  }
+}
+
+function buildFeatureRight(used: number, nowMs: number | null): DocumentFeatureRightDoc {
+  const clampedUsed = Math.max(0, Math.min(DEFAULT_FEATURE_LIMIT, used));
+  return {
+    limit: DEFAULT_FEATURE_LIMIT,
+    used: clampedUsed,
+    lastUsedAtMs: clampedUsed > 0 ? nowMs : null
+  };
+}
+
+function isFeatureRightExhausted(
+  fpDoc: DocumentFingerprintDoc | undefined,
+  featureKey: DocumentFeatureKey
+): boolean {
+  const current = fpDoc?.features?.[featureKey];
+  if (!current) return false;
+  const limit = current.limit > 0 ? current.limit : DEFAULT_FEATURE_LIMIT;
+  return current.used >= limit;
+}
+
+function mergeSourceFileHashes(
+  existing: readonly string[] | undefined,
+  candidate: string | null
+): string[] {
+  const set = new Set<string>(existing ?? []);
+  if (candidate) {
+    set.add(candidate.trim().toLowerCase());
+  }
+  return Array.from(set).slice(0, MAX_SOURCE_FILE_HASH_ALIASES);
+}
+
+function withFeatureConsumed(
+  existing: DocumentFeatureRightsMap | undefined,
+  featureKey: DocumentFeatureKey,
+  nowMs: number
+): DocumentFeatureRightsMap {
+  return {
+    ...(existing ?? {}),
+    [featureKey]: buildFeatureRight(1, nowMs)
+  };
+}
+
 export interface ReserveOperationInput {
   readonly uid: string;
   readonly operationId: string;
   readonly operationType: AnalysisOperationType;
   readonly requestFingerprint: string;
   readonly documentFingerprint: string;
+  readonly secondaryDocumentFingerprint?: string;
+  readonly comparisonPairFingerprint?: string;
   readonly clientReportedHash: string | null;
+  readonly secondaryClientReportedHash?: string | null;
   readonly isIntermediateChunk?: boolean;
   readonly estimatedInputTokens: number;
   readonly providerName: string;
   readonly modelName: string;
+  readonly nowMs: number;
+}
+
+export interface RegisterDocumentScanInput {
+  readonly uid: string;
+  readonly operationId: string;
+  readonly requestFingerprint: string;
+  readonly documentFingerprint: string;
+  readonly sourceFileHash: string | null;
+  readonly extractionFeature: LocalDocumentFeatureKey;
+  readonly nowMs: number;
+}
+
+export interface ConsumeDocumentFeatureInput {
+  readonly uid: string;
+  readonly operationId: string;
+  readonly requestFingerprint: string;
+  readonly documentFingerprint: string;
+  readonly featureKey: LocalDocumentFeatureKey;
   readonly nowMs: number;
 }
 
@@ -68,6 +156,12 @@ export interface ReservationStore {
     errorCategory: GatewayErrorCode | null;
     nowMs: number;
   }): Promise<void>;
+  registerDocumentScanAtomically(
+    input: RegisterDocumentScanInput
+  ): Promise<RegisterDocumentScanResponse>;
+  consumeDocumentFeatureAtomically(
+    input: ConsumeDocumentFeatureInput
+  ): Promise<ConsumeDocumentFeatureResponse>;
   getQuotaSnapshot(uid: string, nowMs: number): Promise<QuotaSnapshotResponse>;
   recoverExpiredReservations(uid: string, nowMs: number): Promise<number>;
 }
@@ -77,7 +171,8 @@ function buildQuotaSnapshot(
   entitlement: UserEntitlementDoc,
   aiControl: SystemAiControlDoc,
   config: CostGuardConfig,
-  nowMs: number
+  nowMs: number,
+  knownDocuments?: readonly DocumentFingerprintDoc[]
 ): QuotaSnapshotResponse {
   const normalized = normalizeQuotaWindows(quota, nowMs);
   const aiAvailableForUser =
@@ -86,6 +181,15 @@ function buildQuotaSnapshot(
     (aiControl.internalTestOnly === true
       ? isServerVerifiedTestUid(normalized.uid, aiControl)
       : true);
+
+  const knownDocumentFingerprints = knownDocuments
+    ? knownDocuments.map((d) => d.fingerprint)
+    : undefined;
+  const documentFeatureRights = knownDocuments
+    ? Object.fromEntries(
+        knownDocuments.map((d) => [d.fingerprint, d.features ?? {}])
+      )
+    : undefined;
 
   return {
     uid: normalized.uid,
@@ -106,20 +210,25 @@ function buildQuotaSnapshot(
     dailyTokenCount: normalized.dailyTokenCount,
     dailyTokenLimit: config.maxDailyInputTokensPerUser,
     aiEnabled: aiAvailableForUser,
-    verifiedAtMs: nowMs
+    verifiedAtMs: nowMs,
+    policyVersion: 2,
+    ...(knownDocumentFingerprints ? { knownDocumentFingerprints } : {}),
+    ...(documentFeatureRights ? { documentFeatureRights } : {})
   };
 }
 
 /**
  * Saf TypeScript birim testleri için atomik bellek içi işlem deposu.
  * Firestore transaction semantiğini (idempotency, eşzamanlılık kilidi,
- * stale reservation kurtarma, geç gelen cevap koruması, benzersiz belge deduplication) uygular.
+ * stale reservation kurtarma, geç gelen cevap koruması, benzersiz belge tarama ve
+ * belge başına bağımsız özellik hakları) uygular.
  */
 export class InMemoryReservationStore implements ReservationStore {
   public readonly quotas = new Map<string, UserQuotaDoc>();
   public readonly entitlements = new Map<string, UserEntitlementDoc>();
   public readonly operations = new Map<string, UserOperationDoc>();
   public readonly fingerprints = new Map<string, DocumentFingerprintDoc>();
+  public readonly comparisonPairs = new Map<string, DocumentComparisonPairDoc>();
   public readonly dailyUsage = new Map<string, SystemUsageDailyDoc>();
   public aiControl: unknown;
   public simulateConfigReadError = false;
@@ -141,6 +250,34 @@ export class InMemoryReservationStore implements ReservationStore {
 
   private fpKey(uid: string, fingerprint: string): string {
     return `${uid}:${fingerprint}`;
+  }
+
+  private pairKey(uid: string, pairId: string): string {
+    return `${uid}:${pairId}`;
+  }
+
+  private listUserFingerprints(uid: string): DocumentFingerprintDoc[] {
+    const docs: DocumentFingerprintDoc[] = [];
+    for (const doc of this.fingerprints.values()) {
+      if (doc.uid === uid) docs.push(doc);
+    }
+    return docs;
+  }
+
+  private findFingerprintByContentOrFileAlias(
+    uid: string,
+    documentFingerprint: string,
+    sourceFileHash: string | null
+  ): DocumentFingerprintDoc | undefined {
+    const exact = this.fingerprints.get(this.fpKey(uid, documentFingerprint));
+    if (exact) return exact;
+    if (!sourceFileHash) return undefined;
+    for (const doc of this.fingerprints.values()) {
+      if (doc.uid === uid && doc.sourceFileHashes?.includes(sourceFileHash)) {
+        return doc;
+      }
+    }
+    return undefined;
   }
 
   private getOrCreateGlobalUsage(nowMs: number): SystemUsageDailyDoc {
@@ -198,6 +335,307 @@ export class InMemoryReservationStore implements ReservationStore {
     return recovered;
   }
 
+  async registerDocumentScanAtomically(
+    input: RegisterDocumentScanInput
+  ): Promise<RegisterDocumentScanResponse> {
+    const { uid, operationId, nowMs } = input;
+    const safeAiControl = this.readSafeAiControl(nowMs);
+    const currentQuota =
+      this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
+    const entitlement =
+      this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
+
+    const existingOp = this.operations.get(operationId);
+    if (existingOp) {
+      if (
+        existingOp.uid !== uid ||
+        existingOp.requestFingerprint !== input.requestFingerprint
+      ) {
+        throw new GatewayError({
+          code: "IDEMPOTENCY_CONFLICT",
+          userMessage: "Aynı tarama işlem kimliği farklı belge ile tekrar kullanılamaz."
+        });
+      }
+      const existingFp = this.fingerprints.get(
+        this.fpKey(uid, existingOp.documentFingerprint)
+      );
+      return {
+        operationId,
+        status: existingOp.consumesUniqueDocumentSlot ? "CONSUMED" : "ALREADY_COUNTED",
+        consumedScanSlot: false,
+        documentFingerprint: existingOp.documentFingerprint,
+        featureRights: existingFp?.features ?? {},
+        quotaSnapshot: buildQuotaSnapshot(
+          currentQuota,
+          entitlement,
+          safeAiControl,
+          this.config,
+          nowMs,
+          this.listUserFingerprints(uid)
+        )
+      };
+    }
+
+    const existingFp = this.findFingerprintByContentOrFileAlias(
+      uid,
+      input.documentFingerprint,
+      input.sourceFileHash
+    );
+    const normalizedQuota = normalizeQuotaWindows(currentQuota, nowMs);
+    const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
+
+    if (existingFp) {
+      const mergedAliases = mergeSourceFileHashes(
+        existingFp.sourceFileHashes,
+        input.sourceFileHash
+      );
+      const updatedFp: DocumentFingerprintDoc = {
+        ...existingFp,
+        lastAnalyzedAtMs: nowMs,
+        scanConsumed: true,
+        sourceFileHashes: mergedAliases
+      };
+      this.fingerprints.set(this.fpKey(uid, existingFp.fingerprint), updatedFp);
+      this.operations.set(operationId, {
+        operationId,
+        uid,
+        requestFingerprint: input.requestFingerprint,
+        documentFingerprint: existingFp.fingerprint,
+        operationType: "DOCUMENT_SCAN",
+        featureKey: input.extractionFeature,
+        status: "COMPLETED",
+        consumesUniqueDocumentSlot: false,
+        reservedAtMs: nowMs,
+        completedAtMs: nowMs,
+        expirationAtMs: nowMs,
+        inputTokenEstimate: 0,
+        actualInputTokens: 0,
+        actualOutputTokens: 0,
+        thinkingTokens: 0,
+        provider: "DOCUMENT_SCAN",
+        model: "local",
+        errorCategory: null
+      });
+      return {
+        operationId,
+        status: "ALREADY_COUNTED",
+        consumedScanSlot: false,
+        documentFingerprint: existingFp.fingerprint,
+        featureRights: updatedFp.features ?? {},
+        quotaSnapshot: buildQuotaSnapshot(
+          normalizedQuota,
+          entitlement,
+          safeAiControl,
+          this.config,
+          nowMs,
+          this.listUserFingerprints(uid)
+        )
+      };
+    }
+
+    if (
+      effectivePlan === "FREE" &&
+      normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
+    ) {
+      throw new GatewayError({
+        code: "QUOTA_EXHAUSTED",
+        userMessage:
+          `Ücretsiz plandaki ${normalizedQuota.freeUniqueDocumentLimit} benzersiz belge tarama hakkınız doldu. ` +
+          "Mevcut belgelerinizin kullanılmamış özelliklerini kullanmaya devam edebilirsiniz."
+      });
+    }
+
+    const nextConsumed =
+      effectivePlan === "FREE"
+        ? Math.min(
+            normalizedQuota.freeUniqueDocumentLimit,
+            normalizedQuota.consumedUniqueDocuments + 1
+          )
+        : normalizedQuota.consumedUniqueDocuments;
+    const updatedQuota: UserQuotaDoc = {
+      ...normalizedQuota,
+      planTier: effectivePlan,
+      quotaVersion: 2,
+      consumedUniqueDocuments: nextConsumed,
+      remainingUniqueDocuments: Math.max(
+        0,
+        normalizedQuota.freeUniqueDocumentLimit - nextConsumed
+      ),
+      lastUpdatedAtMs: nowMs
+    };
+
+    const initialFeatures = withFeatureConsumed(
+      undefined,
+      input.extractionFeature,
+      nowMs
+    );
+    const newFpDoc: DocumentFingerprintDoc = {
+      uid,
+      fingerprint: input.documentFingerprint,
+      clientReportedHash: input.sourceFileHash,
+      firstConsumedAtMs: nowMs,
+      lastAnalyzedAtMs: nowMs,
+      analysisCount: 0,
+      scanConsumed: true,
+      sourceFileHashes: mergeSourceFileHashes(undefined, input.sourceFileHash),
+      features: initialFeatures
+    };
+
+    this.quotas.set(uid, updatedQuota);
+    this.entitlements.set(uid, entitlement);
+    this.fingerprints.set(this.fpKey(uid, input.documentFingerprint), newFpDoc);
+    this.operations.set(operationId, {
+      operationId,
+      uid,
+      requestFingerprint: input.requestFingerprint,
+      documentFingerprint: input.documentFingerprint,
+      operationType: "DOCUMENT_SCAN",
+      featureKey: input.extractionFeature,
+      status: "COMPLETED",
+      consumesUniqueDocumentSlot: effectivePlan === "FREE",
+      reservedAtMs: nowMs,
+      completedAtMs: nowMs,
+      expirationAtMs: nowMs,
+      inputTokenEstimate: 0,
+      actualInputTokens: 0,
+      actualOutputTokens: 0,
+      thinkingTokens: 0,
+      provider: "DOCUMENT_SCAN",
+      model: "local",
+      errorCategory: null
+    });
+
+    return {
+      operationId,
+      status: "CONSUMED",
+      consumedScanSlot: effectivePlan === "FREE",
+      documentFingerprint: input.documentFingerprint,
+      featureRights: initialFeatures,
+      quotaSnapshot: buildQuotaSnapshot(
+        updatedQuota,
+        entitlement,
+        safeAiControl,
+        this.config,
+        nowMs,
+        this.listUserFingerprints(uid)
+      )
+    };
+  }
+
+  async consumeDocumentFeatureAtomically(
+    input: ConsumeDocumentFeatureInput
+  ): Promise<ConsumeDocumentFeatureResponse> {
+    const { uid, operationId, nowMs } = input;
+    const safeAiControl = this.readSafeAiControl(nowMs);
+    const quota =
+      this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
+    const entitlement =
+      this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
+
+    const existingOp = this.operations.get(operationId);
+    if (existingOp) {
+      if (
+        existingOp.uid !== uid ||
+        existingOp.requestFingerprint !== input.requestFingerprint
+      ) {
+        throw new GatewayError({
+          code: "IDEMPOTENCY_CONFLICT",
+          userMessage: "Aynı özellik işlem kimliği farklı içerik ile tekrar kullanılamaz."
+        });
+      }
+      const fpDoc = this.fingerprints.get(this.fpKey(uid, input.documentFingerprint));
+      return {
+        operationId,
+        status: "ALREADY_USED",
+        consumedFeatureRight: false,
+        documentFingerprint: input.documentFingerprint,
+        featureKey: input.featureKey,
+        featureRights: fpDoc?.features ?? {},
+        quotaSnapshot: buildQuotaSnapshot(
+          quota,
+          entitlement,
+          safeAiControl,
+          this.config,
+          nowMs,
+          this.listUserFingerprints(uid)
+        )
+      };
+    }
+
+    const fpKey = this.fpKey(uid, input.documentFingerprint);
+    const fpDoc = this.fingerprints.get(fpKey);
+    if (!fpDoc) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "Bu belge henüz hesabınızda kayıtlı değil. Önce belgeyi tarayın veya seçin."
+      });
+    }
+
+    if (isFeatureRightExhausted(fpDoc, input.featureKey)) {
+      return {
+        operationId,
+        status: "ALREADY_USED",
+        consumedFeatureRight: false,
+        documentFingerprint: input.documentFingerprint,
+        featureKey: input.featureKey,
+        featureRights: fpDoc.features ?? {},
+        quotaSnapshot: buildQuotaSnapshot(
+          quota,
+          entitlement,
+          safeAiControl,
+          this.config,
+          nowMs,
+          this.listUserFingerprints(uid)
+        )
+      };
+    }
+
+    const updatedFeatures = withFeatureConsumed(fpDoc.features, input.featureKey, nowMs);
+    const updatedFp: DocumentFingerprintDoc = {
+      ...fpDoc,
+      lastAnalyzedAtMs: nowMs,
+      features: updatedFeatures
+    };
+    this.fingerprints.set(fpKey, updatedFp);
+    this.operations.set(operationId, {
+      operationId,
+      uid,
+      requestFingerprint: input.requestFingerprint,
+      documentFingerprint: input.documentFingerprint,
+      operationType: "DOCUMENT_FEATURE_CONSUME",
+      featureKey: input.featureKey,
+      status: "COMPLETED",
+      consumesUniqueDocumentSlot: false,
+      reservedAtMs: nowMs,
+      completedAtMs: nowMs,
+      expirationAtMs: nowMs,
+      inputTokenEstimate: 0,
+      actualInputTokens: 0,
+      actualOutputTokens: 0,
+      thinkingTokens: 0,
+      provider: "LOCAL_FEATURE",
+      model: "local",
+      errorCategory: null
+    });
+
+    return {
+      operationId,
+      status: "CONSUMED",
+      consumedFeatureRight: true,
+      documentFingerprint: input.documentFingerprint,
+      featureKey: input.featureKey,
+      featureRights: updatedFeatures,
+      quotaSnapshot: buildQuotaSnapshot(
+        quota,
+        entitlement,
+        safeAiControl,
+        this.config,
+        nowMs,
+        this.listUserFingerprints(uid)
+      )
+    };
+  }
+
   async reserveAtomically(input: ReserveOperationInput): Promise<ReserveOperationResult> {
     const { uid, operationId, nowMs } = input;
 
@@ -230,7 +668,8 @@ export class InMemoryReservationStore implements ReservationStore {
             entitlement,
             safeAiControl,
             this.config,
-            nowMs
+            nowMs,
+            this.listUserFingerprints(uid)
           )
         };
       }
@@ -252,10 +691,30 @@ export class InMemoryReservationStore implements ReservationStore {
 
     const normalizedQuota = normalizeQuotaWindows(currentQuota, nowMs);
     const globalUsage = this.getOrCreateGlobalUsage(nowMs);
-    const isKnownDocument = this.fingerprints.has(
-      this.fpKey(uid, input.documentFingerprint)
-    );
+    const aiFeatureKey = aiFeatureKeyForOperation(input.operationType);
 
+    // Kayıtlı belgeyi sunucu parmak izi (veya yalnızca bu kullanıcıda kayıtlı istemci eşleşmesi) üzerinden çöz
+    const resolvedPrimaryFp =
+      this.fingerprints.get(this.fpKey(uid, input.documentFingerprint)) ??
+      (input.clientReportedHash
+        ? this.fingerprints.get(this.fpKey(uid, input.clientReportedHash))
+        : undefined);
+    const effectivePrimaryDocId = resolvedPrimaryFp?.fingerprint ?? input.documentFingerprint;
+
+    const resolvedSecondaryFp =
+      (input.secondaryDocumentFingerprint
+        ? this.fingerprints.get(this.fpKey(uid, input.secondaryDocumentFingerprint))
+        : undefined) ??
+      (input.secondaryClientReportedHash
+        ? this.fingerprints.get(this.fpKey(uid, input.secondaryClientReportedHash))
+        : undefined);
+
+    const isKnownDocument =
+      input.operationType === "DOCUMENT_COMPARE"
+        ? Boolean(resolvedPrimaryFp && resolvedSecondaryFp)
+        : Boolean(resolvedPrimaryFp);
+
+    // Önce güvenlik, bakım/kill-switch, global/rate limit ve FREE kota politikasını değerlendir
     const evaluation = evaluateServerQuotaPolicy({
       uid,
       nowMs,
@@ -269,12 +728,44 @@ export class InMemoryReservationStore implements ReservationStore {
       estimatedInputTokens: input.estimatedInputTokens
     });
 
+    // Belge başına bağımsız AI özellik hakkı (limit = 1) kontrolü (ara parçalar hariç)
+    if (!input.isIntermediateChunk) {
+      if (input.operationType === "DOCUMENT_COMPARE") {
+        const pairAlreadyCompared = input.comparisonPairFingerprint
+          ? this.comparisonPairs.has(this.pairKey(uid, input.comparisonPairFingerprint))
+          : false;
+        if (
+          pairAlreadyCompared ||
+          isFeatureRightExhausted(resolvedPrimaryFp, "comparison") ||
+          isFeatureRightExhausted(resolvedSecondaryFp, "comparison")
+        ) {
+          throw new GatewayError({
+            code: "FEATURE_RIGHT_EXHAUSTED",
+            userMessage:
+              "Bu belgelerden en az biri için karşılaştırma özelliği hakkı (1/1) daha önce kullanıldı."
+          });
+        }
+      } else if (isFeatureRightExhausted(resolvedPrimaryFp, aiFeatureKey)) {
+        const featureLabel =
+          aiFeatureKey === "documentQa"
+            ? "belgeye soru sorma"
+            : "yapay zekâ analizi";
+        throw new GatewayError({
+          code: "FEATURE_RIGHT_EXHAUSTED",
+          userMessage: `Bu belge için ${featureLabel} hakkı (1/1) daha önce kullanıldı. Kayıtlı sonucunuzu görüntüleyebilirsiniz.`
+        });
+      }
+    }
+
     const operation: UserOperationDoc = {
       operationId,
       uid,
       requestFingerprint: input.requestFingerprint,
-      documentFingerprint: input.documentFingerprint,
+      documentFingerprint: effectivePrimaryDocId,
+      secondaryDocumentFingerprint: resolvedSecondaryFp?.fingerprint ?? input.secondaryDocumentFingerprint ?? null,
+      comparisonPairFingerprint: input.comparisonPairFingerprint ?? null,
       operationType: input.operationType,
+      featureKey: aiFeatureKey,
       status: "RESERVED",
       consumesUniqueDocumentSlot: evaluation.willConsumeUniqueDocumentSlot,
       reservedAtMs: nowMs,
@@ -323,8 +814,6 @@ export class InMemoryReservationStore implements ReservationStore {
       });
     }
 
-    // Geç gelen cevap / yarış koruması: rezervasyon süresi dolduysa veya iptal/hata
-    // durumuna geçtiyse kilit ikinci kez azaltılmaz ve benzersiz belge hakkı tüketilmez.
     if (op.status !== "RESERVED" && op.status !== "PROCESSING") {
       throw new GatewayError({
         code: "PROVIDER_TIMEOUT",
@@ -355,7 +844,14 @@ export class InMemoryReservationStore implements ReservationStore {
 
     const fpLookupKey = this.fpKey(params.uid, op.documentFingerprint);
     const existingFp = this.fingerprints.get(fpLookupKey);
+    const featureKeyToCommit = op.featureKey ?? undefined;
     let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
+
+    // Uzun belge ara parçalarında (isIntermediateChunk -> consumesUniqueDocumentSlot=false ve !existingFp)
+    // özellik hakkı yalnızca final sentezde tüketilir; kayıtlı veya tek parça belgede commit anında 1→0 işaretlenir.
+    const shouldMarkFeatureUsed =
+      Boolean(featureKeyToCommit) &&
+      (Boolean(existingFp) || op.consumesUniqueDocumentSlot || op.operationType !== "DOCUMENT_ANALYSIS");
 
     if (!existingFp && op.consumesUniqueDocumentSlot) {
       this.fingerprints.set(fpLookupKey, {
@@ -364,7 +860,11 @@ export class InMemoryReservationStore implements ReservationStore {
         clientReportedHash: null,
         firstConsumedAtMs: params.nowMs,
         lastAnalyzedAtMs: params.nowMs,
-        analysisCount: 1
+        analysisCount: 1,
+        scanConsumed: true,
+        features: shouldMarkFeatureUsed && featureKeyToCommit
+          ? withFeatureConsumed(undefined, featureKeyToCommit, params.nowMs)
+          : undefined
       });
       consumedUniqueDocuments = Math.min(
         normalizedQuota.freeUniqueDocumentLimit,
@@ -374,8 +874,42 @@ export class InMemoryReservationStore implements ReservationStore {
       this.fingerprints.set(fpLookupKey, {
         ...existingFp,
         lastAnalyzedAtMs: params.nowMs,
-        analysisCount: existingFp.analysisCount + 1
+        analysisCount: existingFp.analysisCount + 1,
+        features:
+          shouldMarkFeatureUsed && featureKeyToCommit
+            ? withFeatureConsumed(existingFp.features, featureKeyToCommit, params.nowMs)
+            : existingFp.features
       });
+    }
+
+    if (op.operationType === "DOCUMENT_COMPARE") {
+      if (op.secondaryDocumentFingerprint) {
+        const secKey = this.fpKey(params.uid, op.secondaryDocumentFingerprint);
+        const existingSec = this.fingerprints.get(secKey);
+        if (existingSec) {
+          this.fingerprints.set(secKey, {
+            ...existingSec,
+            lastAnalyzedAtMs: params.nowMs,
+            analysisCount: existingSec.analysisCount + 1,
+            features: withFeatureConsumed(existingSec.features, "comparison", params.nowMs)
+          });
+        }
+      }
+      if (op.comparisonPairFingerprint) {
+        this.comparisonPairs.set(
+          this.pairKey(params.uid, op.comparisonPairFingerprint),
+          {
+            uid: params.uid,
+            pairId: op.comparisonPairFingerprint,
+            documentFingerprints: [
+              op.documentFingerprint,
+              op.secondaryDocumentFingerprint ?? op.documentFingerprint
+            ],
+            completedAtMs: params.nowMs,
+            lastAccessedAtMs: params.nowMs
+          }
+        );
+      }
     }
 
     const updatedQuota: UserQuotaDoc = {
@@ -437,7 +971,8 @@ export class InMemoryReservationStore implements ReservationStore {
       entitlement,
       safeAiControl,
       this.config,
-      params.nowMs
+      params.nowMs,
+      this.listUserFingerprints(params.uid)
     );
   }
 
@@ -485,12 +1020,19 @@ export class InMemoryReservationStore implements ReservationStore {
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
     const entitlement =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
-    return buildQuotaSnapshot(quota, entitlement, safeAiControl, this.config, nowMs);
+    return buildQuotaSnapshot(
+      quota,
+      entitlement,
+      safeAiControl,
+      this.config,
+      nowMs,
+      this.listUserFingerprints(uid)
+    );
   }
 }
 
 /**
- * Cloud Firestore atomik transaction uygulaması (Emulator ve gelecekteki Blaze fazı için).
+ * Cloud Firestore atomik transaction uygulaması (Emulator ve Production).
  * NOT: Gemini API çağrısı ASLA Firestore transaction bloğu içinde çalıştırılmaz.
  */
 export class FirestoreReservationStore implements ReservationStore {
@@ -498,6 +1040,16 @@ export class FirestoreReservationStore implements ReservationStore {
     private readonly db: Firestore,
     private readonly config: CostGuardConfig
   ) {}
+
+  private async listUserFingerprintsOutsideTx(uid: string): Promise<DocumentFingerprintDoc[]> {
+    const snap = await this.db
+      .collection("userDocumentFingerprints")
+      .doc(uid)
+      .collection("items")
+      .limit(200)
+      .get();
+    return snap.docs.map((d) => d.data() as DocumentFingerprintDoc);
+  }
 
   async recoverExpiredReservations(uid: string, nowMs: number): Promise<number> {
     const snapshot = await this.db
@@ -523,6 +1075,362 @@ export class FirestoreReservationStore implements ReservationStore {
     return recovered;
   }
 
+  async registerDocumentScanAtomically(
+    input: RegisterDocumentScanInput
+  ): Promise<RegisterDocumentScanResponse> {
+    const { uid, operationId, nowMs } = input;
+    const quotaRef = this.db.collection("userQuotas").doc(uid);
+    const entitlementRef = this.db.collection("userEntitlements").doc(uid);
+    const operationRef = this.db.collection("userOperations").doc(operationId);
+    const controlRef = this.db.collection("systemConfig").doc("aiControl");
+    const itemsCol = this.db
+      .collection("userDocumentFingerprints")
+      .doc(uid)
+      .collection("items");
+    const fpRef = itemsCol.doc(input.documentFingerprint);
+
+    const txResult = await this.db.runTransaction(async (tx) => {
+      const [quotaSnap, entitlementSnap, opSnap, fpSnap, controlSnap, aliasSnap] =
+        await Promise.all([
+          tx.get(quotaRef),
+          tx.get(entitlementRef),
+          tx.get(operationRef),
+          tx.get(fpRef),
+          tx.get(controlRef),
+          input.sourceFileHash
+            ? tx.get(
+                itemsCol
+                  .where("sourceFileHashes", "array-contains", input.sourceFileHash)
+                  .limit(1)
+              )
+            : Promise.resolve(null)
+        ]);
+
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        nowMs,
+        this.config.failClosedOnMissingConfig
+      );
+      const quota: UserQuotaDoc = quotaSnap.exists
+        ? (quotaSnap.data() as UserQuotaDoc)
+        : createInitialUserQuotaDoc(uid, nowMs, this.config);
+      const entitlement: UserEntitlementDoc = entitlementSnap.exists
+        ? (entitlementSnap.data() as UserEntitlementDoc)
+        : createDefaultFreeEntitlementDoc(uid);
+      const normalizedQuota = normalizeQuotaWindows(quota, nowMs);
+
+      if (opSnap.exists) {
+        const existingOp = opSnap.data() as UserOperationDoc;
+        if (
+          existingOp.uid !== uid ||
+          existingOp.requestFingerprint !== input.requestFingerprint
+        ) {
+          throw new GatewayError({
+            code: "IDEMPOTENCY_CONFLICT",
+            userMessage: "Aynı tarama işlem kimliği farklı belge ile tekrar kullanılamaz."
+          });
+        }
+        const existingData = fpSnap.exists
+          ? (fpSnap.data() as DocumentFingerprintDoc)
+          : undefined;
+        return {
+          status: existingOp.consumesUniqueDocumentSlot
+            ? ("CONSUMED" as const)
+            : ("ALREADY_COUNTED" as const),
+          consumedScanSlot: false,
+          documentFingerprint: existingOp.documentFingerprint,
+          featureRights: existingData?.features ?? {},
+          quota: normalizedQuota,
+          entitlement,
+          aiControl
+        };
+      }
+
+      const matchedSnap = fpSnap.exists
+        ? fpSnap
+        : aliasSnap && !aliasSnap.empty
+          ? aliasSnap.docs[0]
+          : null;
+
+      if (matchedSnap && matchedSnap.exists) {
+        const existingFp = matchedSnap.data() as DocumentFingerprintDoc;
+        const mergedAliases = mergeSourceFileHashes(
+          existingFp.sourceFileHashes,
+          input.sourceFileHash
+        );
+        tx.update(matchedSnap.ref, {
+          lastAnalyzedAtMs: nowMs,
+          scanConsumed: true,
+          sourceFileHashes: mergedAliases
+        });
+        tx.set(operationRef, {
+          operationId,
+          uid,
+          requestFingerprint: input.requestFingerprint,
+          documentFingerprint: existingFp.fingerprint,
+          operationType: "DOCUMENT_SCAN",
+          featureKey: input.extractionFeature,
+          status: "COMPLETED",
+          consumesUniqueDocumentSlot: false,
+          reservedAtMs: nowMs,
+          completedAtMs: nowMs,
+          expirationAtMs: nowMs,
+          inputTokenEstimate: 0,
+          actualInputTokens: 0,
+          actualOutputTokens: 0,
+          thinkingTokens: 0,
+          provider: "DOCUMENT_SCAN",
+          model: "local",
+          errorCategory: null
+        } satisfies UserOperationDoc);
+        return {
+          status: "ALREADY_COUNTED" as const,
+          consumedScanSlot: false,
+          documentFingerprint: existingFp.fingerprint,
+          featureRights: existingFp.features ?? {},
+          quota: normalizedQuota,
+          entitlement,
+          aiControl
+        };
+      }
+
+      const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
+      if (
+        effectivePlan === "FREE" &&
+        normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
+      ) {
+        throw new GatewayError({
+          code: "QUOTA_EXHAUSTED",
+          userMessage:
+            `Ücretsiz plandaki ${normalizedQuota.freeUniqueDocumentLimit} benzersiz belge tarama hakkınız doldu. ` +
+            "Mevcut belgelerinizin kullanılmamış özelliklerini kullanmaya devam edebilirsiniz."
+        });
+      }
+
+      const nextConsumed =
+        effectivePlan === "FREE"
+          ? Math.min(
+              normalizedQuota.freeUniqueDocumentLimit,
+              normalizedQuota.consumedUniqueDocuments + 1
+            )
+          : normalizedQuota.consumedUniqueDocuments;
+      const updatedQuota: UserQuotaDoc = {
+        ...normalizedQuota,
+        planTier: effectivePlan,
+        quotaVersion: 2,
+        consumedUniqueDocuments: nextConsumed,
+        remainingUniqueDocuments: Math.max(
+          0,
+          normalizedQuota.freeUniqueDocumentLimit - nextConsumed
+        ),
+        lastUpdatedAtMs: nowMs
+      };
+      const initialFeatures = withFeatureConsumed(
+        undefined,
+        input.extractionFeature,
+        nowMs
+      );
+      const newFpDoc: DocumentFingerprintDoc = {
+        uid,
+        fingerprint: input.documentFingerprint,
+        clientReportedHash: input.sourceFileHash,
+        firstConsumedAtMs: nowMs,
+        lastAnalyzedAtMs: nowMs,
+        analysisCount: 0,
+        scanConsumed: true,
+        sourceFileHashes: mergeSourceFileHashes(undefined, input.sourceFileHash),
+        features: initialFeatures
+      };
+
+      tx.set(quotaRef, updatedQuota);
+      if (!entitlementSnap.exists) {
+        tx.set(entitlementRef, entitlement);
+      }
+      tx.set(fpRef, newFpDoc);
+      tx.set(operationRef, {
+        operationId,
+        uid,
+        requestFingerprint: input.requestFingerprint,
+        documentFingerprint: input.documentFingerprint,
+        operationType: "DOCUMENT_SCAN",
+        featureKey: input.extractionFeature,
+        status: "COMPLETED",
+        consumesUniqueDocumentSlot: effectivePlan === "FREE",
+        reservedAtMs: nowMs,
+        completedAtMs: nowMs,
+        expirationAtMs: nowMs,
+        inputTokenEstimate: 0,
+        actualInputTokens: 0,
+        actualOutputTokens: 0,
+        thinkingTokens: 0,
+        provider: "DOCUMENT_SCAN",
+        model: "local",
+        errorCategory: null
+      } satisfies UserOperationDoc);
+
+      return {
+        status: "CONSUMED" as const,
+        consumedScanSlot: effectivePlan === "FREE",
+        documentFingerprint: input.documentFingerprint,
+        featureRights: initialFeatures,
+        quota: updatedQuota,
+        entitlement,
+        aiControl
+      };
+    });
+
+    const knownDocs = await this.listUserFingerprintsOutsideTx(uid);
+    return {
+      operationId,
+      status: txResult.status,
+      consumedScanSlot: txResult.consumedScanSlot,
+      documentFingerprint: txResult.documentFingerprint,
+      featureRights: txResult.featureRights,
+      quotaSnapshot: buildQuotaSnapshot(
+        txResult.quota,
+        txResult.entitlement,
+        txResult.aiControl,
+        this.config,
+        nowMs,
+        knownDocs
+      )
+    };
+  }
+
+  async consumeDocumentFeatureAtomically(
+    input: ConsumeDocumentFeatureInput
+  ): Promise<ConsumeDocumentFeatureResponse> {
+    const { uid, operationId, nowMs } = input;
+    const quotaRef = this.db.collection("userQuotas").doc(uid);
+    const entitlementRef = this.db.collection("userEntitlements").doc(uid);
+    const operationRef = this.db.collection("userOperations").doc(operationId);
+    const controlRef = this.db.collection("systemConfig").doc("aiControl");
+    const fpRef = this.db
+      .collection("userDocumentFingerprints")
+      .doc(uid)
+      .collection("items")
+      .doc(input.documentFingerprint);
+
+    const txResult = await this.db.runTransaction(async (tx) => {
+      const [quotaSnap, entitlementSnap, opSnap, fpSnap, controlSnap] =
+        await Promise.all([
+          tx.get(quotaRef),
+          tx.get(entitlementRef),
+          tx.get(operationRef),
+          tx.get(fpRef),
+          tx.get(controlRef)
+        ]);
+
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        nowMs,
+        this.config.failClosedOnMissingConfig
+      );
+      const quota: UserQuotaDoc = quotaSnap.exists
+        ? (quotaSnap.data() as UserQuotaDoc)
+        : createInitialUserQuotaDoc(uid, nowMs, this.config);
+      const entitlement: UserEntitlementDoc = entitlementSnap.exists
+        ? (entitlementSnap.data() as UserEntitlementDoc)
+        : createDefaultFreeEntitlementDoc(uid);
+
+      if (opSnap.exists) {
+        const existingOp = opSnap.data() as UserOperationDoc;
+        if (
+          existingOp.uid !== uid ||
+          existingOp.requestFingerprint !== input.requestFingerprint
+        ) {
+          throw new GatewayError({
+            code: "IDEMPOTENCY_CONFLICT",
+            userMessage: "Aynı özellik işlem kimliği farklı içerik ile tekrar kullanılamaz."
+          });
+        }
+        const fpData = fpSnap.exists
+          ? (fpSnap.data() as DocumentFingerprintDoc)
+          : undefined;
+        return {
+          status: "ALREADY_USED" as const,
+          consumedFeatureRight: false,
+          featureRights: fpData?.features ?? {},
+          quota,
+          entitlement,
+          aiControl
+        };
+      }
+
+      if (!fpSnap.exists) {
+        throw new GatewayError({
+          code: "INVALID_REQUEST",
+          userMessage: "Bu belge henüz hesabınızda kayıtlı değil. Önce belgeyi tarayın veya seçin."
+        });
+      }
+
+      const fpDoc = fpSnap.data() as DocumentFingerprintDoc;
+      if (isFeatureRightExhausted(fpDoc, input.featureKey)) {
+        return {
+          status: "ALREADY_USED" as const,
+          consumedFeatureRight: false,
+          featureRights: fpDoc.features ?? {},
+          quota,
+          entitlement,
+          aiControl
+        };
+      }
+
+      const updatedFeatures = withFeatureConsumed(fpDoc.features, input.featureKey, nowMs);
+      tx.update(fpRef, {
+        lastAnalyzedAtMs: nowMs,
+        features: updatedFeatures
+      });
+      tx.set(operationRef, {
+        operationId,
+        uid,
+        requestFingerprint: input.requestFingerprint,
+        documentFingerprint: input.documentFingerprint,
+        operationType: "DOCUMENT_FEATURE_CONSUME",
+        featureKey: input.featureKey,
+        status: "COMPLETED",
+        consumesUniqueDocumentSlot: false,
+        reservedAtMs: nowMs,
+        completedAtMs: nowMs,
+        expirationAtMs: nowMs,
+        inputTokenEstimate: 0,
+        actualInputTokens: 0,
+        actualOutputTokens: 0,
+        thinkingTokens: 0,
+        provider: "LOCAL_FEATURE",
+        model: "local",
+        errorCategory: null
+      } satisfies UserOperationDoc);
+
+      return {
+        status: "CONSUMED" as const,
+        consumedFeatureRight: true,
+        featureRights: updatedFeatures,
+        quota,
+        entitlement,
+        aiControl
+      };
+    });
+
+    const knownDocs = await this.listUserFingerprintsOutsideTx(uid);
+    return {
+      operationId,
+      status: txResult.status,
+      consumedFeatureRight: txResult.consumedFeatureRight,
+      documentFingerprint: input.documentFingerprint,
+      featureKey: input.featureKey,
+      featureRights: txResult.featureRights,
+      quotaSnapshot: buildQuotaSnapshot(
+        txResult.quota,
+        txResult.entitlement,
+        txResult.aiControl,
+        this.config,
+        nowMs,
+        knownDocs
+      )
+    };
+  }
+
   async reserveAtomically(input: ReserveOperationInput): Promise<ReserveOperationResult> {
     const { uid, operationId, nowMs } = input;
     const dayKey = utcDayKey(nowMs);
@@ -530,24 +1438,57 @@ export class FirestoreReservationStore implements ReservationStore {
     const quotaRef = this.db.collection("userQuotas").doc(uid);
     const entitlementRef = this.db.collection("userEntitlements").doc(uid);
     const operationRef = this.db.collection("userOperations").doc(operationId);
-    const fpRef = this.db
+    const itemsCol = this.db
       .collection("userDocumentFingerprints")
       .doc(uid)
-      .collection("items")
-      .doc(input.documentFingerprint);
+      .collection("items");
+    const fpRef = itemsCol.doc(input.documentFingerprint);
+    const clientFpRef =
+      input.clientReportedHash && input.clientReportedHash !== input.documentFingerprint
+        ? itemsCol.doc(input.clientReportedHash)
+        : null;
+    const secFpRef = input.secondaryDocumentFingerprint
+      ? itemsCol.doc(input.secondaryDocumentFingerprint)
+      : null;
+    const secClientFpRef =
+      input.secondaryClientReportedHash &&
+      input.secondaryClientReportedHash !== input.secondaryDocumentFingerprint
+        ? itemsCol.doc(input.secondaryClientReportedHash)
+        : null;
+    const pairRef = input.comparisonPairFingerprint
+      ? this.db
+          .collection("userDocumentComparisons")
+          .doc(uid)
+          .collection("pairs")
+          .doc(input.comparisonPairFingerprint)
+      : null;
     const controlRef = this.db.collection("systemConfig").doc("aiControl");
     const globalUsageRef = this.db.collection("systemUsage").doc(dayKey);
 
     return this.db.runTransaction(async (tx) => {
-      const [quotaSnap, entitlementSnap, opSnap, fpSnap, controlSnap, globalSnap] =
-        await Promise.all([
-          tx.get(quotaRef),
-          tx.get(entitlementRef),
-          tx.get(operationRef),
-          tx.get(fpRef),
-          tx.get(controlRef),
-          tx.get(globalUsageRef)
-        ]);
+      const [
+        quotaSnap,
+        entitlementSnap,
+        opSnap,
+        fpSnap,
+        clientFpSnap,
+        secFpSnap,
+        secClientFpSnap,
+        pairSnap,
+        controlSnap,
+        globalSnap
+      ] = await Promise.all([
+        tx.get(quotaRef),
+        tx.get(entitlementRef),
+        tx.get(operationRef),
+        tx.get(fpRef),
+        clientFpRef ? tx.get(clientFpRef) : Promise.resolve(null),
+        secFpRef ? tx.get(secFpRef) : Promise.resolve(null),
+        secClientFpRef ? tx.get(secClientFpRef) : Promise.resolve(null),
+        pairRef ? tx.get(pairRef) : Promise.resolve(null),
+        tx.get(controlRef),
+        tx.get(globalUsageRef)
+      ]);
 
       const aiControl = parseSystemAiControlSafely(
         controlSnap.exists ? controlSnap.data() : null,
@@ -614,6 +1555,25 @@ export class FirestoreReservationStore implements ReservationStore {
         });
       }
 
+      const resolvedPrimaryFp = fpSnap.exists
+        ? (fpSnap.data() as DocumentFingerprintDoc)
+        : clientFpSnap?.exists
+          ? (clientFpSnap.data() as DocumentFingerprintDoc)
+          : undefined;
+      const effectivePrimaryDocId = resolvedPrimaryFp?.fingerprint ?? input.documentFingerprint;
+
+      const resolvedSecondaryFp = secFpSnap?.exists
+        ? (secFpSnap.data() as DocumentFingerprintDoc)
+        : secClientFpSnap?.exists
+          ? (secClientFpSnap.data() as DocumentFingerprintDoc)
+          : undefined;
+
+      const isKnownDocument =
+        input.operationType === "DOCUMENT_COMPARE"
+          ? Boolean(resolvedPrimaryFp && resolvedSecondaryFp)
+          : Boolean(resolvedPrimaryFp);
+
+      const aiFeatureKey = aiFeatureKeyForOperation(input.operationType);
       const normalizedQuota = normalizeQuotaWindows(quota, nowMs);
       const evaluation = evaluateServerQuotaPolicy({
         uid,
@@ -623,17 +1583,46 @@ export class FirestoreReservationStore implements ReservationStore {
         globalUsage,
         userQuota: normalizedQuota,
         entitlement,
-        isKnownDocumentFingerprint: fpSnap.exists,
+        isKnownDocumentFingerprint: isKnownDocument,
         isIntermediateChunk: input.isIntermediateChunk,
         estimatedInputTokens: input.estimatedInputTokens
       });
+
+      if (!input.isIntermediateChunk) {
+        if (input.operationType === "DOCUMENT_COMPARE") {
+          if (
+            pairSnap?.exists ||
+            isFeatureRightExhausted(resolvedPrimaryFp, "comparison") ||
+            isFeatureRightExhausted(resolvedSecondaryFp, "comparison")
+          ) {
+            throw new GatewayError({
+              code: "FEATURE_RIGHT_EXHAUSTED",
+              userMessage:
+                "Bu belgelerden en az biri için karşılaştırma özelliği hakkı (1/1) daha önce kullanıldı."
+            });
+          }
+        } else if (isFeatureRightExhausted(resolvedPrimaryFp, aiFeatureKey)) {
+          const featureLabel =
+            aiFeatureKey === "documentQa"
+              ? "belgeye soru sorma"
+              : "yapay zekâ analizi";
+          throw new GatewayError({
+            code: "FEATURE_RIGHT_EXHAUSTED",
+            userMessage: `Bu belge için ${featureLabel} hakkı (1/1) daha önce kullanıldı. Kayıtlı sonucunuzu görüntüleyebilirsiniz.`
+          });
+        }
+      }
 
       const operation: UserOperationDoc = {
         operationId,
         uid,
         requestFingerprint: input.requestFingerprint,
-        documentFingerprint: input.documentFingerprint,
+        documentFingerprint: effectivePrimaryDocId,
+        secondaryDocumentFingerprint:
+          resolvedSecondaryFp?.fingerprint ?? input.secondaryDocumentFingerprint ?? null,
+        comparisonPairFingerprint: input.comparisonPairFingerprint ?? null,
         operationType: input.operationType,
+        featureKey: aiFeatureKey,
         status: "RESERVED",
         consumesUniqueDocumentSlot: evaluation.willConsumeUniqueDocumentSlot,
         reservedAtMs: nowMs,
@@ -684,7 +1673,7 @@ export class FirestoreReservationStore implements ReservationStore {
     const controlRef = this.db.collection("systemConfig").doc("aiControl");
     const globalUsageRef = this.db.collection("systemUsage").doc(dayKey);
 
-    return this.db.runTransaction(async (tx) => {
+    const committed = await this.db.runTransaction(async (tx) => {
       const [quotaSnap, entitlementSnap, opSnap, controlSnap, globalSnap] =
         await Promise.all([
           tx.get(quotaRef),
@@ -709,7 +1698,6 @@ export class FirestoreReservationStore implements ReservationStore {
         });
       }
 
-      // Geç gelen cevap / TTL yarış koruması
       if (op.status !== "RESERVED" && op.status !== "PROCESSING") {
         throw new GatewayError({
           code: "PROVIDER_TIMEOUT",
@@ -749,18 +1737,24 @@ export class FirestoreReservationStore implements ReservationStore {
         });
       }
 
-      const fpRef = this.db
+      const itemsCol = this.db
         .collection("userDocumentFingerprints")
         .doc(params.uid)
-        .collection("items")
-        .doc(op.documentFingerprint);
+        .collection("items");
+      const fpRef = itemsCol.doc(op.documentFingerprint);
+      const secFpRef =
+        op.operationType === "DOCUMENT_COMPARE" && op.secondaryDocumentFingerprint
+          ? itemsCol.doc(op.secondaryDocumentFingerprint)
+          : null;
       const reservedDayKey = utcDayKey(op.reservedAtMs);
       const reservedUsageRef =
         reservedDayKey === dayKey
           ? null
           : this.db.collection("systemUsage").doc(reservedDayKey);
-      const [fpSnap, prevDayUsageSnap] = await Promise.all([
+
+      const [fpSnap, secFpSnap, prevDayUsageSnap] = await Promise.all([
         tx.get(fpRef),
+        secFpRef ? tx.get(secFpRef) : Promise.resolve(null),
         reservedUsageRef ? tx.get(reservedUsageRef) : Promise.resolve(null)
       ]);
 
@@ -777,6 +1771,11 @@ export class FirestoreReservationStore implements ReservationStore {
         this.config.failClosedOnMissingConfig
       );
 
+      const featureKeyToCommit = op.featureKey ?? undefined;
+      const shouldMarkFeatureUsed =
+        Boolean(featureKeyToCommit) &&
+        (fpSnap.exists || op.consumesUniqueDocumentSlot || op.operationType !== "DOCUMENT_ANALYSIS");
+
       let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
       if (!fpSnap.exists && op.consumesUniqueDocumentSlot) {
         const fpDoc: DocumentFingerprintDoc = {
@@ -785,7 +1784,11 @@ export class FirestoreReservationStore implements ReservationStore {
           clientReportedHash: null,
           firstConsumedAtMs: params.nowMs,
           lastAnalyzedAtMs: params.nowMs,
-          analysisCount: 1
+          analysisCount: 1,
+          scanConsumed: true,
+          ...(shouldMarkFeatureUsed && featureKeyToCommit
+            ? { features: withFeatureConsumed(undefined, featureKeyToCommit, params.nowMs) }
+            : {})
         };
         tx.set(fpRef, fpDoc);
         consumedUniqueDocuments = Math.min(
@@ -796,8 +1799,45 @@ export class FirestoreReservationStore implements ReservationStore {
         const existingFp = fpSnap.data() as DocumentFingerprintDoc;
         tx.update(fpRef, {
           lastAnalyzedAtMs: params.nowMs,
-          analysisCount: existingFp.analysisCount + 1
+          analysisCount: existingFp.analysisCount + 1,
+          ...(shouldMarkFeatureUsed && featureKeyToCommit
+            ? {
+                features: withFeatureConsumed(
+                  existingFp.features,
+                  featureKeyToCommit,
+                  params.nowMs
+                )
+              }
+            : {})
         });
+      }
+
+      if (op.operationType === "DOCUMENT_COMPARE") {
+        if (secFpRef && secFpSnap?.exists) {
+          const existingSec = secFpSnap.data() as DocumentFingerprintDoc;
+          tx.update(secFpRef, {
+            lastAnalyzedAtMs: params.nowMs,
+            analysisCount: existingSec.analysisCount + 1,
+            features: withFeatureConsumed(existingSec.features, "comparison", params.nowMs)
+          });
+        }
+        if (op.comparisonPairFingerprint) {
+          const pairRef = this.db
+            .collection("userDocumentComparisons")
+            .doc(params.uid)
+            .collection("pairs")
+            .doc(op.comparisonPairFingerprint);
+          tx.set(pairRef, {
+            uid: params.uid,
+            pairId: op.comparisonPairFingerprint,
+            documentFingerprints: [
+              op.documentFingerprint,
+              op.secondaryDocumentFingerprint ?? op.documentFingerprint
+            ],
+            completedAtMs: params.nowMs,
+            lastAccessedAtMs: params.nowMs
+          } satisfies DocumentComparisonPairDoc);
+        }
       }
 
       const updatedQuota: UserQuotaDoc = {
@@ -861,14 +1901,18 @@ export class FirestoreReservationStore implements ReservationStore {
         updatedAtMs: params.nowMs
       });
 
-      return buildQuotaSnapshot(
-        updatedQuota,
-        entitlement,
-        aiControl,
-        this.config,
-        params.nowMs
-      );
+      return { updatedQuota, entitlement, aiControl };
     });
+
+    const knownDocs = await this.listUserFingerprintsOutsideTx(params.uid);
+    return buildQuotaSnapshot(
+      committed.updatedQuota,
+      committed.entitlement,
+      committed.aiControl,
+      this.config,
+      params.nowMs,
+      knownDocs
+    );
   }
 
   async releaseFailedOrCancelled(params: {
@@ -920,10 +1964,11 @@ export class FirestoreReservationStore implements ReservationStore {
   }
 
   async getQuotaSnapshot(uid: string, nowMs: number): Promise<QuotaSnapshotResponse> {
-    const [quotaSnap, entitlementSnap, controlSnap] = await Promise.all([
+    const [quotaSnap, entitlementSnap, controlSnap, knownDocs] = await Promise.all([
       this.db.collection("userQuotas").doc(uid).get(),
       this.db.collection("userEntitlements").doc(uid).get(),
-      this.db.collection("systemConfig").doc("aiControl").get()
+      this.db.collection("systemConfig").doc("aiControl").get(),
+      this.listUserFingerprintsOutsideTx(uid)
     ]);
 
     const quota = quotaSnap.exists
@@ -938,6 +1983,6 @@ export class FirestoreReservationStore implements ReservationStore {
       this.config.failClosedOnMissingConfig
     );
 
-    return buildQuotaSnapshot(quota, entitlement, aiControl, this.config, nowMs);
+    return buildQuotaSnapshot(quota, entitlement, aiControl, this.config, nowMs, knownDocs);
   }
 }

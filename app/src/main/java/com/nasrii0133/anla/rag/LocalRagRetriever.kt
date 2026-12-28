@@ -260,11 +260,27 @@ object LocalRagRetriever {
 
     private fun tokenizeAll(text: String): List<String> {
         val normalized = normalizeTurkish(text)
-        return Regex("[a-zçğıöşü0-9]+")
+        val tokens = mutableListOf<String>()
+        Regex("[a-zçğıöşü0-9]+")
             .findAll(normalized)
             .map { it.value }
             .filter { it.length >= 2 || it.any { ch -> ch.isDigit() } }
-            .toList()
+            .forEach { tokens.add(it) }
+
+        // Japonca (Hiragana / Katakana / Kanji) belgelerde RAG bağlam araması için CJK bigram/karakter tokenları
+        Regex("[\\u3040-\\u309F\\u30A0-\\u30FF\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uFF65-\\uFF9F]+")
+            .findAll(normalized)
+            .forEach { match ->
+                val run = match.value
+                if (run.length <= 2) {
+                    tokens.add(run)
+                } else {
+                    for (i in 0 until run.length - 1) {
+                        tokens.add(run.substring(i, i + 2))
+                    }
+                }
+            }
+        return tokens
     }
 
     private fun tokenizeMeaningful(question: String): List<String> {

@@ -8,10 +8,18 @@ import {
   AnalysisOperationType,
   AnalysisRequestPayload,
   AnalysisResponsePayload,
+  ConsumeDocumentFeaturePayload,
+  ConsumeDocumentFeatureResponse,
   QuotaSnapshotResponse,
+  RegisterDocumentScanPayload,
+  RegisterDocumentScanResponse,
   TokenUsageMetadata
 } from "../shared/types";
-import { validateAnalysisRequest } from "../validation/requestValidator";
+import {
+  validateAnalysisRequest,
+  validateConsumeDocumentFeatureRequest,
+  validateRegisterDocumentScanRequest
+} from "../validation/requestValidator";
 
 export interface GatewayAuthContext {
   readonly uid: string;
@@ -43,6 +51,41 @@ export class AnalysisGatewayService {
     return this.store.getQuotaSnapshot(auth.uid, nowMs);
   }
 
+  async registerDocumentScan(
+    auth: GatewayAuthContext,
+    payload: RegisterDocumentScanPayload
+  ): Promise<RegisterDocumentScanResponse> {
+    this.assertSecurityContext(auth);
+    const nowMs = this.clock();
+    const validated = validateRegisterDocumentScanRequest(auth.uid, payload);
+    return this.store.registerDocumentScanAtomically({
+      uid: auth.uid,
+      operationId: validated.operationId,
+      requestFingerprint: validated.requestFingerprint,
+      documentFingerprint: validated.documentFingerprint,
+      sourceFileHash: validated.sourceFileHash,
+      extractionFeature: validated.extractionFeature,
+      nowMs
+    });
+  }
+
+  async consumeDocumentFeature(
+    auth: GatewayAuthContext,
+    payload: ConsumeDocumentFeaturePayload
+  ): Promise<ConsumeDocumentFeatureResponse> {
+    this.assertSecurityContext(auth);
+    const nowMs = this.clock();
+    const validated = validateConsumeDocumentFeatureRequest(auth.uid, payload);
+    return this.store.consumeDocumentFeatureAtomically({
+      uid: auth.uid,
+      operationId: validated.operationId,
+      requestFingerprint: validated.requestFingerprint,
+      documentFingerprint: validated.documentFingerprint,
+      featureKey: validated.featureKey,
+      nowMs
+    });
+  }
+
   async analyzeDocument(
     auth: GatewayAuthContext,
     payload: AnalysisRequestPayload,
@@ -66,7 +109,10 @@ export class AnalysisGatewayService {
       operationType: validated.operationType,
       requestFingerprint: validated.requestFingerprint,
       documentFingerprint: validated.serverDocumentFingerprint,
+      secondaryDocumentFingerprint: validated.secondaryServerDocumentFingerprint,
+      comparisonPairFingerprint: validated.comparisonPairFingerprint,
       clientReportedHash: validated.clientReportedHash,
+      secondaryClientReportedHash: validated.secondaryClientReportedHash,
       isIntermediateChunk: validated.isIntermediateChunk,
       estimatedInputTokens,
       providerName: this.provider.providerName,

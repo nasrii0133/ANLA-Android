@@ -46,11 +46,7 @@ object DocumentFingerprint {
     }
 
     fun sha256FromText(text: String): String? {
-        val normalized = text
-            .replace("\r\n", "\n")
-            .replace('\r', '\n')
-            .replace(Regex("[ \\t]+"), " ")
-            .trim()
+        val normalized = DocumentIdentityResolver.normalizeTextForCanonicalIdentity(text)
         if (normalized.isEmpty()) return null
         return sha256FromBytes(normalized.toByteArray(StandardCharsets.UTF_8))
     }

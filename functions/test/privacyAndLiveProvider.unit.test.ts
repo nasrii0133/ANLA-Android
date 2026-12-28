@@ -798,7 +798,7 @@ describe("9. Kontrollü Sunucu Test Hesabı İzolasyonu ve Atomik Günlük Limit
 });
 
 describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (GATE 11)", () => {
-  it("functions/src/index.ts yalnızca getQuotaStatusGateway ve analyzeDocumentGateway callable fonksiyonlarını dışa aktarır", async () => {
+  it("functions/src/index.ts yalnızca izinli gateway callable fonksiyonlarını dışa aktarır ve sırrı yalnız analyzeDocumentGateway'e bağlar", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const indexSource = fs.readFileSync(
@@ -809,7 +809,18 @@ describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (G
       indexSource.matchAll(/export\s+const\s+([A-Za-z0-9_]+)\s*=\s*onCall\s*\(/g),
       (m) => m[1]
     ).sort();
-    assert.deepEqual(exportedFunctions, ["analyzeDocumentGateway", "getQuotaStatusGateway"]);
+    assert.deepEqual(exportedFunctions, [
+      "analyzeDocumentGateway",
+      "consumeDocumentFeatureGateway",
+      "getQuotaStatusGateway",
+      "registerDocumentScanGateway"
+    ]);
+    // En az yetki: yalnızca analyzeDocumentGateway ANALYZE_CALLABLE_OPTIONS (GEMINI_API_KEY secret) kullanır
+    const secretBoundCalls = Array.from(
+      indexSource.matchAll(/export\s+const\s+([A-Za-z0-9_]+)\s*=\s*onCall\s*\(\s*ANALYZE_CALLABLE_OPTIONS/g),
+      (m) => m[1]
+    );
+    assert.deepEqual(secretBoundCalls, ["analyzeDocumentGateway"]);
     assert.equal(indexSource.includes("firebase-ai"), false);
     assert.equal(indexSource.includes("LEGACY_CLIENT"), false);
   });

@@ -203,7 +203,7 @@ private fun AnlaApplicationHost(
         } else {
             capturedFile?.delete()
             viewModel.setCameraNotice(
-                "Kamera çekimi iptal edildi. Dilerseniz tekrar deneyebilir veya galeriden belge seçebilirsiniz."
+                "Kamera işlemi iptal edildi; hakkın korunuyor. Dilerseniz tekrar deneyebilir veya galeriden belge seçebilirsiniz."
             )
         }
     }

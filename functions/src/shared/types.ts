@@ -1,5 +1,10 @@
 /**
- * ANLA Sunucu Kota, Entitlement ve Güvenli AI Gateway veri sözleşmeleri (Faz 5.3).
+ * ANLA Sunucu Kota, Entitlement ve Güvenli AI Gateway veri sözleşmeleri (Faz 5.3 / GATE 12 v2).
+ *
+ * Belge-merkezli kota politikası:
+ * - 1 benzersiz belge = 1 ana tarama hakkı (FREE limit: 5 benzersiz belge).
+ * - Aynı belge tekrarı yeni ana tarama hakkı tüketmez.
+ * - Her belge kendi bağımsız özellik haklarına (limit = 1) sahiptir.
  *
  * Gizlilik kuralı: Firestore belgelerinde ham OCR metni, ham belge içeriği,
  * dosya URI/yolu, API anahtarı, Auth token veya App Check token ASLA saklanmaz.
@@ -21,6 +26,42 @@ export type EntitlementSource = "SERVER_VERIFIED" | "LOCAL_FREE" | "UNKNOWN";
 
 export type AnalysisOperationType = "DOCUMENT_ANALYSIS" | "DOCUMENT_RAG" | "DOCUMENT_COMPARE";
 
+export type GatewayOperationKind =
+  | AnalysisOperationType
+  | "DOCUMENT_SCAN"
+  | "DOCUMENT_FEATURE_CONSUME";
+
+export type DocumentFeatureKey =
+  | "ocrExtraction"
+  | "pdfProcessing"
+  | "docxProcessing"
+  | "txtProcessing"
+  | "quickSummary"
+  | "pdfExport"
+  | "aiAnalysis"
+  | "documentQa"
+  | "comparison";
+
+export type LocalDocumentFeatureKey =
+  | "ocrExtraction"
+  | "pdfProcessing"
+  | "docxProcessing"
+  | "txtProcessing"
+  | "quickSummary"
+  | "pdfExport";
+
+export type AiDocumentFeatureKey = "aiAnalysis" | "documentQa" | "comparison";
+
+export interface DocumentFeatureRightDoc {
+  limit: number;
+  used: number;
+  lastUsedAtMs: number | null;
+}
+
+export type DocumentFeatureRightsMap = Partial<
+  Record<DocumentFeatureKey, DocumentFeatureRightDoc>
+>;
+
 export type OperationStatus =
   | "PENDING"
   | "RESERVED"
@@ -36,6 +77,7 @@ export type GatewayErrorCode =
   | "APP_CHECK_FAILED"
   | "INVALID_REQUEST"
   | "QUOTA_EXHAUSTED"
+  | "FEATURE_RIGHT_EXHAUSTED"
   | "RATE_LIMITED"
   | "TOKEN_BUDGET_EXCEEDED"
   | "GLOBAL_LIMIT_EXCEEDED"
@@ -87,6 +129,18 @@ export interface DocumentFingerprintDoc {
   firstConsumedAtMs: number;
   lastAnalyzedAtMs: number;
   analysisCount: number;
+  /** GATE 12 v2: Belge-merkezli ana tarama kaydı ve belge bazlı bağımsız özellik hakları */
+  scanConsumed?: boolean;
+  sourceFileHashes?: string[];
+  features?: DocumentFeatureRightsMap;
+}
+
+export interface DocumentComparisonPairDoc {
+  uid: string;
+  pairId: string;
+  documentFingerprints: [string, string];
+  completedAtMs: number;
+  lastAccessedAtMs: number;
 }
 
 export interface UserOperationDoc {
@@ -94,7 +148,10 @@ export interface UserOperationDoc {
   uid: string;
   requestFingerprint: string;
   documentFingerprint: string;
-  operationType: AnalysisOperationType;
+  secondaryDocumentFingerprint?: string | null;
+  comparisonPairFingerprint?: string | null;
+  operationType: GatewayOperationKind;
+  featureKey?: DocumentFeatureKey | null;
   status: OperationStatus;
   consumesUniqueDocumentSlot: boolean;
   reservedAtMs: number;
@@ -143,6 +200,7 @@ export interface AnalysisRequestPayload {
   operationId: string;
   operationType: AnalysisOperationType;
   clientDocumentHash?: string;
+  secondaryClientDocumentHash?: string;
   text: string;
   secondaryText?: string;
   question?: string;
@@ -152,6 +210,38 @@ export interface AnalysisRequestPayload {
   chunkIndex?: number;
   totalChunks?: number;
   isFinalSynthesis?: boolean;
+}
+
+export interface RegisterDocumentScanPayload {
+  operationId: string;
+  documentFingerprint: string;
+  sourceFileHash?: string;
+  extractionFeature: LocalDocumentFeatureKey;
+}
+
+export interface RegisterDocumentScanResponse {
+  operationId: string;
+  status: "CONSUMED" | "ALREADY_COUNTED";
+  consumedScanSlot: boolean;
+  documentFingerprint: string;
+  featureRights: DocumentFeatureRightsMap;
+  quotaSnapshot: QuotaSnapshotResponse;
+}
+
+export interface ConsumeDocumentFeaturePayload {
+  operationId: string;
+  documentFingerprint: string;
+  featureKey: LocalDocumentFeatureKey;
+}
+
+export interface ConsumeDocumentFeatureResponse {
+  operationId: string;
+  status: "CONSUMED" | "ALREADY_USED";
+  consumedFeatureRight: boolean;
+  documentFingerprint: string;
+  featureKey: LocalDocumentFeatureKey;
+  featureRights: DocumentFeatureRightsMap;
+  quotaSnapshot: QuotaSnapshotResponse;
 }
 
 export interface TokenUsageMetadata {
@@ -187,4 +277,8 @@ export interface QuotaSnapshotResponse {
   dailyTokenLimit: number;
   aiEnabled: boolean;
   verifiedAtMs: number;
+  /** GATE 12 v2 geriye dönük uyumlu alanlar */
+  policyVersion?: number;
+  knownDocumentFingerprints?: string[];
+  documentFeatureRights?: Record<string, DocumentFeatureRightsMap>;
 }

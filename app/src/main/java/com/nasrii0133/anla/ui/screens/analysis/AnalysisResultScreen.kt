@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
+import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
 import com.nasrii0133.anla.ui.components.AnlaCorners
@@ -51,6 +52,7 @@ import com.nasrii0133.anla.ui.components.AnlaErrorState
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaSpacing
 import com.nasrii0133.anla.ui.components.AnlaTopBar
+import com.nasrii0133.anla.ui.components.DocumentFeatureRightsCard
 import com.nasrii0133.anla.ui.components.TtsControlSection
 import com.nasrii0133.anla.viewmodel.AnalysisUiState
 import java.text.SimpleDateFormat
@@ -74,7 +76,9 @@ fun AnalysisResultScreen(
     onPauseTts: () -> Unit,
     onResumeTts: () -> Unit,
     onStopTts: () -> Unit,
-    onOpenPremium: () -> Unit
+    onOpenPremium: () -> Unit,
+    featureRightsSnapshot: DocumentFeatureRightsSnapshot = DocumentFeatureRightsSnapshot(),
+    aiMaintenanceActive: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var isOcrTextExpanded by rememberSaveable { mutableStateOf(true) }
@@ -300,6 +304,18 @@ fun AnalysisResultScreen(
                             }
                         }
                     }
+                }
+
+                // Belge başına bağımsız özellik hakları (ana tarama kotasından ayrı gösterilir)
+                if (!analysisState.documentHash.isNullOrBlank()) {
+                    DocumentFeatureRightsCard(
+                        snapshot = featureRightsSnapshot,
+                        documentType = analysisState.documentType,
+                        extractionMethod = analysisState.extractionMethod,
+                        aiMaintenanceActive = aiMaintenanceActive,
+                        hasSavedQuickSummary = analysisState.summaryText.isNotBlank(),
+                        hasSavedAiAnalysis = analysisState.aiResult != null
+                    )
                 }
 
                 // 2. Analiz & Özet & Soru-Cevap İşlem Butonları

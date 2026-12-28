@@ -75,6 +75,8 @@ fun AnlaAppNavRoot(
     val comparisonState by viewModel.comparisonState.collectAsStateWithLifecycle()
     val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+    val activeDocumentFeatureRights by viewModel.activeDocumentFeatureRights.collectAsStateWithLifecycle()
+    val aiMaintenanceActive by viewModel.aiMaintenanceActive.collectAsStateWithLifecycle()
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -292,6 +294,12 @@ fun AnlaAppNavRoot(
                 val historyId = backStackEntry.arguments?.getLong(AnlaRoutes.HISTORY_DETAIL_ARG) ?: -1L
                 val itemFlow = remember(historyId) { viewModel.observeHistoryDetail(historyId) }
                 val detailItem by itemFlow.collectAsStateWithLifecycle(initialValue = null)
+                val detailRightsFlow = remember(detailItem?.documentHash) {
+                    viewModel.observeDocumentFeatureRights(detailItem?.documentHash)
+                }
+                val detailFeatureRights by detailRightsFlow.collectAsStateWithLifecycle(
+                    initialValue = com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot()
+                )
 
                 HistoryDetailScreen(
                     item = detailItem,
@@ -314,7 +322,9 @@ fun AnlaAppNavRoot(
                     onSpeakTts = { targetId, text -> viewModel.speakText(targetId, text) },
                     onPauseTts = { viewModel.pauseTts() },
                     onResumeTts = { viewModel.resumeTts() },
-                    onStopTts = { viewModel.stopTts() }
+                    onStopTts = { viewModel.stopTts() },
+                    featureRightsSnapshot = detailFeatureRights,
+                    aiMaintenanceActive = aiMaintenanceActive
                 )
             }
 
@@ -388,7 +398,9 @@ fun AnlaAppNavRoot(
                     onPauseTts = { viewModel.pauseTts() },
                     onResumeTts = { viewModel.resumeTts() },
                     onStopTts = { viewModel.stopTts() },
-                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) }
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
+                    featureRightsSnapshot = activeDocumentFeatureRights,
+                    aiMaintenanceActive = aiMaintenanceActive
                 )
             }
 

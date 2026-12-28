@@ -165,9 +165,9 @@ fun DocumentCompareScreen(
                 ) {
                     Text(
                         text = when {
-                            entitlementState.isLoading -> "Ücretsiz Hak: Yükleniyor…"
+                            entitlementState.isLoading -> "Tarama hakkın: Yükleniyor…"
                             !entitlementState.hasVerifiedQuota -> "Kota sunucudan doğrulanamadı"
-                            else -> "Ücretsiz Hak: $remainingDocs / $maxDocs belge"
+                            else -> "Tarama hakkın: $remainingDocs / $maxDocs belge"
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,

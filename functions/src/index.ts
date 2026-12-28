@@ -12,7 +12,11 @@ import { GatewayError, toHttpsErrorCode } from "./errors/gatewayErrors";
 import { AnalysisGatewayService } from "./gateway/analysisGatewayService";
 import { FirestoreReservationStore } from "./operations/reservationService";
 import { createSafeServerProvider } from "./providers/providerFactory";
-import { AnalysisRequestPayload } from "./shared/types";
+import {
+  AnalysisRequestPayload,
+  ConsumeDocumentFeaturePayload,
+  RegisterDocumentScanPayload
+} from "./shared/types";
 
 if (getApps().length === 0) {
   initializeApp();
@@ -134,6 +138,59 @@ export const getQuotaStatusGateway = onCall(CALLABLE_OPTIONS, async (request) =>
     }
     logger.error("getQuotaStatusGateway unexpected error");
     throw new HttpsError("internal", "Kota bilgisi şu anda alınamadı.");
+  }
+});
+
+// En az yetki ilkesi: registerDocumentScanGateway ve consumeDocumentFeatureGateway
+// GEMINI_API_KEY sırrına veya canlı Gemini sağlayıcısına erişmez; yalnızca belge tarama ve
+// yerel özellik haklarını atomik Firestore transaction ile yönetir (aiEnabled=false iken de çalışır).
+export const registerDocumentScanGateway = onCall(CALLABLE_OPTIONS, async (request) => {
+  const uid = request.auth?.uid ?? "";
+  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
+  const service = createQuotaGatewayService();
+  const payload = (request.data ?? {}) as RegisterDocumentScanPayload;
+
+  try {
+    logger.info("registerDocumentScanGateway invoked", {
+      extractionFeature: payload.extractionFeature ?? "UNKNOWN",
+      hasOperationId: Boolean(payload.operationId)
+    });
+    return await service.registerDocumentScan({ uid, appCheckVerified }, payload);
+  } catch (err) {
+    if (err instanceof GatewayError) {
+      logger.warn("registerDocumentScanGateway rejected", { code: err.code });
+      throw new HttpsError(toHttpsErrorCode(err.code), err.userMessage, {
+        gatewayCode: err.code,
+        retryable: err.retryable
+      });
+    }
+    logger.error("registerDocumentScanGateway unexpected error");
+    throw new HttpsError("internal", "Belge tarama kaydı şu anda tamamlanamadı.");
+  }
+});
+
+export const consumeDocumentFeatureGateway = onCall(CALLABLE_OPTIONS, async (request) => {
+  const uid = request.auth?.uid ?? "";
+  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
+  const service = createQuotaGatewayService();
+  const payload = (request.data ?? {}) as ConsumeDocumentFeaturePayload;
+
+  try {
+    logger.info("consumeDocumentFeatureGateway invoked", {
+      featureKey: payload.featureKey ?? "UNKNOWN",
+      hasOperationId: Boolean(payload.operationId)
+    });
+    return await service.consumeDocumentFeature({ uid, appCheckVerified }, payload);
+  } catch (err) {
+    if (err instanceof GatewayError) {
+      logger.warn("consumeDocumentFeatureGateway rejected", { code: err.code });
+      throw new HttpsError(toHttpsErrorCode(err.code), err.userMessage, {
+        gatewayCode: err.code,
+        retryable: err.retryable
+      });
+    }
+    logger.error("consumeDocumentFeatureGateway unexpected error");
+    throw new HttpsError("internal", "Belge özellik hakkı şu anda güncellenemedi.");
   }
 });
 

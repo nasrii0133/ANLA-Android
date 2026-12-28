@@ -23,6 +23,8 @@ interface DocumentHistoryRepository {
 
     suspend fun getItem(ownerScope: String, id: Long): DocumentHistoryItem?
 
+    suspend fun findByHash(ownerScope: String, documentHash: String): DocumentHistoryItem? = null
+
     suspend fun saveAnalysis(input: HistorySaveInput): HistorySaveResult
 
     suspend fun deleteItem(ownerScope: String, id: Long): HistoryDeleteResult
@@ -73,6 +75,14 @@ class RoomDocumentHistoryRepository(
     override suspend fun getItem(ownerScope: String, id: Long): DocumentHistoryItem? {
         return withContext(ioDispatcher) {
             dao.getById(normalizeScope(ownerScope), id)?.toDomainModel()
+        }
+    }
+
+    override suspend fun findByHash(ownerScope: String, documentHash: String): DocumentHistoryItem? {
+        val cleanHash = documentHash.trim().lowercase()
+        if (cleanHash.isEmpty()) return null
+        return withContext(ioDispatcher) {
+            dao.findByHash(normalizeScope(ownerScope), cleanHash)?.toDomainModel()
         }
     }
 

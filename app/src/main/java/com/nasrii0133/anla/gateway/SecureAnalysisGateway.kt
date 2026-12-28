@@ -15,6 +15,32 @@ import com.nasrii0133.anla.subscription.SubscriptionStatus
 interface SecureAnalysisGateway {
     suspend fun analyzeDocument(request: SecureAnalysisRequest): SecureAnalysisResult
     suspend fun getQuotaStatus(): RemoteQuotaSnapshot
+
+    suspend fun registerDocumentScan(
+        request: RegisterDocumentScanRequest
+    ): RegisterDocumentScanResult {
+        return RegisterDocumentScanResult.Failure(
+            operationId = request.operationId,
+            error = GatewayError(
+                category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessage = "Belge tarama kaydı bu geçitte desteklenmiyor.",
+                retryable = false
+            )
+        )
+    }
+
+    suspend fun consumeDocumentFeature(
+        request: ConsumeDocumentFeatureRequest
+    ): ConsumeDocumentFeatureResult {
+        return ConsumeDocumentFeatureResult.Failure(
+            operationId = request.operationId,
+            error = GatewayError(
+                category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessage = "Belge özellik kaydı bu geçitte desteklenmiyor.",
+                retryable = false
+            )
+        )
+    }
 }
 
 /**
@@ -75,5 +101,29 @@ class QuotaSyncingSecureAnalysisGateway(
             onQuotaSnapshot(snapshot)
         }
         return snapshot
+    }
+
+    override suspend fun registerDocumentScan(
+        request: RegisterDocumentScanRequest
+    ): RegisterDocumentScanResult {
+        val result = delegate.registerDocumentScan(request)
+        when (result) {
+            is RegisterDocumentScanResult.Consumed -> onQuotaSnapshot(result.quotaSnapshot)
+            is RegisterDocumentScanResult.AlreadyCounted -> onQuotaSnapshot(result.quotaSnapshot)
+            else -> Unit
+        }
+        return result
+    }
+
+    override suspend fun consumeDocumentFeature(
+        request: ConsumeDocumentFeatureRequest
+    ): ConsumeDocumentFeatureResult {
+        val result = delegate.consumeDocumentFeature(request)
+        when (result) {
+            is ConsumeDocumentFeatureResult.Consumed -> onQuotaSnapshot(result.quotaSnapshot)
+            is ConsumeDocumentFeatureResult.AlreadyUsed -> onQuotaSnapshot(result.quotaSnapshot)
+            else -> Unit
+        }
+        return result
     }
 }

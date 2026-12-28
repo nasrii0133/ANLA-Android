@@ -36,9 +36,16 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // Kullanıcı belge parmak izleri (yalnızca SHA-256 hash meta verisi; ham metin içermez):
-    // İstemci yalnızca kendi parmak izi kayıtlarını okuyabilir; yazma yalnızca sunucudadır.
+    // Kullanıcı belge parmak izleri (yalnızca SHA-256 hash ve özellik hakları meta verisi; ham metin içermez):
+    // İstemci yalnızca kendi kayıtlarını okuyabilir; yazma yalnızca sunucudadır.
     match /userDocumentFingerprints/{uid}/items/{fingerprint} {
+      allow read: if isOwner(uid);
+      allow create, update, delete: if false;
+    }
+
+    // Kullanıcı karşılaştırma çifti kayıtları (yalnızca SHA-256 çift meta verisi; ham metin içermez):
+    // İstemci yalnızca kendi karşılaştırma kayıtlarını okuyabilir; yazma yalnızca sunucudadır.
+    match /userDocumentComparisons/{uid}/pairs/{pairId} {
       allow read: if isOwner(uid);
       allow create, update, delete: if false;
     }

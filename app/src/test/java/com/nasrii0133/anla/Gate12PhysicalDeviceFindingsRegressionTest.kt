@@ -23,9 +23,11 @@ import com.nasrii0133.anla.gateway.SecureAnalysisGateway
 import com.nasrii0133.anla.gateway.SecureAnalysisRequest
 import com.nasrii0133.anla.gateway.SecureAnalysisResult
 import com.nasrii0133.anla.quota.DataStoreDocumentQuotaRepository
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.quota.DocumentFingerprint
 import com.nasrii0133.anla.quota.DocumentQuotaManager
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.quota.DocumentRightsRepository
 import com.nasrii0133.anla.quota.QuotaCommitResult
 import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.settings.ThemePreferenceRepository
@@ -253,15 +255,20 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
     // =========================================================================
 
     @Test
-    fun signedInUser_localOcrAndCompareSlotLoad_neverDecrementQuota_preventing5To4To3To5Bug() = runBlocking {
+    fun signedInUser_documentCentricScanQuota_syncsServerAuthoritativelyWithout5To4To3To5Desync() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val dataStore = createTestPreferencesDataStore(
-                File(tempFolder.root, "signed_in_no_local_decrement.preferences_pb"),
+                File(tempFolder.root, "signed_in_doc_centric.preferences_pb"),
+                scope
+            )
+            val rightsStore = createTestPreferencesDataStore(
+                File(tempFolder.root, "signed_in_doc_centric_rights.preferences_pb"),
                 scope
             )
             val quotaManager = DocumentQuotaManager(DataStoreDocumentQuotaRepository(dataStore))
-            // Sunucu AI kapalı (aiEnabled=false), kullanıcının 5/5 hakkı var
+            val rightsRepo = DocumentRightsRepository(rightsStore)
+            // Sunucu AI kapalı (aiEnabled=false), kullanıcının 5/5 tarama hakkı var
             val serverGateway = FakeSecureAnalysisGateway(
                 userId = "uid_v6_tester",
                 freeLimit = 5
@@ -270,7 +277,14 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
             }
             val serverRepo = FutureServerEntitlementRepository(
                 gatewayProvider = { serverGateway },
-                localFreeUsedProvider = { quotaManager.getCurrentState().usedDocuments }
+                localFreeUsedProvider = { quotaManager.getCurrentState().usedDocuments },
+                onServerSnapshotSynced = { uid, snap ->
+                    rightsRepo.syncFromServerSnapshot("user:$uid", snap.knownDocumentFingerprints, snap.documentFeatureRights)
+                }
+            )
+            val syncingGw = QuotaSyncingSecureAnalysisGateway(
+                delegate = serverGateway,
+                onQuotaSnapshot = { serverRepo.applyServerQuotaSnapshot(it) }
             )
             val authFlow = MutableStateFlow<String?>("uid_v6_tester")
             val coordinator = QuotaEntitlementCoordinator(
@@ -278,7 +292,9 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
                 entitlementRepository = serverRepo,
                 authUserIdFlow = authFlow,
                 scope = scope,
-                sharingStarted = SharingStarted.Eagerly
+                sharingStarted = SharingStarted.Eagerly,
+                documentRightsRepository = rightsRepo,
+                documentScanRegistrar = { req -> syncingGw.registerDocumentScan(req) }
             )
 
             // Başlangıç: SERVER_VERIFIED 5/5
@@ -289,37 +305,51 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
             assertEquals(0, initialUi.usedDocuments)
             assertTrue(initialUi.hasVerifiedQuota)
 
-            // 1. Belge tarama (yerel OCR): kota düşmemeli (4/5'e sahte iniş YOK!)
-            val scanHash = requireNotNull(DocumentFingerprint.sha256FromText("Taranan Belge 1"))
-            assertTrue(coordinator.evaluateDocumentAccess(scanHash) is QuotaDecision.Allowed)
-            val scanCommit = coordinator.finishDocumentProcessing(scanHash, ProcessingCompletionOutcome.SUCCEEDED)
-            assertTrue(scanCommit is QuotaCommitResult.NotConsumed)
+            // 1. Yeni benzersiz Belge 1 taraması: sunucuda 5/5 -> 4/5 düşer (misafir yerel DataStore'a yazılmaz!)
+            val doc1Hash = requireNotNull(DocumentFingerprint.sha256FromText("Taranan Belge 1"))
+            val scan1 = coordinator.registerDocumentScan(
+                canonicalDocumentId = doc1Hash,
+                fileHash = doc1Hash,
+                extractionFeature = DocumentFeatureType.OCR_EXTRACTION,
+                outcome = ProcessingCompletionOutcome.SUCCEEDED
+            )
+            assertTrue(scan1 is QuotaCommitResult.Consumed)
+            assertEquals(4, (scan1 as QuotaCommitResult.Consumed).remainingDocuments)
             assertEquals(0, quotaManager.getCurrentState().usedDocuments)
 
-            // 2. Karşılaştırma 2. belge yükleme (yerel OCR): kota yine düşmemeli (3/5'e sahte iniş YOK!)
-            val compareHash = requireNotNull(DocumentFingerprint.sha256FromText("Karsilastirma Belge 2"))
-            assertTrue(coordinator.evaluateDocumentAccess(compareHash) is QuotaDecision.Allowed)
-            val cmpCommit = coordinator.finishDocumentProcessing(compareHash, ProcessingCompletionOutcome.SUCCEEDED)
-            assertTrue(cmpCommit is QuotaCommitResult.NotConsumed)
-            assertEquals(0, quotaManager.getCurrentState().usedDocuments)
+            // 2. Aynı Belge 1 tekrarı: 4/5 korunur (ek hak düşmez)
+            val scan1Repeat = coordinator.registerDocumentScan(
+                canonicalDocumentId = doc1Hash,
+                fileHash = doc1Hash,
+                extractionFeature = DocumentFeatureType.OCR_EXTRACTION,
+                outcome = ProcessingCompletionOutcome.SUCCEEDED
+            )
+            assertTrue(scan1Repeat is QuotaCommitResult.AlreadyCounted)
+            assertEquals(4, (scan1Repeat as QuotaCommitResult.AlreadyCounted).remainingDocuments)
 
-            // 3. Offline Hızlı Özet hâlâ sorunsuz çalışır ve kota tüketmez
+            // 3. Yeni Belge 2 karşılaştırma için yüklendiğinde: 4/5 -> 3/5
+            val doc2Hash = requireNotNull(DocumentFingerprint.sha256FromText("Karsilastirma Belge 2"))
+            val scan2 = coordinator.registerDocumentScan(
+                canonicalDocumentId = doc2Hash,
+                fileHash = doc2Hash,
+                extractionFeature = DocumentFeatureType.PDF_PROCESSING,
+                outcome = ProcessingCompletionOutcome.SUCCEEDED
+            )
+            assertTrue(scan2 is QuotaCommitResult.Consumed)
+            assertEquals(3, (scan2 as QuotaCommitResult.Consumed).remainingDocuments)
+
+            // 4. Offline Hızlı Özet ve AI bakım hatası ana tarama kotasını DEĞİŞTİRMEZ (3/5 kalır)
             val offlineResult = OfflineRuleBasedAnalyzer().analyze("Kira sözleşmesi ödeme tarihi 15 Mayıs 2027.")
             assertTrue(offlineResult is AnalysisOutcome.Success)
 
-            // 4. AI kapalıyken Gemini analizi güvenli reddedilir (0 tüketim, rollback)
-            val syncingGw = QuotaSyncingSecureAnalysisGateway(
-                delegate = serverGateway,
-                onQuotaSnapshot = { serverRepo.applyServerQuotaSnapshot(it) }
-            )
             val aiOutcome = GeminiDocumentAnalyzer(gateway = syncingGw).analyze("Test belge")
             assertTrue(aiOutcome is AnalysisOutcome.Failure)
             assertEquals(AnalysisErrorType.CONFIGURATION_ERROR, (aiOutcome as AnalysisOutcome.Failure).type)
 
-            // Tüm ekranların bağlandığı tek StateFlow boyunca kota tutarlı şekilde 5/5 kalmalı
-            val afterAllUi = coordinator.uiState.value
-            assertEquals(5, afterAllUi.remainingDocuments)
-            assertEquals(0, afterAllUi.usedDocuments)
+            // Tüm ekranların (Home/Scan/Compare/Profile) bağlandığı tek StateFlow tutarlı şekilde 3/5 kalır
+            val afterAllUi = coordinator.uiState.first { it.usedDocuments == 2 }
+            assertEquals(3, afterAllUi.remainingDocuments)
+            assertEquals(2, afterAllUi.usedDocuments)
             assertEquals(EntitlementSource.SERVER_VERIFIED, afterAllUi.entitlementSource)
         } finally {
             scope.cancel()
@@ -445,21 +475,33 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
                 delegate = fakeGateway,
                 onQuotaSnapshot = { serverRepo.applyServerQuotaSnapshot(it) }
             )
+            val rightsStore = createTestPreferencesDataStore(
+                File(tempFolder.root, "concurrent_signed_in_rights.preferences_pb"),
+                scope
+            )
+            val rightsRepo = DocumentRightsRepository(rightsStore)
             val coordinator = QuotaEntitlementCoordinator(
                 quotaManager = quotaManager,
                 entitlementRepository = serverRepo,
                 authUserIdFlow = MutableStateFlow("uid_race"),
                 scope = scope,
-                sharingStarted = SharingStarted.Eagerly
+                sharingStarted = SharingStarted.Eagerly,
+                documentRightsRepository = rightsRepo,
+                documentScanRegistrar = { req -> syncingGw.registerDocumentScan(req) }
             )
             coordinator.uiState.first { !it.isLoading && it.entitlementSource == EntitlementSource.SERVER_VERIFIED }
 
-            // 8 eşzamanlı yerel OCR + aynı belgeye 6 eşzamanlı AI isteği
+            // Aynı belgeye 8 eşzamanlı tarama + 6 eşzamanlı AI isteği -> toplam 1 benzersiz hak tüketilir
             val sameText = "Aynı sözleşme metni eşzamanlı çift tıklama testi."
-            val localCalls = (1..8).map { idx ->
+            val sameHash = requireNotNull(DocumentFingerprint.sha256FromText(sameText))
+            val scanCalls = (1..8).map {
                 async(Dispatchers.IO) {
-                    val h = requireNotNull(DocumentFingerprint.sha256FromText("Yerel OCR #$idx"))
-                    coordinator.finishDocumentProcessing(h, ProcessingCompletionOutcome.SUCCEEDED)
+                    coordinator.registerDocumentScan(
+                        canonicalDocumentId = sameHash,
+                        fileHash = sameHash,
+                        extractionFeature = DocumentFeatureType.OCR_EXTRACTION,
+                        outcome = ProcessingCompletionOutcome.SUCCEEDED
+                    )
                 }
             }
             val aiCalls = (1..6).map { idx ->
@@ -474,10 +516,10 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
                 }
             }
 
-            val localResults = localCalls.awaitAll()
+            val scanResults = scanCalls.awaitAll()
             aiCalls.awaitAll()
 
-            assertTrue(localResults.all { it is QuotaCommitResult.NotConsumed })
+            assertTrue(scanResults.count { it is QuotaCommitResult.Consumed } <= 1)
             assertEquals(0, quotaManager.getCurrentState().usedDocuments)
             assertEquals(1, fakeGateway.getQuotaStatus().consumedUniqueDocuments)
             assertEquals(4, fakeGateway.getQuotaStatus().remainingUniqueDocuments)

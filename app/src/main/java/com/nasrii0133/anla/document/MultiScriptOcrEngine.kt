@@ -1,0 +1,258 @@
+package com.nasrii0133.anla.document
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.net.Uri
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Birleşik cihaz-içi ML Kit OCR motoru (Latin + Japonca gömülü modeller).
+ *
+ * - Kamera, galeri, dosya seçici görselleri ve taranmış/karma PDF sayfaları aynı motoru kullanır.
+ * - EXIF yönlendirme bilgisi (portrait/landscape/90/180/270) ve yüksek çözünürlüklü kamera
+ *   fotoğraflarında güvenli örnekleme ile bellek taşmasını (OOM) önler.
+ * - Ham OCR metni hiçbir koşulda loglanmaz.
+ */
+class MultiScriptOcrEngine(
+    private val latinRecognizerFactory: () -> TextRecognizer = {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    },
+    private val japaneseRecognizerFactory: () -> TextRecognizer = {
+        TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+    }
+) {
+
+    suspend fun recognizeFromUri(
+        context: Context,
+        uri: Uri
+    ): OcrScriptSelectionResult = withContext(Dispatchers.IO) {
+        val loaded = loadBoundedImageWithExif(context, uri)
+        try {
+            val inputImage = loaded?.let { (bitmap, rotationDegrees) ->
+                InputImage.fromBitmap(bitmap, rotationDegrees)
+            } ?: InputImage.fromFilePath(context, uri)
+
+            recognizeInputImage(inputImage)
+        } finally {
+            loaded?.first?.recycle()
+        }
+    }
+
+    suspend fun recognizeBitmap(
+        bitmap: Bitmap,
+        rotationDegrees: Int = 0
+    ): OcrScriptSelectionResult {
+        return recognizeInputImage(InputImage.fromBitmap(bitmap, rotationDegrees))
+    }
+
+    suspend fun recognizeInputImage(
+        image: InputImage
+    ): OcrScriptSelectionResult {
+        var latinRecognizer: TextRecognizer? = null
+        var japaneseRecognizer: TextRecognizer? = null
+        var latinError: Exception? = null
+        var japaneseError: Exception? = null
+
+        return try {
+            val latinText = try {
+                latinRecognizer = latinRecognizerFactory()
+                awaitRecognition(latinRecognizer, image)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                latinError = e
+                null
+            }
+
+            val japaneseText = try {
+                japaneseRecognizer = japaneseRecognizerFactory()
+                awaitRecognition(japaneseRecognizer, image)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                japaneseError = e
+                null
+            }
+
+            if (latinText == null && japaneseText == null) {
+                throw (japaneseError ?: latinError ?: IllegalStateException("OCR tanıyıcı başlatılamadı."))
+            }
+
+            OcrScriptRouter.selectBestResult(
+                latinRawText = latinText,
+                japaneseRawText = japaneseText
+            )
+        } finally {
+            closeSafely(latinRecognizer)
+            closeSafely(japaneseRecognizer)
+        }
+    }
+
+    /**
+     * Çok sayfalı taranmış PDF belgelerinde her sayfa için tanıyıcıyı yeniden oluşturmamak adına
+     * açık oturumla çoklu sayfa taraması sunar.
+     */
+    fun openSession(): MultiScriptOcrSession = MultiScriptOcrSession(
+        latinRecognizerFactory = latinRecognizerFactory,
+        japaneseRecognizerFactory = japaneseRecognizerFactory
+    )
+
+    private fun loadBoundedImageWithExif(
+        context: Context,
+        uri: Uri
+    ): Pair<Bitmap, Int>? {
+        return try {
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOptions)
+            } ?: return null
+
+            val rawWidth = boundsOptions.outWidth
+            val rawHeight = boundsOptions.outHeight
+            if (rawWidth <= 0 || rawHeight <= 0) return null
+
+            val rotationDegrees = readExifRotationDegrees(context, uri)
+            val sampleSize = OcrImageExifHelper.computeInSampleSize(
+                width = rawWidth,
+                height = rawHeight,
+                maxDimensionPx = OcrImageExifHelper.MAX_SAFE_OCR_DIMENSION_PX
+            )
+
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
+            } ?: return null
+
+            bitmap to rotationDegrees
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                val orientation = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+                OcrImageExifHelper.exifOrientationToRotationDegrees(orientation)
+            } ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    companion object {
+        internal suspend fun awaitRecognition(
+            recognizer: TextRecognizer,
+            image: InputImage
+        ): String = suspendCancellableCoroutine { continuation ->
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    if (continuation.isActive) {
+                        continuation.resume(visionText.text)
+                    }
+                }
+                .addOnFailureListener { error ->
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(error)
+                    }
+                }
+                .addOnCanceledListener {
+                    if (continuation.isActive) {
+                        continuation.cancel()
+                    }
+                }
+        }
+
+        internal fun closeSafely(recognizer: TextRecognizer?) {
+            try {
+                recognizer?.close()
+            } catch (_: Exception) {
+                // Kapatma hatasını yut.
+            }
+        }
+    }
+}
+
+class MultiScriptOcrSession internal constructor(
+    latinRecognizerFactory: () -> TextRecognizer,
+    japaneseRecognizerFactory: () -> TextRecognizer
+) : AutoCloseable {
+
+    private val latinRecognizer: TextRecognizer? = try {
+        latinRecognizerFactory()
+    } catch (_: Exception) {
+        null
+    }
+
+    private val japaneseRecognizer: TextRecognizer? = try {
+        japaneseRecognizerFactory()
+    } catch (_: Exception) {
+        null
+    }
+
+    suspend fun recognize(image: InputImage): OcrScriptSelectionResult {
+        var latinError: Exception? = null
+        var japaneseError: Exception? = null
+
+        val latinText = if (latinRecognizer != null) {
+            try {
+                MultiScriptOcrEngine.awaitRecognition(latinRecognizer, image)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                latinError = e
+                null
+            }
+        } else {
+            null
+        }
+
+        val japaneseText = if (japaneseRecognizer != null) {
+            try {
+                MultiScriptOcrEngine.awaitRecognition(japaneseRecognizer, image)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                japaneseError = e
+                null
+            }
+        } else {
+            null
+        }
+
+        if (latinText == null && japaneseText == null) {
+            throw (japaneseError ?: latinError ?: IllegalStateException("OCR tanıyıcı başlatılamadı."))
+        }
+
+        return OcrScriptRouter.selectBestResult(
+            latinRawText = latinText,
+            japaneseRawText = japaneseText
+        )
+    }
+
+    override fun close() {
+        MultiScriptOcrEngine.closeSafely(latinRecognizer)
+        MultiScriptOcrEngine.closeSafely(japaneseRecognizer)
+    }
+}

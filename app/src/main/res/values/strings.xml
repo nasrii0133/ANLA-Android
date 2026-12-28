@@ -181,11 +181,13 @@
     <string name="settings_theme_dark">Koyu Tema</string>
 
     <!-- Kota ve Üyelik -->
-    <string name="quota_title">Ücretsiz AI belge hakkı</string>
+    <string name="quota_title">Tarama hakkın</string>
     <string name="quota_loading_title">Kota bilgisi yükleniyor…</string>
     <string name="quota_loading_hint">Kullanım hakkınız kontrol ediliyor.</string>
     <string name="quota_unverified_title">Kota sunucudan doğrulanamadı</string>
     <string name="quota_retry_action">Tekrar Dene</string>
-    <string name="quota_same_doc_hint">Tarama ve hızlı özet ücretsizdir; hak yalnızca başarılı AI analizinde düşer. Aynı belge ek hak tüketmez.</string>
-    <string name="quota_exhausted_hint">Yeni belge hakkınız doldu; önceki belgeler ve kayıtlı geçmiş açılabilir.</string>
+    <string name="quota_same_doc_hint">Her yeni benzersiz belge 1 tarama hakkı kullanır. Daha önce taranan belgeler tekrar hak tüketmez.</string>
+    <string name="quota_exhausted_hint">Tarama hakkın kalmadı. Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin.</string>
+    <string name="feature_rights_card_title">Belge Özellik Hakları</string>
+    <string name="feature_rights_card_subtitle">Her özellik bu belge için 1 başarılı yeni işlem hakkına sahiptir; ana tarama kotanı tüketmez.</string>
 </resources>

@@ -47,6 +47,7 @@ export function toHttpsErrorCode(
     case "GLOBAL_LIMIT_EXCEEDED":
       return "resource-exhausted";
     case "KILL_SWITCH_ACTIVE":
+    case "FEATURE_RIGHT_EXHAUSTED":
       return "failed-precondition";
     case "IDEMPOTENCY_CONFLICT":
       return "already-exists";

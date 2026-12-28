@@ -145,6 +145,7 @@ object GatewayMigrationAdapter {
             GatewayErrorCategory.INVALID_REQUEST,
             GatewayErrorCategory.IDEMPOTENCY_CONFLICT -> AnalysisErrorType.UNKNOWN
             GatewayErrorCategory.QUOTA_EXHAUSTED,
+            GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED,
             GatewayErrorCategory.RATE_LIMITED,
             GatewayErrorCategory.TOKEN_BUDGET_EXCEEDED,
             GatewayErrorCategory.GLOBAL_LIMIT_EXCEEDED -> AnalysisErrorType.RATE_LIMITED
@@ -170,7 +171,8 @@ object GatewayMigrationAdapter {
  */
 class FutureServerEntitlementRepository(
     private val gatewayProvider: (String) -> SecureAnalysisGateway,
-    private val localFreeUsedProvider: suspend () -> Int = { 0 }
+    private val localFreeUsedProvider: suspend () -> Int = { 0 },
+    private val onServerSnapshotSynced: (suspend (String, RemoteQuotaSnapshot) -> Unit)? = null
 ) : EntitlementRepository {
 
     private val mutex = Mutex()
@@ -208,6 +210,7 @@ class FutureServerEntitlementRepository(
             scopedCache.value = scopedCache.value + (key to ready)
             remoteSnapshots.value = remoteSnapshots.value + (key to snapshot)
         }
+        onServerSnapshotSynced?.invoke(cleanUid, snapshot)
     }
 
     override suspend fun getCurrentEntitlement(userId: String?): UserEntitlement {
@@ -256,6 +259,7 @@ class FutureServerEntitlementRepository(
                 scopedCache.value = scopedCache.value + (key to ready)
                 remoteSnapshots.value = remoteSnapshots.value + (key to snapshot)
             }
+            onServerSnapshotSynced?.invoke(cleanUid, snapshot)
             ready
         } catch (cancelled: CancellationException) {
             throw cancelled

@@ -192,8 +192,16 @@ object DocumentChunker {
         while (start < length) {
             var end = (start + maxChunkChars).coerceAtMost(length)
             if (end < length) {
-                val sentenceBreak = paragraph.lastIndexOf('.', end)
-                val spaceBreak = paragraph.lastIndexOf(' ', end)
+                val sentenceBreak = maxOf(
+                    paragraph.lastIndexOf('.', end),
+                    paragraph.lastIndexOf('。', end),
+                    paragraph.lastIndexOf('！', end),
+                    paragraph.lastIndexOf('？', end)
+                )
+                val spaceBreak = maxOf(
+                    paragraph.lastIndexOf(' ', end),
+                    paragraph.lastIndexOf('、', end)
+                )
                 end = when {
                     sentenceBreak > start + (maxChunkChars / 2) -> sentenceBreak + 1
                     spaceBreak > start + (maxChunkChars / 2) -> spaceBreak

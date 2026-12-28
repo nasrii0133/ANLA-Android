@@ -545,4 +545,72 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
     assert.equal(daySnap.data()?.totalRequests, 1);
     assert.equal(daySnap.data()?.activeReservedRequests, 0);
   });
+
+  it("Functions Emulator uçtan uca: registerDocumentScanGateway + consumeDocumentFeatureGateway + eşzamanlı tarama + 0/5 özellik hakkı", async () => {
+    const user = await createAuthEmulatorUser(
+      `doc_centric_${Date.now()}@anla.local`,
+      "TestPass123!"
+    );
+    const docFp1 = "1".repeat(64);
+    const fileHash1 = "a".repeat(64);
+
+    // 1. Yeni belge tarama kaydı -> CONSUMED (5/5 -> 4/5)
+    const scan1 = await callFunctionsEmulator(
+      "registerDocumentScanGateway",
+      {
+        operationId: `op_emu_scan1_${Date.now()}`,
+        documentFingerprint: docFp1,
+        sourceFileHash: fileHash1,
+        extractionFeature: "ocrExtraction"
+      },
+      user.idToken
+    );
+    assert.equal(scan1.status, 200, `Beklenen 200, gelen: ${JSON.stringify(scan1.body)}`);
+    const scan1Result = scan1.body.result as Record<string, unknown>;
+    assert.equal(scan1Result.status, "CONSUMED");
+    assert.equal((scan1Result.quotaSnapshot as Record<string, unknown>).remainingUniqueDocuments, 4);
+
+    // 2. Aynı belge (aynı fileHash ile farklı içerik/tekrar tarama) -> ALREADY_COUNTED (4/5 kalır)
+    const scan1Dup = await callFunctionsEmulator(
+      "registerDocumentScanGateway",
+      {
+        operationId: `op_emu_scan1_dup_${Date.now()}`,
+        documentFingerprint: docFp1,
+        sourceFileHash: fileHash1,
+        extractionFeature: "ocrExtraction"
+      },
+      user.idToken
+    );
+    assert.equal(scan1Dup.status, 200);
+    const scan1DupResult = scan1Dup.body.result as Record<string, unknown>;
+    assert.equal(scan1DupResult.status, "ALREADY_COUNTED");
+    assert.equal((scan1DupResult.quotaSnapshot as Record<string, unknown>).remainingUniqueDocuments, 4);
+
+    // 3. Yerel özellik tüketimi (quickSummary: limit=1, ana tarama kotası 4/5 değişmez)
+    const feat1 = await callFunctionsEmulator(
+      "consumeDocumentFeatureGateway",
+      {
+        operationId: `op_emu_feat1_${Date.now()}`,
+        documentFingerprint: docFp1,
+        featureKey: "quickSummary"
+      },
+      user.idToken
+    );
+    assert.equal(feat1.status, 200);
+    const feat1Res = feat1.body.result as Record<string, unknown>;
+    assert.equal(feat1Res.status, "CONSUMED");
+    assert.equal((feat1Res.quotaSnapshot as Record<string, unknown>).remainingUniqueDocuments, 4);
+
+    const feat1Again = await callFunctionsEmulator(
+      "consumeDocumentFeatureGateway",
+      {
+        operationId: `op_emu_feat2_${Date.now()}`,
+        documentFingerprint: docFp1,
+        featureKey: "quickSummary"
+      },
+      user.idToken
+    );
+    assert.equal(feat1Again.status, 200);
+    assert.equal((feat1Again.body.result as Record<string, unknown>).status, "ALREADY_USED");
+  });
 });

@@ -42,6 +42,13 @@ export function computeCanonicalRequestFingerprint(params: {
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
+export function computeCanonicalPairFingerprint(fpA: string, fpB: string): string {
+  const ordered = [fpA.trim().toLowerCase(), fpB.trim().toLowerCase()].sort();
+  return createHash("sha256")
+    .update(`${ordered[0]}|${ordered[1]}`, "utf8")
+    .digest("hex");
+}
+
 export function isValidSha256Hex(value: string | undefined): boolean {
   if (!value) return false;
   return /^[a-f0-9]{64}$/i.test(value.trim());

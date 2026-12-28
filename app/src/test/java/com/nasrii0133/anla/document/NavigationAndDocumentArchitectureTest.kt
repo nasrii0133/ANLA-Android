@@ -6,8 +6,10 @@ import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.settings.ThemePreferenceRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -88,7 +90,7 @@ class NavigationAndDocumentArchitectureTest {
             repo1.setThemeMode(AppThemeMode.DARK)
             assertEquals(AppThemeMode.DARK, repo1.themeModeFlow.first())
         } finally {
-            scope1.cancel()
+            scope1.coroutineContext[Job]?.cancelAndJoin()
         }
 
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -1,12 +1,19 @@
 import { CostGuardConfig } from "../config/costGuardConfig";
 import { GatewayError } from "../errors/gatewayErrors";
 import {
+  computeCanonicalPairFingerprint,
   computeCanonicalRequestFingerprint,
   computeServerDocumentFingerprint,
   isValidSha256Hex,
   normalizeTextForFingerprint
 } from "../security/fingerprintPolicy";
-import { AnalysisOperationType, AnalysisRequestPayload } from "../shared/types";
+import {
+  AnalysisOperationType,
+  AnalysisRequestPayload,
+  ConsumeDocumentFeaturePayload,
+  LocalDocumentFeatureKey,
+  RegisterDocumentScanPayload
+} from "../shared/types";
 
 const OPERATION_ID_REGEX = /^[A-Za-z0-9_-]{12,128}$/;
 const DOCUMENT_GROUP_ID_REGEX = /^[a-f0-9]{64}$/i;
@@ -27,12 +34,24 @@ const FORBIDDEN_PRIVILEGE_KEYS = new Set([
   "internalTest",
   "internalTestOnly",
   "allowedTestUids",
-  "bypassKillSwitch"
+  "bypassKillSwitch",
+  "bypassQuota",
+  "forceDuplicate",
+  "resetFeature",
+  "featureLimit"
 ]);
 const ALLOWED_TYPES: ReadonlySet<AnalysisOperationType> = new Set([
   "DOCUMENT_ANALYSIS",
   "DOCUMENT_RAG",
   "DOCUMENT_COMPARE"
+]);
+const ALLOWED_LOCAL_FEATURES: ReadonlySet<LocalDocumentFeatureKey> = new Set([
+  "ocrExtraction",
+  "pdfProcessing",
+  "docxProcessing",
+  "txtProcessing",
+  "quickSummary",
+  "pdfExport"
 ]);
 
 export interface ValidatedAnalysisRequest {
@@ -42,17 +61,31 @@ export interface ValidatedAnalysisRequest {
   readonly normalizedSecondaryText?: string;
   readonly normalizedQuestion?: string;
   readonly serverDocumentFingerprint: string;
+  readonly secondaryServerDocumentFingerprint?: string;
+  readonly comparisonPairFingerprint?: string;
   readonly clientReportedHash: string | null;
+  readonly secondaryClientReportedHash: string | null;
   readonly requestFingerprint: string;
   readonly totalInputChars: number;
   readonly isIntermediateChunk: boolean;
 }
 
-export function validateAnalysisRequest(
-  uid: string,
-  payload: AnalysisRequestPayload,
-  config: CostGuardConfig
-): ValidatedAnalysisRequest {
+export interface ValidatedRegisterDocumentScanRequest {
+  readonly operationId: string;
+  readonly documentFingerprint: string;
+  readonly sourceFileHash: string | null;
+  readonly extractionFeature: LocalDocumentFeatureKey;
+  readonly requestFingerprint: string;
+}
+
+export interface ValidatedConsumeDocumentFeatureRequest {
+  readonly operationId: string;
+  readonly documentFingerprint: string;
+  readonly featureKey: LocalDocumentFeatureKey;
+  readonly requestFingerprint: string;
+}
+
+function assertCleanPayloadAndAuth(uid: string, payload: unknown): string {
   const cleanUid = uid.trim();
   if (!cleanUid) {
     throw new GatewayError({
@@ -69,7 +102,7 @@ export function validateAnalysisRequest(
   }
 
   // İstemci kaynaklı yetki / kota manipülasyonu alanlarını açıkça reddet
-  const rawRecord = payload as unknown as Record<string, unknown>;
+  const rawRecord = payload as Record<string, unknown>;
   for (const forbiddenKey of FORBIDDEN_PRIVILEGE_KEYS) {
     if (forbiddenKey in rawRecord && rawRecord[forbiddenKey] !== undefined) {
       throw new GatewayError({
@@ -78,6 +111,114 @@ export function validateAnalysisRequest(
       });
     }
   }
+
+  return cleanUid;
+}
+
+export function validateRegisterDocumentScanRequest(
+  uid: string,
+  payload: RegisterDocumentScanPayload
+): ValidatedRegisterDocumentScanRequest {
+  const cleanUid = assertCleanPayloadAndAuth(uid, payload);
+
+  const operationId = typeof payload.operationId === "string" ? payload.operationId.trim() : "";
+  if (!OPERATION_ID_REGEX.test(operationId)) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz işlem kimliği (operationId) gönderildi."
+    });
+  }
+
+  if (!isValidSha256Hex(payload.documentFingerprint)) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz belge parmak izi (SHA-256) gönderildi."
+    });
+  }
+  const documentFingerprint = payload.documentFingerprint.trim().toLowerCase();
+
+  let sourceFileHash: string | null = null;
+  if (payload.sourceFileHash !== undefined && payload.sourceFileHash !== null) {
+    if (typeof payload.sourceFileHash !== "string" || !isValidSha256Hex(payload.sourceFileHash)) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "Geçersiz kaynak dosya SHA-256 özeti gönderildi."
+      });
+    }
+    sourceFileHash = payload.sourceFileHash.trim().toLowerCase();
+  }
+
+  if (!ALLOWED_LOCAL_FEATURES.has(payload.extractionFeature)) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz belge çıkarma özelliği türü gönderildi."
+    });
+  }
+
+  const requestFingerprint = computeCanonicalRequestFingerprint({
+    uid: cleanUid,
+    operationType: "DOCUMENT_SCAN",
+    documentFingerprint
+  });
+
+  return {
+    operationId,
+    documentFingerprint,
+    sourceFileHash,
+    extractionFeature: payload.extractionFeature,
+    requestFingerprint
+  };
+}
+
+export function validateConsumeDocumentFeatureRequest(
+  uid: string,
+  payload: ConsumeDocumentFeaturePayload
+): ValidatedConsumeDocumentFeatureRequest {
+  const cleanUid = assertCleanPayloadAndAuth(uid, payload);
+
+  const operationId = typeof payload.operationId === "string" ? payload.operationId.trim() : "";
+  if (!OPERATION_ID_REGEX.test(operationId)) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz işlem kimliği (operationId) gönderildi."
+    });
+  }
+
+  if (!isValidSha256Hex(payload.documentFingerprint)) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz belge parmak izi (SHA-256) gönderildi."
+    });
+  }
+  const documentFingerprint = payload.documentFingerprint.trim().toLowerCase();
+
+  if (!ALLOWED_LOCAL_FEATURES.has(payload.featureKey)) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Bu uç nokta yalnızca yerel belge özellikleri için kullanılabilir."
+    });
+  }
+
+  const requestFingerprint = computeCanonicalRequestFingerprint({
+    uid: cleanUid,
+    operationType: `DOCUMENT_FEATURE_CONSUME:${payload.featureKey}`,
+    documentFingerprint
+  });
+
+  return {
+    operationId,
+    documentFingerprint,
+    featureKey: payload.featureKey,
+    requestFingerprint
+  };
+}
+
+export function validateAnalysisRequest(
+  uid: string,
+  payload: AnalysisRequestPayload,
+  config: CostGuardConfig
+): ValidatedAnalysisRequest {
+  const cleanUid = assertCleanPayloadAndAuth(uid, payload);
 
   const operationId = typeof payload.operationId === "string" ? payload.operationId.trim() : "";
   if (!OPERATION_ID_REGEX.test(operationId)) {
@@ -166,20 +307,37 @@ export function validateAnalysisRequest(
     isIntermediateChunk = totalChunks > 1 && payload.isFinalSynthesis !== true;
   }
 
-  const contentFingerprint = computeServerDocumentFingerprint(
-    normalizedText,
-    normalizedSecondaryText
-  );
-  const serverDocumentFingerprint = effectiveGroupFingerprint ?? contentFingerprint;
-
   const clientReportedHash = isValidSha256Hex(payload.clientDocumentHash)
     ? payload.clientDocumentHash!.trim().toLowerCase()
     : null;
+  const secondaryClientReportedHash = isValidSha256Hex(payload.secondaryClientDocumentHash)
+    ? payload.secondaryClientDocumentHash!.trim().toLowerCase()
+    : null;
+
+  let serverDocumentFingerprint: string;
+  let secondaryServerDocumentFingerprint: string | undefined;
+  let comparisonPairFingerprint: string | undefined;
+
+  if (payload.operationType === "DOCUMENT_COMPARE" && normalizedSecondaryText) {
+    // Güvenlik: Sunucu HER ZAMAN normalize içerik üzerinden deterministik parmak izi hesaplar;
+    // clientReportedHash yalnızca Firestore'da bu uid için ZATEN kayıtlı belgeyi eşleştirmek için kullanılır.
+    const primaryFp = computeServerDocumentFingerprint(normalizedText);
+    const secondaryFp = computeServerDocumentFingerprint(normalizedSecondaryText);
+    serverDocumentFingerprint = primaryFp;
+    secondaryServerDocumentFingerprint = secondaryFp;
+    comparisonPairFingerprint = computeCanonicalPairFingerprint(primaryFp, secondaryFp);
+  } else {
+    const contentFingerprint = computeServerDocumentFingerprint(
+      normalizedText,
+      normalizedSecondaryText
+    );
+    serverDocumentFingerprint = effectiveGroupFingerprint ?? contentFingerprint;
+  }
 
   const requestFingerprint = computeCanonicalRequestFingerprint({
     uid: cleanUid,
     operationType: payload.operationType,
-    documentFingerprint: contentFingerprint,
+    documentFingerprint: comparisonPairFingerprint ?? serverDocumentFingerprint,
     question: normalizedQuestion
   });
 
@@ -190,7 +348,10 @@ export function validateAnalysisRequest(
     normalizedSecondaryText,
     normalizedQuestion,
     serverDocumentFingerprint,
+    secondaryServerDocumentFingerprint,
+    comparisonPairFingerprint,
     clientReportedHash,
+    secondaryClientReportedHash,
     requestFingerprint,
     totalInputChars,
     isIntermediateChunk

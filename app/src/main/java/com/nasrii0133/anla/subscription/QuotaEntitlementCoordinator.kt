@@ -1,7 +1,14 @@
 package com.nasrii0133.anla.subscription
 
+import com.nasrii0133.anla.gateway.OperationId
+import com.nasrii0133.anla.gateway.RegisterDocumentScanRequest
+import com.nasrii0133.anla.gateway.RegisterDocumentScanResult
+import com.nasrii0133.anla.history.HistoryOwnerScope
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.quota.DocumentQuotaManager
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.quota.DocumentRightsRepository
+import com.nasrii0133.anla.quota.PendingDocumentScanRecord
 import com.nasrii0133.anla.quota.QuotaCommitResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -13,17 +20,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * [DocumentQuotaManager] (DataStore tek gerçek ücretsiz kota kaynağı),
- * [EntitlementRepository] (üyelik durumu) ve [QuotaPolicyEvaluator] (saf politika motoru)
- * arasındaki koordinasyonu yöneten saf Kotlin sınıfı.
+ * ANLA belge-merkezli ana tarama kotası ve üyelik durumu koordinatörü.
  *
- * İkinci bir kota sayacı tutmaz; Android Context veya Compose bağımlılığı içermez.
+ * Temel kural:
+ * - 1 benzersiz belge = 1 ana tarama hakkı (FREE toplam 5 benzersiz belge).
+ * - Aynı belge tekrarında (canonical content hash veya dosya SHA-256 eşleşmesi) yeni hak düşmez.
+ * - Oturum açık kullanıcılarda sunucu (`registerDocumentScanGateway` / `getQuotaStatusGateway`)
+ *   nihai otoritedir; çevrimdışı durumlarda bekleyen kayıt kuyruğa alınıp çevrimiçi olunca eşitlenir.
+ * - Misafir oturumda yerel DataStore tek kaynaktır ve kullanıcı hesabına sızmaz.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class QuotaEntitlementCoordinator(
@@ -33,7 +44,9 @@ class QuotaEntitlementCoordinator(
     private val scope: CoroutineScope,
     private val policyEvaluator: QuotaPolicyEvaluator = QuotaPolicyEvaluator(),
     private val clock: () -> Long = { System.currentTimeMillis() },
-    sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(5_000L)
+    sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(5_000L),
+    private val documentRightsRepository: DocumentRightsRepository? = null,
+    private val documentScanRegistrar: (suspend (RegisterDocumentScanRequest) -> RegisterDocumentScanResult)? = null
 ) {
 
     private val refreshTrigger = MutableStateFlow(0)
@@ -78,6 +91,7 @@ class QuotaEntitlementCoordinator(
             activeAutoRefreshJob?.cancel()
             activeAutoRefreshJob = scope.launch {
                 try {
+                    reconcilePendingScansForUser(normalizedUid)
                     entitlementRepository.refreshEntitlement(normalizedUid)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -132,6 +146,9 @@ class QuotaEntitlementCoordinator(
         lastServerRefreshAtMillis = clock()
         scope.launch {
             try {
+                if (!currentUid.isNullOrBlank()) {
+                    reconcilePendingScansForUser(currentUid)
+                }
                 entitlementRepository.refreshEntitlement(currentUid)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -143,10 +160,6 @@ class QuotaEntitlementCoordinator(
         }
     }
 
-    /**
-     * Uygulama ön plana döndüğünde (ON_RESUME) oturum açık kullanıcı için sunucu
-     * kotasını makul bekleme aralığıyla yeniler; gereksiz ağ trafiği üretmez.
-     */
     fun refreshIfStale(minIntervalMs: Long = 15_000L) {
         val currentUid = latestUserId.value?.trim().orEmpty()
         if (currentUid.isEmpty()) return
@@ -156,8 +169,9 @@ class QuotaEntitlementCoordinator(
     }
 
     /**
-     * Kamera açılmadan önce mevcut kota ve üyelik durumunu değerlendirir.
-     * Kota dolduysa veya üyelik kaynağı geçersizse kamerayı başlatmaz.
+     * Kamera açılmadan önce mevcut ana tarama kotasını değerlendirir (hak tüketmez).
+     * 0/5 dolduğunda yeni kamera taramasını engeller; mevcut belgeler Dosyalar/Geçmiş üzerinden
+     * açılmaya ve kullanılmamış özellikleri kullanmaya devam eder.
      */
     suspend fun canStartCameraCapture(): Boolean {
         val currentQuota = quotaManager.getCurrentState()
@@ -167,14 +181,8 @@ class QuotaEntitlementCoordinator(
             return false
         }
 
-        // GATE 12: SERVER_VERIFIED durumda sunucu kotası nihai otoritedir; yerel veri silinse dahi
-        // sunucu kullanım sayısı korunur ve misafir yerel DataStore hash'leri hesaba sızmaz.
         val probeEntitlement = resolveEffectiveFreeEntitlement(entitlement, currentQuota.usedDocuments)
-        val knownHashesForEval = if (entitlement.source == EntitlementSource.SERVER_VERIFIED || !entitlement.isGuest) {
-            emptySet()
-        } else {
-            currentQuota.processedDocumentHashes
-        }
+        val knownHashesForEval = resolveKnownHashesForUser(entitlement, currentQuota)
         val probeDecision = policyEvaluator.evaluateDocumentAccess(
             QuotaEvaluationRequest(
                 entitlement = probeEntitlement,
@@ -193,8 +201,9 @@ class QuotaEntitlementCoordinator(
             }
 
             is QuotaDecision.LimitReached -> {
-                lastDecisionMessage.value = "Ücretsiz plandaki ${probeDecision.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                    "Yeni kamera taraması yerine daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz."
+                lastDecisionMessage.value =
+                    "Tarama hakkın kalmadı (${probeDecision.maxDocuments}/${probeDecision.maxDocuments}). " +
+                        "Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
                 false
             }
 
@@ -226,13 +235,13 @@ class QuotaEntitlementCoordinator(
     }
 
     /**
-     * Belge işleme başlamadan önce [QuotaPolicyEvaluator] ile kesin karar üretir.
-     * Aynı SHA-256 tekrarında [QuotaDecision.AlreadyCounted], kota dolu yeni belgede
-     * [QuotaDecision.LimitReached] döndürür.
+     * Belge tarama veya dosya seçimi için erişim kararını değerlendirir (hak tüketmez).
+     * Hem [documentHash] hem de opsiyonel [fileHash] üzerinden aynı belge eşleşmesi kontrol edilir.
      */
     suspend fun evaluateDocumentAccess(
         documentHash: String?,
-        operationId: String? = null
+        operationId: String? = null,
+        fileHash: String? = null
     ): QuotaDecision {
         val currentQuota = quotaManager.getCurrentState()
         val entitlement = fetchSafeEntitlement()
@@ -240,18 +249,20 @@ class QuotaEntitlementCoordinator(
         val effectiveEntitlement = entitlement?.let {
             resolveEffectiveFreeEntitlement(it, currentQuota.usedDocuments)
         }
-        val knownHashesForEval = if (effectiveEntitlement != null &&
-            (effectiveEntitlement.source == EntitlementSource.SERVER_VERIFIED || !effectiveEntitlement.isGuest)
-        ) {
-            emptySet()
+        val knownHashesForEval = resolveKnownHashesForUser(effectiveEntitlement, currentQuota)
+
+        val ownerScope = HistoryOwnerScope.fromUid(resolveCurrentUserId())
+        val aliasedCanonicalId = if (documentRightsRepository != null) {
+            documentRightsRepository.resolveCanonicalIdForFileHash(ownerScope, fileHash ?: documentHash)
         } else {
-            currentQuota.processedDocumentHashes
+            null
         }
+        val effectiveHashForLookup = aliasedCanonicalId ?: documentHash
 
         val decision = policyEvaluator.evaluateDocumentAccess(
             QuotaEvaluationRequest(
                 entitlement = effectiveEntitlement,
-                documentHash = documentHash,
+                documentHash = effectiveHashForLookup,
                 knownDocumentHashes = knownHashesForEval,
                 operationId = operationId,
                 nowMillis = clock(),
@@ -264,8 +275,8 @@ class QuotaEntitlementCoordinator(
             is QuotaDecision.AlreadyCounted -> null
 
             is QuotaDecision.LimitReached ->
-                "Ücretsiz plandaki ${decision.maxDocuments} farklı belge işleme hakkınız doldu. " +
-                    "Daha önce işlediğiniz belgeleri tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz."
+                "Tarama hakkın kalmadı (${decision.maxDocuments}/${decision.maxDocuments}). " +
+                    "Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
 
             is QuotaDecision.TemporarilyUnavailable -> decision.reason
             is QuotaDecision.AccountRequired -> "Bu plan için ANLA hesabınızla giriş yapmanız gerekir."
@@ -278,37 +289,144 @@ class QuotaEntitlementCoordinator(
     }
 
     /**
-     * İşlem sonucuna göre yalnızca [ProcessingCompletionOutcome.SUCCEEDED] durumunda
-     * kota güncellemesini yönetir.
+     * Belge-merkezli ana tarama kotasının tek tüketim noktası:
+     * Yalnızca [ProcessingCompletionOutcome.SUCCEEDED] durumunda ve YENİ benzersiz belge
+     * için atomik olarak 1 ana tarama hakkı tüketir.
      *
-     * - Oturum açık ve sunucu yetkili modda (ör. [com.nasrii0133.anla.gateway.FutureServerEntitlementRepository]):
-     *   Cihaz içi OCR / dosya okuma / karşılaştırma belgesi yükleme işlemleri yerel DataStore sayacını
-     *   tüketmez; tek yetkili kota tüketimi sunucudaki `analyzeDocumentGateway` atomik commit'idir.
-     * - Misafir veya yerel ücretsiz modda: [DocumentQuotaManager] (DataStore) tek kaynaktır.
+     * - Aynı belge tekrarında (canonical content hash veya fileHash eşleşmesi): hak düşmez (`AlreadyCounted`).
+     * - Hata, iptal, boş belge veya OCR başarısızlığında: 0 hak tüketilir (`NotConsumed`).
+     * - Oturum açık kullanıcıda sunucu (`registerDocumentScanGateway`) nihai otoritedir.
      */
-    suspend fun finishDocumentProcessing(
-        documentHash: String,
+    suspend fun registerDocumentScan(
+        canonicalDocumentId: String,
+        fileHash: String?,
+        extractionFeature: DocumentFeatureType,
         outcome: ProcessingCompletionOutcome,
         skipReason: String = ""
     ): QuotaCommitResult {
         if (!policyEvaluator.shouldConsumeQuotaOnCompletion(outcome)) {
             val reason = skipReason.ifBlank {
                 when (outcome) {
-                    ProcessingCompletionOutcome.FAILED -> "Belge işleme başarısız olduğu için kota düşülmedi."
-                    ProcessingCompletionOutcome.CANCELLED -> "İşlem iptal edildiği için kota düşülmedi."
+                    ProcessingCompletionOutcome.FAILED -> "Tarama başarısız oldu; hakkın korunuyor."
+                    ProcessingCompletionOutcome.CANCELLED -> "İşlem iptal edildi; hakkın korunuyor."
                     ProcessingCompletionOutcome.SUCCEEDED -> ""
                 }
             }
             return quotaManager.skipOnFailureOrCancel(reason)
         }
 
-        if (isSignedInServerAuthoritative()) {
-            return QuotaCommitResult.NotConsumed(
-                reason = "Kota yalnızca sunucu doğrulamalı yapay zekâ işlemlerinde tüketilir."
-            )
+        val cleanDocId = canonicalDocumentId.trim().lowercase()
+        if (cleanDocId.isEmpty()) {
+            return quotaManager.skipOnFailureOrCancel("Geçerli belge kimliği oluşturulamadı.")
         }
 
-        val commitResult = quotaManager.commitSuccessfulProcessing(documentHash)
+        val currentUid = resolveCurrentUserId()
+        val ownerScope = HistoryOwnerScope.fromUid(currentUid)
+
+        if (currentUid != null && documentScanRegistrar != null) {
+            val serverResult = documentScanRegistrar.invoke(
+                RegisterDocumentScanRequest(
+                    operationId = OperationId.generate("scan"),
+                    documentFingerprint = cleanDocId,
+                    sourceFileHash = fileHash?.trim()?.lowercase()?.takeIf { it.length == 64 },
+                    extractionFeature = extractionFeature
+                )
+            )
+            return when (serverResult) {
+                is RegisterDocumentScanResult.Consumed -> {
+                    documentRightsRepository?.registerKnownDocument(
+                        ownerScope = ownerScope,
+                        canonicalDocumentId = serverResult.documentFingerprint,
+                        fileHash = fileHash,
+                        extractionFeature = extractionFeature
+                    )
+                    QuotaCommitResult.Consumed(
+                        documentHash = serverResult.documentFingerprint,
+                        usedDocuments = serverResult.quotaSnapshot.consumedUniqueDocuments,
+                        remainingDocuments = serverResult.quotaSnapshot.safeRemainingDocuments
+                    )
+                }
+
+                is RegisterDocumentScanResult.AlreadyCounted -> {
+                    documentRightsRepository?.registerKnownDocument(
+                        ownerScope = ownerScope,
+                        canonicalDocumentId = serverResult.documentFingerprint,
+                        fileHash = fileHash,
+                        extractionFeature = null
+                    )
+                    QuotaCommitResult.AlreadyCounted(
+                        documentHash = serverResult.documentFingerprint,
+                        usedDocuments = serverResult.quotaSnapshot.consumedUniqueDocuments,
+                        remainingDocuments = serverResult.quotaSnapshot.safeRemainingDocuments
+                    )
+                }
+
+                is RegisterDocumentScanResult.QuotaExhausted -> {
+                    val limit = uiState.value.totalDocuments.coerceAtLeast(SubscriptionCatalog.FREE_DOCUMENT_LIMIT)
+                    QuotaCommitResult.LimitReached(
+                        documentHash = cleanDocId,
+                        usedDocuments = limit,
+                        maxDocuments = limit
+                    )
+                }
+
+                is RegisterDocumentScanResult.Failure -> {
+                    // Çevrimdışı / geçici sunucu erişim hatası:
+                    // Zaten kayıtlı belgeyse hak tüketmeden aç; yeni belgeyse güvenli kuyruğa al ve
+                    // sunucu kesin doğrulaması gelmeden sahte SERVER_VERIFIED üretme.
+                    val alreadyKnownLocally = documentRightsRepository?.isKnownDocument(
+                        ownerScope = ownerScope,
+                        canonicalDocumentId = cleanDocId,
+                        fileHash = fileHash
+                    ) == true
+                    val currentUi = uiState.value
+                    if (alreadyKnownLocally) {
+                        QuotaCommitResult.AlreadyCounted(
+                            documentHash = cleanDocId,
+                            usedDocuments = currentUi.usedDocuments,
+                            remainingDocuments = currentUi.remainingDocuments
+                        )
+                    } else if (currentUi.hasVerifiedQuota && currentUi.isQuotaExhausted) {
+                        QuotaCommitResult.LimitReached(
+                            documentHash = cleanDocId,
+                            usedDocuments = currentUi.usedDocuments,
+                            maxDocuments = currentUi.totalDocuments
+                        )
+                    } else {
+                        documentRightsRepository?.registerKnownDocument(
+                            ownerScope = ownerScope,
+                            canonicalDocumentId = cleanDocId,
+                            fileHash = fileHash,
+                            extractionFeature = extractionFeature
+                        )
+                        documentRightsRepository?.enqueuePendingScan(
+                            ownerScope = ownerScope,
+                            record = PendingDocumentScanRecord(
+                                canonicalDocumentId = cleanDocId,
+                                fileHash = fileHash,
+                                extractionFeature = extractionFeature
+                            )
+                        )
+                        QuotaCommitResult.NotConsumed(
+                            reason = "Çevrimdışı tarama yerel olarak kaydedildi; bağlantı sağlandığında sunucu kotasıyla eşitlenecektir."
+                        )
+                    }
+                }
+            }
+        }
+
+        // Misafir veya yerel ücretsiz mod: DataStore + DocumentRightsRepository tek kaynaktır.
+        val existingAlias = documentRightsRepository?.resolveCanonicalIdForFileHash(ownerScope, fileHash)
+        val effectiveGuestDocId = existingAlias ?: cleanDocId
+        val commitResult = quotaManager.commitSuccessfulProcessing(effectiveGuestDocId)
+        if (commitResult is QuotaCommitResult.Consumed || commitResult is QuotaCommitResult.AlreadyCounted) {
+            documentRightsRepository?.registerKnownDocument(
+                ownerScope = ownerScope,
+                canonicalDocumentId = effectiveGuestDocId,
+                fileHash = fileHash,
+                extractionFeature = if (commitResult is QuotaCommitResult.Consumed) extractionFeature else null
+            )
+        }
         if (commitResult is QuotaCommitResult.Consumed) {
             try {
                 entitlementRepository.refreshEntitlement(latestUserId.value)
@@ -321,10 +439,84 @@ class QuotaEntitlementCoordinator(
         return commitResult
     }
 
-    private fun isSignedInServerAuthoritative(): Boolean {
-        val currentUid = latestUserId.value?.trim().orEmpty()
-        if (currentUid.isEmpty()) return false
-        return entitlementRepository is com.nasrii0133.anla.gateway.FutureServerEntitlementRepository
+    /**
+     * Geriye dönük uyumlu yardımcı yöntem (mevcut birim testleri için korunur).
+     */
+    suspend fun finishDocumentProcessing(
+        documentHash: String,
+        outcome: ProcessingCompletionOutcome,
+        skipReason: String = ""
+    ): QuotaCommitResult {
+        return registerDocumentScan(
+            canonicalDocumentId = documentHash,
+            fileHash = documentHash,
+            extractionFeature = DocumentFeatureType.OCR_EXTRACTION,
+            outcome = outcome,
+            skipReason = skipReason
+        )
+    }
+
+    suspend fun reconcilePendingScansForUser(uid: String) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty() || documentRightsRepository == null || documentScanRegistrar == null) return
+        val ownerScope = HistoryOwnerScope.fromUid(cleanUid)
+        val pending = documentRightsRepository.getPendingScans(ownerScope)
+        if (pending.isEmpty()) return
+
+        for (record in pending) {
+            try {
+                val res = documentScanRegistrar.invoke(
+                    RegisterDocumentScanRequest(
+                        operationId = OperationId.generate("sync"),
+                        documentFingerprint = record.canonicalDocumentId,
+                        sourceFileHash = record.fileHash,
+                        extractionFeature = record.extractionFeature
+                    )
+                )
+                if (res is RegisterDocumentScanResult.Consumed ||
+                    res is RegisterDocumentScanResult.AlreadyCounted ||
+                    res is RegisterDocumentScanResult.QuotaExhausted
+                ) {
+                    documentRightsRepository.removePendingScan(ownerScope, record.canonicalDocumentId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Çevrimdışıysa bir sonraki yenilemede tekrar denenir.
+                break
+            }
+        }
+    }
+
+    private suspend fun resolveCurrentUserId(): String? {
+        val observed = latestUserId.value?.trim()?.takeIf { it.isNotEmpty() }
+        if (observed != null || hasObservedFirstUser) return observed
+        return try {
+            authUserIdFlow.first()?.trim()?.takeIf { it.isNotEmpty() }?.also {
+                latestUserId.value = it
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun resolveKnownHashesForUser(
+        entitlement: UserEntitlement?,
+        currentQuota: DocumentQuotaState
+    ): Set<String> {
+        val currentUid = resolveCurrentUserId()
+        val ownerScope = HistoryOwnerScope.fromUid(currentUid)
+        val scopedKnown = documentRightsRepository?.getKnownDocumentIds(ownerScope).orEmpty()
+
+        return if (entitlement != null &&
+            (entitlement.source == EntitlementSource.SERVER_VERIFIED || !entitlement.isGuest)
+        ) {
+            // Oturum açık hesapta misafir yerel DataStore hash'leri hesaba sızmaz;
+            // yalnızca bu UID'nin sunucudan eşitlenmiş / kayıtlı parmak izleri kullanılır.
+            scopedKnown
+        } else {
+            currentQuota.processedDocumentHashes + scopedKnown
+        }
     }
 
     private fun resolveEffectiveFreeEntitlement(
@@ -352,7 +544,6 @@ class QuotaEntitlementCoordinator(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Repository hatası asla Premium yetkisi üretmez; güvenli FREE geri dönüşü sağlar.
             val currentUid = latestUserId.value
             val used = try {
                 quotaManager.getCurrentState().usedDocuments

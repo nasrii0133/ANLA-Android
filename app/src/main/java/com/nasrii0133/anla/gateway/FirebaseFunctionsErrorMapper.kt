@@ -136,6 +136,7 @@ object FirebaseFunctionsErrorMapper {
         "APP_CHECK_FAILED" -> GatewayErrorCategory.APP_CHECK_FAILED
         "INVALID_REQUEST" -> GatewayErrorCategory.INVALID_REQUEST
         "QUOTA_EXHAUSTED" -> GatewayErrorCategory.QUOTA_EXHAUSTED
+        "FEATURE_RIGHT_EXHAUSTED" -> GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED
         "RATE_LIMITED" -> GatewayErrorCategory.RATE_LIMITED
         "TOKEN_BUDGET_EXCEEDED" -> GatewayErrorCategory.TOKEN_BUDGET_EXCEEDED
         "GLOBAL_LIMIT_EXCEEDED" -> GatewayErrorCategory.GLOBAL_LIMIT_EXCEEDED
@@ -182,7 +183,9 @@ object FirebaseFunctionsErrorMapper {
         GatewayErrorCategory.INVALID_REQUEST ->
             "Gönderilen istek geçersiz veya sunucu metin sınırını aşıyor."
         GatewayErrorCategory.QUOTA_EXHAUSTED ->
-            "Ücretsiz plandaki belge analiz hakkın doldu."
+            "Ücretsiz plandaki 5 benzersiz belge tarama hakkın doldu. Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
+        GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED ->
+            "Bu belge için ilgili özellik hakkı (1/1) daha önce kullanıldı."
         GatewayErrorCategory.RATE_LIMITED ->
             "Kısa sürede çok fazla istek gönderildi. Lütfen biraz bekleyip tekrar dene."
         GatewayErrorCategory.TOKEN_BUDGET_EXCEEDED ->

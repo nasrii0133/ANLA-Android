@@ -53,7 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.navigation.BottomNavigationItem
+import com.nasrii0133.anla.document.DocumentType
+import com.nasrii0133.anla.document.ExtractionMethod
+import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
 import com.nasrii0133.anla.quota.DocumentQuotaState
+import com.nasrii0133.anla.quota.FeatureRightDisplayStatus
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.tts.TtsPlaybackState
 import com.nasrii0133.anla.tts.TtsUiState
@@ -301,7 +305,7 @@ fun AnlaQuotaCard(
                         text = when {
                             entitlementState.isLoading -> stringResource(R.string.quota_loading_title)
                             !entitlementState.hasVerifiedQuota -> stringResource(R.string.quota_unverified_title)
-                            else -> "Kalan: $remaining / $maxDocs belge"
+                            else -> "$remaining / $maxDocs belge"
                         },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -739,6 +743,101 @@ fun TtsControlSection(
                     color = colorScheme.error,
                     lineHeight = 17.sp
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun DocumentFeatureRightsCard(
+    snapshot: DocumentFeatureRightsSnapshot,
+    documentType: DocumentType?,
+    extractionMethod: ExtractionMethod?,
+    aiMaintenanceActive: Boolean,
+    hasSavedQuickSummary: Boolean = false,
+    hasSavedAiAnalysis: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val rows = snapshot.relevantRows(documentType, extractionMethod).map { right ->
+        val savedOverride = when (right.feature) {
+            com.nasrii0133.anla.quota.DocumentFeatureType.QUICK_SUMMARY -> hasSavedQuickSummary || right.hasSavedResult
+            com.nasrii0133.anla.quota.DocumentFeatureType.AI_ANALYSIS -> hasSavedAiAnalysis || right.hasSavedResult
+            else -> right.hasSavedResult
+        }
+        right.copy(hasSavedResult = savedOverride)
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AnlaCorners.Md),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AnlaSpacing.Md),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.feature_rights_card_title),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() }
+            )
+            Text(
+                text = stringResource(R.string.feature_rights_card_subtitle),
+                fontSize = 12.sp,
+                color = colorScheme.onSurfaceVariant,
+                lineHeight = 17.sp
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            rows.forEach { right ->
+                val status = right.displayStatus(aiMaintenanceActive)
+                val badgeBg = when (status) {
+                    FeatureRightDisplayStatus.AVAILABLE -> colorScheme.primaryContainer
+                    FeatureRightDisplayStatus.USED_WITH_SAVED_RESULT -> colorScheme.secondaryContainer
+                    FeatureRightDisplayStatus.USED -> colorScheme.surfaceVariant
+                    FeatureRightDisplayStatus.MAINTENANCE -> colorScheme.errorContainer
+                }
+                val badgeFg = when (status) {
+                    FeatureRightDisplayStatus.AVAILABLE -> colorScheme.onPrimaryContainer
+                    FeatureRightDisplayStatus.USED_WITH_SAVED_RESULT -> colorScheme.onSecondaryContainer
+                    FeatureRightDisplayStatus.USED -> colorScheme.onSurfaceVariant
+                    FeatureRightDisplayStatus.MAINTENANCE -> colorScheme.error
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = right.feature.turkishLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            text = status.turkishLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
         }
     }

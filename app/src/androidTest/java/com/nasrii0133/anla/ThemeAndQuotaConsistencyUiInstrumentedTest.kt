@@ -6,8 +6,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -16,7 +18,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.nasrii0133.anla.compare.CompareDocumentSlot
+import com.nasrii0133.anla.document.DocumentType
+import com.nasrii0133.anla.document.ExtractionMethod
 import com.nasrii0133.anla.navigation.AnlaRoutes
+import com.nasrii0133.anla.quota.DocumentFeatureRight
+import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
+import com.nasrii0133.anla.quota.DocumentFeatureType
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
@@ -26,6 +33,7 @@ import com.nasrii0133.anla.ui.AuthSignInScreen
 import com.nasrii0133.anla.ui.AuthSignUpScreen
 import com.nasrii0133.anla.ui.DocumentCompareScreen
 import com.nasrii0133.anla.ui.components.AnlaQuotaCard
+import com.nasrii0133.anla.ui.components.DocumentFeatureRightsCard
 import com.nasrii0133.anla.ui.screens.settings.SettingsScreen
 import com.nasrii0133.anla.ui.theme.ANLATheme
 import org.junit.Assert.assertTrue
@@ -169,8 +177,53 @@ class ThemeAndQuotaConsistencyUiInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("Ücretsiz Hak: 5 / 5 belge").assertIsDisplayed()
-        composeRule.onNodeWithText("Ücretsiz Hak: 3 / 5 belge").assertDoesNotExist()
+        composeRule.onNodeWithText("Tarama hakkın: 5 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("Tarama hakkın: 3 / 5 belge").assertDoesNotExist()
+    }
+
+    @Test
+    fun featureRightsCard_displaysIndependentPerDocumentStatusesClearly() {
+        val snapshot = DocumentFeatureRightsSnapshot(
+            documentId = "a".repeat(64),
+            features = mapOf(
+                DocumentFeatureType.OCR_EXTRACTION to DocumentFeatureRight(
+                    feature = DocumentFeatureType.OCR_EXTRACTION,
+                    used = 1
+                ),
+                DocumentFeatureType.QUICK_SUMMARY to DocumentFeatureRight(
+                    feature = DocumentFeatureType.QUICK_SUMMARY,
+                    used = 1,
+                    hasSavedResult = true
+                ),
+                DocumentFeatureType.PDF_EXPORT to DocumentFeatureRight(
+                    feature = DocumentFeatureType.PDF_EXPORT,
+                    used = 0
+                ),
+                DocumentFeatureType.AI_ANALYSIS to DocumentFeatureRight(
+                    feature = DocumentFeatureType.AI_ANALYSIS,
+                    used = 0
+                )
+            )
+        )
+
+        composeRule.setContent {
+            ANLATheme(darkTheme = false) {
+                DocumentFeatureRightsCard(
+                    snapshot = snapshot,
+                    documentType = DocumentType.IMAGE_JPEG,
+                    extractionMethod = ExtractionMethod.OCR_IMAGE,
+                    aiMaintenanceActive = true,
+                    hasSavedQuickSummary = true,
+                    hasSavedAiAnalysis = false
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Belge Özellik Hakları").assertIsDisplayed()
+        composeRule.onNodeWithText("Daha önce oluşturuldu").assertIsDisplayed()
+        composeRule.onNodeWithText("Kullanıldı (0/1)").assertIsDisplayed()
+        composeRule.onNodeWithText("Kullanılabilir (1/1)").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Bakım nedeniyle geçici olarak kullanılamıyor").assertCountEquals(3)
     }
 
     @Test

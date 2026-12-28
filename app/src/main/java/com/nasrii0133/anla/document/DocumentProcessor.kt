@@ -1,15 +1,9 @@
 package com.nasrii0133.anla.document
 
 import android.content.Context
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.nasrii0133.anla.media.ImageFileValidator
 import com.nasrii0133.anla.media.ImageValidationResult
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Tüm desteklenen belge biçimleri (JPG, PNG, PDF, DOCX, TXT) için ortak belge işleme sözleşmesi.
@@ -27,7 +21,9 @@ interface DocumentProcessor {
 /**
  * Mevcut Google ML Kit OCR ve ImageFileValidator altyapısını kullanan görsel işleyici.
  */
-class ImageDocumentProcessor : DocumentProcessor {
+class ImageDocumentProcessor(
+    private val ocrEngine: MultiScriptOcrEngine = MultiScriptOcrEngine()
+) : DocumentProcessor {
 
     override val supportedTypes: Set<DocumentType> = setOf(
         DocumentType.IMAGE_JPEG,
@@ -53,32 +49,14 @@ class ImageDocumentProcessor : DocumentProcessor {
         }
 
         onProgress?.invoke("Görseldeki yazılar okunuyor (OCR)...")
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         return try {
-            val image = InputImage.fromFilePath(context, document.uri)
-            val extracted = suspendCancellableCoroutine<String> { continuation ->
-                recognizer.process(image)
-                    .addOnSuccessListener { visionText ->
-                        if (continuation.isActive) {
-                            continuation.resume(visionText.text)
-                        }
-                    }
-                    .addOnFailureListener { error ->
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(error)
-                        }
-                    }
-                    .addOnCanceledListener {
-                        if (continuation.isActive) {
-                            continuation.cancel()
-                        }
-                    }
-            }
+            val selection = ocrEngine.recognizeFromUri(context, document.uri)
+            val extracted = selection.text
 
             if (extracted.isBlank()) {
                 DocumentProcessingResult.Failure(
                     reason = DocumentErrorReason.EMPTY_DOCUMENT,
-                    message = "Görselde okunabilir bir yazı bulunamadı."
+                    message = "Görselde okunabilir bir yazı bulunamadı. Belgenin net, düz ve aydınlık olduğundan emin olup tekrar deneyin."
                 )
             } else {
                 DocumentProcessingResult.Extracted(
@@ -89,17 +67,21 @@ class ImageDocumentProcessor : DocumentProcessor {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (_: SecurityException) {
+            DocumentProcessingResult.Failure(
+                reason = DocumentErrorReason.INVALID_OR_CORRUPTED,
+                message = "Görsel dosyasına okuma erişimi sağlanamadı. Lütfen belgeyi tekrar seçin."
+            )
+        } catch (_: OutOfMemoryError) {
+            DocumentProcessingResult.Failure(
+                reason = DocumentErrorReason.FILE_TOO_LARGE,
+                message = "Görsel cihaz belleği sınırını aştığı için okunamadı. Daha küçük bir görsel seçmeyi deneyin."
+            )
+        } catch (_: Exception) {
             DocumentProcessingResult.Failure(
                 reason = DocumentErrorReason.PROCESSING_ERROR,
-                message = "Belge okunurken bir hata oluştu: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+                message = "OCR metin tanıma başarısız oldu; hakkın korunuyor. Lütfen daha net bir çekimle tekrar deneyin."
             )
-        } finally {
-            try {
-                recognizer.close()
-            } catch (_: Exception) {
-                // Kapatma hatasını yut.
-            }
         }
     }
 }

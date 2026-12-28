@@ -191,4 +191,63 @@ class FirebaseFunctionsSecureAnalysisGateway(
             )
         }
     }
+
+    override suspend fun registerDocumentScan(
+        request: RegisterDocumentScanRequest
+    ): RegisterDocumentScanResult {
+        coroutineContext.ensureActive()
+        val payload = GatewayCallableMapper.toRegisterDocumentScanMap(request)
+        return try {
+            val raw = transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_REGISTER_DOCUMENT_SCAN,
+                payload = payload,
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            GatewayCallableMapper.parseRegisterDocumentScanResult(
+                expectedOperationId = request.operationId,
+                raw = raw
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val mapped = FirebaseFunctionsErrorMapper.map(t)
+            if (mapped.category == GatewayErrorCategory.QUOTA_EXHAUSTED) {
+                RegisterDocumentScanResult.QuotaExhausted(
+                    operationId = request.operationId,
+                    error = mapped
+                )
+            } else {
+                RegisterDocumentScanResult.Failure(
+                    operationId = request.operationId,
+                    error = mapped
+                )
+            }
+        }
+    }
+
+    override suspend fun consumeDocumentFeature(
+        request: ConsumeDocumentFeatureRequest
+    ): ConsumeDocumentFeatureResult {
+        coroutineContext.ensureActive()
+        val payload = GatewayCallableMapper.toConsumeDocumentFeatureMap(request)
+        return try {
+            val raw = transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_CONSUME_DOCUMENT_FEATURE,
+                payload = payload,
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            GatewayCallableMapper.parseConsumeDocumentFeatureResult(
+                expectedOperationId = request.operationId,
+                expectedFeature = request.feature,
+                raw = raw
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            ConsumeDocumentFeatureResult.Failure(
+                operationId = request.operationId,
+                error = FirebaseFunctionsErrorMapper.map(t)
+            )
+        }
+    }
 }

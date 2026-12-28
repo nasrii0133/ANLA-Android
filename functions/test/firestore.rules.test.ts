@@ -209,4 +209,32 @@ describe("ANLA Firestore Security Rules — 16 Senaryo (Gerçek Emülatör)", ()
       assert.equal(snap.data()?.consumedUniqueDocuments, 1);
     });
   });
+
+  it("17. Karşılaştırma çifti ve özellik hakları yazmaları istemciye kapalıdır, çapraz hesap okuma reddedilir", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, "userDocumentComparisons/alice/pairs/pair_ab_1"), {
+        uid: "alice",
+        pairId: "pair_ab_1",
+        completedAtMs: 100
+      });
+    });
+
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+
+    await assertSucceeds(getDoc(doc(aliceDb, "userDocumentComparisons/alice/pairs/pair_ab_1")));
+    await assertFails(getDoc(doc(bobDb, "userDocumentComparisons/alice/pairs/pair_ab_1")));
+    await assertFails(
+      setDoc(doc(aliceDb, "userDocumentComparisons/alice/pairs/pair_forged"), {
+        uid: "alice",
+        pairId: "pair_forged"
+      })
+    );
+    await assertFails(
+      updateDoc(doc(aliceDb, "userDocumentFingerprints/alice/items/fp_hash_1"), {
+        features: { aiAnalysis: { limit: 99, used: 0 } }
+      })
+    );
+  });
 });
