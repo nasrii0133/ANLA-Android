@@ -80,6 +80,26 @@ fun AnlaAppNavRoot(
     val currentRoute = navBackStackEntry?.destination?.route
     val showBottomBar = AnlaRoutes.shouldShowBottomBar(currentRoute)
 
+    // Güvenlik ağı: Activity yeniden oluşturma veya eşzamanlı durum değişiminde oturum açılmış
+    // kullanıcı Google hesabı ile LOGIN veya REGISTER ekranında asla takılı kalmaz.
+    LaunchedEffect(currentUser?.uid, currentRoute, authUiState.isLoading) {
+        val activeUser = currentUser
+        if (activeUser != null &&
+            !authUiState.isLoading &&
+            (currentRoute == AnlaRoutes.LOGIN || currentRoute == AnlaRoutes.REGISTER) &&
+            (activeUser.hasGoogleProvider || activeUser.isEmailVerified)
+        ) {
+            navController.navigate(AnlaRoutes.HOME) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    inclusive = false
+                    saveState = false
+                }
+                launchSingleTop = true
+                restoreState = false
+            }
+        }
+    }
+
     LaunchedEffect(viewModel) {
         var activeSnackbarJob: Job? = null
         // collectLatest yerine collect kullan: ardışık NavigateAfterAuthSuccess + ShowFeedback
@@ -510,6 +530,7 @@ fun AnlaAppNavRoot(
                 AuthSignUpScreen(
                     isLoading = authUiState.isLoading,
                     errorMessage = authUiState.errorMessage,
+                    infoMessage = authUiState.infoMessage,
                     onSignUp = { email, password, displayName ->
                         viewModel.signUpWithEmail(email, password, displayName)
                     },

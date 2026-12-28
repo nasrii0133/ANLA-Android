@@ -266,7 +266,8 @@ fun AuthSignUpScreen(
     onGoogleSignIn: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onNavigateToSignIn: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    infoMessage: String? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val focusManager = LocalFocusManager.current
@@ -315,6 +316,14 @@ fun AuthSignUpScreen(
                 title = "Kayıt Tamamlanamadı",
                 message = activeError,
                 isError = true
+            )
+        }
+
+        if (!infoMessage.isNullOrBlank()) {
+            AuthBannerCard(
+                title = "Bilgilendirme",
+                message = infoMessage,
+                isError = false
             )
         }
 

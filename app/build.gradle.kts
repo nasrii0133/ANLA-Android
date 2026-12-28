@@ -29,7 +29,7 @@ android {
             .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
         val internalVersionCodeOverride = if (enableInternalGatewayDiagnostics) {
-            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()?.takeIf { it >= 7 }
+            providers.gradleProperty("anlaInternalVersionCode").orNull?.toIntOrNull()?.takeIf { it >= 8 }
         } else {
             null
         }
@@ -39,8 +39,8 @@ android {
             null
         }
 
-        versionCode = internalVersionCodeOverride ?: 7
-        versionName = internalVersionNameOverride ?: "1.0.6"
+        versionCode = internalVersionCodeOverride ?: 8
+        versionName = internalVersionNameOverride ?: "1.0.7"
 
         buildConfigField(
             "boolean",

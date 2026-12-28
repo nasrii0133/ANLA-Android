@@ -44,6 +44,7 @@ class QuotaEntitlementCoordinator(
     private var previousObservedUserId: String? = null
     private var hasObservedFirstUser: Boolean = false
     private var activeAutoRefreshJob: kotlinx.coroutines.Job? = null
+    private var lastServerRefreshAtMillis: Long = 0L
 
     val quotaState: StateFlow<DocumentQuotaState> = quotaManager.quotaStateFlow
         .catch {
@@ -128,6 +129,7 @@ class QuotaEntitlementCoordinator(
 
     fun refresh() {
         val currentUid = latestUserId.value
+        lastServerRefreshAtMillis = clock()
         scope.launch {
             try {
                 entitlementRepository.refreshEntitlement(currentUid)
@@ -139,6 +141,18 @@ class QuotaEntitlementCoordinator(
                 refreshTrigger.value += 1
             }
         }
+    }
+
+    /**
+     * Uygulama ön plana döndüğünde (ON_RESUME) oturum açık kullanıcı için sunucu
+     * kotasını makul bekleme aralığıyla yeniler; gereksiz ağ trafiği üretmez.
+     */
+    fun refreshIfStale(minIntervalMs: Long = 15_000L) {
+        val currentUid = latestUserId.value?.trim().orEmpty()
+        if (currentUid.isEmpty()) return
+        val now = clock()
+        if (now - lastServerRefreshAtMillis < minIntervalMs) return
+        refresh()
     }
 
     /**

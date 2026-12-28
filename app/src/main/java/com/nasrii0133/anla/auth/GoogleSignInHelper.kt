@@ -16,11 +16,15 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.nasrii0133.anla.R
+import com.nasrii0133.anla.security.AppSigningCertFingerprintReader
 import kotlinx.coroutines.CancellationException
 
 sealed interface GoogleSignInCredentialResult {
     data class Success(val idToken: String) : GoogleSignInCredentialResult
-    data object Cancelled : GoogleSignInCredentialResult
+    data class Cancelled(
+        val userMessage: String = "Google hesap seçimi tamamlanmadan kapatıldı. Devam etmek için tekrar deneyebilirsiniz."
+    ) : GoogleSignInCredentialResult
+
     data class Failure(
         val message: String,
         val cause: Throwable? = null,
@@ -29,12 +33,20 @@ sealed interface GoogleSignInCredentialResult {
 }
 
 /**
- * Google Credential Manager hata mesajlarını gizli veri/token sızdırmadan
+ * Google Credential Manager hata ve iptal istisnalarını gizli veri/token sızdırmadan
  * anlaşılır Türkçe kullanıcı mesajlarına ve güvenli tanı kodlarına ayırır.
+ *
+ * KRİTİK: `androidx.credentials:credentials-play-services-auth:1.5.0` içindeki
+ * `CredentialProviderGetSignInIntentController.handleResponse`, hem Play Services
+ * `ApiException(statusCode=16)` (`[16] Account reauth failed` / OAuth SHA-1 uyumsuzluğu)
+ * hem de `Activity.RESULT_CANCELED (0)` durumlarını `GetCredentialCancellationException`
+ * olarak sarar. Bu sınıf bu hataların sessiz iptal gibi yutulmasını engeller.
  */
 object GoogleSignInErrorClassifier {
 
     const val CODE_OAUTH_CONFIG = "GOOGLE_OAUTH_CONFIG_ERROR"
+    const val CODE_OAUTH_REAUTH_16 = "GOOGLE_OAUTH_REAUTH_16"
+    const val CODE_OAUTH_SHA1_MISMATCH = "GOOGLE_OAUTH_SHA1_MISMATCH"
     const val CODE_NETWORK = "GOOGLE_AUTH_NETWORK_ERROR"
     const val CODE_NO_CREDENTIAL = "GOOGLE_NO_CREDENTIAL"
     const val CODE_PROVIDER_UNAVAILABLE = "GOOGLE_PROVIDER_UNAVAILABLE"
@@ -44,6 +56,17 @@ object GoogleSignInErrorClassifier {
     const val CODE_MISSING_WEB_CLIENT = "GOOGLE_MISSING_WEB_CLIENT_ID"
     const val CODE_UNKNOWN = "GOOGLE_AUTH_UNKNOWN_ERROR"
 
+    /**
+     * Firebase `anla-f9e70` Android uygulamasında Android OAuth istemcisi (client_type=1)
+     * doğrulanmış genel (public) sertifika SHA-1 özetleri (gizli anahtar değildir).
+     * Yalnızca başarısızlık sonrası tanı üretimi için kullanılır; çağrıyı asla önceden engellemez.
+     */
+    internal val KNOWN_REGISTERED_OAUTH_SHA1_HEX: Set<String> = setOf(
+        "cd10d724baf5ea7a42c4fc3a3b912738849a8459", // Debug keystore
+        "5535bfcc79fdaf756e6c5598d6589b253174b8bf", // Upload key (key0)
+        "31410bb22381943c51dcf60c3a76b2a31c49229e"  // Play Console Classic App Signing key
+    )
+
     fun classifyRawMessage(rawMessage: String?): Pair<String, String> {
         val lowerMsg = rawMessage.orEmpty().lowercase()
         return when {
@@ -51,8 +74,18 @@ object GoogleSignInErrorClassifier {
                 lowerMsg.contains("offline") ||
                 lowerMsg.contains("connection") ||
                 lowerMsg.contains("unable to resolve host") ||
-                lowerMsg.contains("timeout") -> {
+                lowerMsg.contains("timeout") ||
+                lowerMsg.contains("status code: 7") -> {
                 "İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin." to CODE_NETWORK
+            }
+
+            lowerMsg.contains("reauth failed") ||
+                lowerMsg.contains("[16]") ||
+                lowerMsg.contains("16:") ||
+                lowerMsg.contains("status code: 16") ||
+                lowerMsg.contains("one tap") -> {
+                "Google hesap doğrulaması Play Hizmetleri tarafından reddedildi (OAuth/imza veya hesap oturumu hatası). " +
+                    "Lütfen tekrar deneyin veya e-posta ile devam edin. [$CODE_OAUTH_REAUTH_16]" to CODE_OAUTH_REAUTH_16
             }
 
             lowerMsg.contains("developer") ||
@@ -60,11 +93,10 @@ object GoogleSignInErrorClassifier {
                 lowerMsg.contains("client") ||
                 lowerMsg.contains("28444") ||
                 lowerMsg.contains("status code: 10") ||
-                lowerMsg.contains("status code: 16") ||
-                lowerMsg.contains("[16]") ||
+                lowerMsg.contains("10:") ||
+                lowerMsg.contains("12500") ||
                 lowerMsg.contains("caller is not authorized") ||
                 lowerMsg.contains("cannot find a matching credential") ||
-                lowerMsg.contains("reauth failed") ||
                 lowerMsg.contains("misconfigured") -> {
                 "Google ile giriş yapılandırması doğrulanamadı (OAuth/imza eşleşmesi). " +
                     "Lütfen daha sonra tekrar deneyin veya e-posta ile devam edin. [$CODE_OAUTH_CONFIG]" to CODE_OAUTH_CONFIG
@@ -77,6 +109,72 @@ object GoogleSignInErrorClassifier {
             else -> {
                 "Google ile giriş yapılamadı. İnternet bağlantınızı ve Google hesabınızı kontrol edip tekrar deneyin." to CODE_UNKNOWN
             }
+        }
+    }
+
+    /**
+     * `GetCredentialCancellationException` gerçek bir kullanıcı iptali mi, yoksa
+     * Play Services `ApiException(16)` / OAuth SHA-1 uyumsuzluğu nedeniyle sarılmış
+     * bir hata mı olduğunu ayırt eder.
+     */
+    fun classifyCancellationException(
+        rawMessage: String?,
+        installedApkSha1: String? = null,
+        cause: Throwable? = null
+    ): GoogleSignInCredentialResult {
+        val lower = rawMessage.orEmpty().lowercase()
+
+        val looksLikePlayServicesOrOAuthError =
+            lower.contains("reauth") ||
+                lower.contains("[16]") ||
+                lower.contains("16:") ||
+                lower.contains("status code: 16") ||
+                lower.contains("28444") ||
+                lower.contains("developer") ||
+                lower.contains("status code: 10") ||
+                lower.contains("10:") ||
+                lower.contains("12500") ||
+                lower.contains("one tap") ||
+                lower.contains("cannot find a matching") ||
+                lower.contains("not authorized") ||
+                lower.contains("failure response") ||
+                lower.contains("network") ||
+                lower.contains("timeout")
+
+        if (looksLikePlayServicesOrOAuthError) {
+            val (msg, code) = classifyRawMessage(rawMessage)
+            val suffix = buildUnregisteredSha1HintIfMismatch(installedApkSha1)
+            return GoogleSignInCredentialResult.Failure(
+                message = if (suffix != null) "$msg $suffix" else msg,
+                cause = cause,
+                diagnosticCode = if (suffix != null) CODE_OAUTH_SHA1_MISMATCH else code
+            )
+        }
+
+        // Play Services RESULT_CANCELED (0) döndürdüğünde CredentialManager "activity is cancelled by the user."
+        // üretir. Yüklü APK'nın genel imzalama SHA-1'i Firebase OAuth kayıtlarında yoksa bu sessiz
+        // iptal değil, Play App Signing SHA-1 uyumsuzluğudur.
+        val mismatchHint = buildUnregisteredSha1HintIfMismatch(installedApkSha1)
+        if (mismatchHint != null) {
+            return GoogleSignInCredentialResult.Failure(
+                message = "Google hesap doğrulaması tamamlanamadı: yüklü uygulamanın Play imzası Firebase OAuth " +
+                    "kayıtlarıyla eşleşmiyor. $mismatchHint [$CODE_OAUTH_SHA1_MISMATCH]",
+                cause = cause,
+                diagnosticCode = CODE_OAUTH_SHA1_MISMATCH
+            )
+        }
+
+        return GoogleSignInCredentialResult.Cancelled()
+    }
+
+    internal fun buildUnregisteredSha1HintIfMismatch(installedApkSha1: String?): String? {
+        val normalized = AppSigningCertFingerprintReader.normalizeFingerprintHex(installedApkSha1) ?: return null
+        if (normalized in KNOWN_REGISTERED_OAUTH_SHA1_HEX) return null
+        val formatted = installedApkSha1?.trim().orEmpty()
+        return if (formatted.isNotEmpty()) {
+            "(APK SHA-1: $formatted)"
+        } else {
+            null
         }
     }
 
@@ -121,6 +219,8 @@ object GoogleSignInHelper {
             )
         }
 
+        val installedApkSha1 = AppSigningCertFingerprintReader.readPrimarySha1(resolvedActivity)
+
         return try {
             val credentialManager = CredentialManager.create(resolvedActivity)
             // GetSignInWithGoogleOption hem mevcut hem daha önce kayıt olmamış Google hesapları için
@@ -157,8 +257,12 @@ object GoogleSignInHelper {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: GetCredentialCancellationException) {
-            GoogleSignInCredentialResult.Cancelled
+        } catch (e: GetCredentialCancellationException) {
+            GoogleSignInErrorClassifier.classifyCancellationException(
+                rawMessage = e.message,
+                installedApkSha1 = installedApkSha1,
+                cause = e
+            )
         } catch (e: NoCredentialException) {
             GoogleSignInCredentialResult.Failure(
                 message = "Bu cihazda kullanılabilir bir Google hesabı bulunamadı. Cihaz ayarlarından Google hesabı ekleyip tekrar deneyin.",
@@ -185,13 +289,26 @@ object GoogleSignInHelper {
             )
         } catch (e: GetCredentialException) {
             if (GoogleSignInErrorClassifier.isCancellationMessage(e.message)) {
-                return GoogleSignInCredentialResult.Cancelled
+                return GoogleSignInErrorClassifier.classifyCancellationException(
+                    rawMessage = e.message,
+                    installedApkSha1 = installedApkSha1,
+                    cause = e
+                )
             }
             val (userMessage, diagCode) = GoogleSignInErrorClassifier.classifyRawMessage(e.message)
+            val mismatchHint = GoogleSignInErrorClassifier.buildUnregisteredSha1HintIfMismatch(installedApkSha1)
             GoogleSignInCredentialResult.Failure(
-                message = userMessage,
+                message = if (mismatchHint != null && diagCode.startsWith("GOOGLE_OAUTH")) {
+                    "$userMessage $mismatchHint"
+                } else {
+                    userMessage
+                },
                 cause = e,
-                diagnosticCode = diagCode
+                diagnosticCode = if (mismatchHint != null && diagCode.startsWith("GOOGLE_OAUTH")) {
+                    GoogleSignInErrorClassifier.CODE_OAUTH_SHA1_MISMATCH
+                } else {
+                    diagCode
+                }
             )
         } catch (e: Exception) {
             val (userMessage, diagCode) = GoogleSignInErrorClassifier.classifyRawMessage(e.message)

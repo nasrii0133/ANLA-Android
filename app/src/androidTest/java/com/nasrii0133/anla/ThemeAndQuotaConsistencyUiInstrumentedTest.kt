@@ -279,4 +279,27 @@ class ThemeAndQuotaConsistencyUiInstrumentedTest {
         composeRule.onNodeWithText("Google ile devam et").performClick()
         composeRule.onNodeWithText("ANLA_HOME_DEST").assertIsDisplayed()
     }
+
+    @Test
+    fun authSignUpScreen_displaysCancellationInfoBannerWithoutErrorStyling() {
+        val cancelInfo = "Google hesap seçimi tamamlanmadan kapatıldı. Devam etmek için tekrar deneyebilirsiniz."
+        composeRule.setContent {
+            ANLATheme(darkTheme = false) {
+                AuthSignUpScreen(
+                    isLoading = false,
+                    errorMessage = null,
+                    infoMessage = cancelInfo,
+                    onSignUp = { _, _, _ -> },
+                    onGoogleSignIn = {},
+                    onOpenPrivacyPolicy = {},
+                    onNavigateToSignIn = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Bilgilendirme").assertIsDisplayed()
+        composeRule.onNodeWithText(cancelInfo).assertIsDisplayed()
+        composeRule.onNodeWithText("Kayıt Tamamlanamadı").assertDoesNotExist()
+    }
 }

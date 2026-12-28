@@ -12,19 +12,29 @@ enum class AppCheckInstallStatus {
 }
 
 /**
- * Yalnızca dahili doğrulama ekranında (`BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY == true`)
- * cihazda yüklü APK'nın genel (public) imzalama sertifikası SHA-256 parmak izini okur.
+ * Cihazda yüklü APK'nın genel (public) X.509 imzalama sertifikası SHA-256 / SHA-1
+ * parmak izlerini okur.
  *
- * Gizli anahtar, parola veya kullanıcı verisi içermez; Play Console App Signing SHA-256 ile
- * birebir eşleşmeyi doğrulamak için kullanılır.
+ * Gizli anahtar, parola, token veya kullanıcı verisi içermez; yalnızca Play App Signing
+ * sertifikası ile Firebase / Google OAuth yapılandırması arasındaki uyumu doğrulamak için kullanılır.
  */
 object AppSigningCertFingerprintReader {
 
     fun readPrimarySha256(context: Context): String? {
+        val certBytes = readPrimaryCertBytes(context) ?: return null
+        return formatDigest(certBytes, "SHA-256")
+    }
+
+    fun readPrimarySha1(context: Context): String? {
+        val certBytes = readPrimaryCertBytes(context) ?: return null
+        return formatDigest(certBytes, "SHA-1")
+    }
+
+    private fun readPrimaryCertBytes(context: Context): ByteArray? {
         return try {
             val pm = context.packageManager
             val packageName = context.packageName
-            val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
                 val signingInfo = info.signingInfo
                 val signatures = when {
@@ -38,16 +48,25 @@ object AppSigningCertFingerprintReader {
                 val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
                 @Suppress("DEPRECATION")
                 info.signatures?.firstOrNull()?.toByteArray()
-            } ?: return null
-
-            formatSha256(certBytes)
+            }
         } catch (_: Exception) {
             null
         }
     }
 
-    internal fun formatSha256(certificateBytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(certificateBytes)
+    internal fun formatSha256(certificateBytes: ByteArray): String =
+        formatDigest(certificateBytes, "SHA-256")
+
+    internal fun formatSha1(certificateBytes: ByteArray): String =
+        formatDigest(certificateBytes, "SHA-1")
+
+    internal fun normalizeFingerprintHex(fingerprint: String?): String? {
+        val clean = fingerprint?.replace(":", "")?.trim()?.lowercase()
+        return clean?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun formatDigest(certificateBytes: ByteArray, algorithm: String): String {
+        val digest = MessageDigest.getInstance(algorithm).digest(certificateBytes)
         return digest.joinToString(separator = ":") { byte ->
             "%02X".format(byte.toInt() and 0xFF)
         }

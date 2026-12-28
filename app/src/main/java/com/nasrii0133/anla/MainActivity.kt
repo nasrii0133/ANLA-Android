@@ -112,8 +112,10 @@ private fun AnlaApplicationHost(
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.onActivityStopped()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onActivityStopped()
+                Lifecycle.Event.ON_RESUME -> viewModel.onActivityResumed()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

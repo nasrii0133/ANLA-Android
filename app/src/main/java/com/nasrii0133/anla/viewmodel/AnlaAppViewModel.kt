@@ -20,6 +20,8 @@ import com.nasrii0133.anla.auth.AuthState
 import com.nasrii0133.anla.auth.AuthUser
 import com.nasrii0133.anla.auth.AuthUserActionResult
 import com.nasrii0133.anla.auth.FirebaseAuthRepository
+import com.nasrii0133.anla.auth.GoogleAuthPipeline
+import com.nasrii0133.anla.auth.GoogleAuthPipelineOutcome
 import com.nasrii0133.anla.auth.GoogleSignInCredentialResult
 import com.nasrii0133.anla.auth.GoogleSignInHelper
 import com.nasrii0133.anla.compare.CompareDocumentSlot
@@ -73,13 +75,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -87,6 +87,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -377,8 +378,11 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val _authUiState = MutableStateFlow(AuthUiState())
     val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
 
-    private val _events = MutableSharedFlow<AnlaUiEvent>(extraBufferCapacity = 16)
-    val events: SharedFlow<AnlaUiEvent> = _events.asSharedFlow()
+    // Tek seferlik navigasyon ve geri bildirim olayları için tamponlu Channel:
+    // Activity yeniden oluşturma / Compose recomposition sırasında toplayıcı geçici olarak
+    // ayrıldığında dahi NavigateAfterAuthSuccess gibi kritik olayların kaybolmasını önler.
+    private val _events = Channel<AnlaUiEvent>(capacity = Channel.BUFFERED)
+    val events: Flow<AnlaUiEvent> = _events.receiveAsFlow()
 
     var pendingPdfExport: PendingPdfExport? = null
         private set
@@ -429,7 +433,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun emitFeedback(message: String) {
-        _events.tryEmit(AnlaUiEvent.ShowFeedback(message))
+        _events.trySend(AnlaUiEvent.ShowFeedback(message))
     }
 
     fun setCameraNotice(message: String?) {
@@ -443,6 +447,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshEntitlementAndQuota() {
         quotaEntitlementCoordinator.refresh()
+    }
+
+    fun onActivityResumed() {
+        if (currentAuthUser.value != null) {
+            quotaEntitlementCoordinator.refreshIfStale()
+        }
     }
 
     suspend fun canStartCameraCapture(): Boolean {
@@ -716,7 +726,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         quotaNotice = null
                     )
                 }
-                _events.tryEmit(AnlaUiEvent.NavigateToAnalysis)
+                _events.trySend(AnlaUiEvent.NavigateToAnalysis)
 
                 val selectedDocument = SelectedDocument(
                     uri = uri,
@@ -970,7 +980,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         historyPendingDelete.value = null
                         if (navigateBack) {
                             stopTts()
-                            _events.tryEmit(AnlaUiEvent.NavigateBackFromHistoryDetail)
+                            _events.trySend(AnlaUiEvent.NavigateBackFromHistoryDetail)
                         }
                         emitFeedback("Belge geçmişten silindi.")
                     }
@@ -1577,26 +1587,45 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         _authUiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
         viewModelScope.launch {
             try {
-                when (val credResult = GoogleSignInHelper.requestGoogleIdToken(activityContext)) {
-                    is GoogleSignInCredentialResult.Success -> {
-                        when (val authResult = authRepository.signInWithGoogleIdToken(credResult.idToken)) {
-                            is AuthUserActionResult.Success -> {
-                                refreshedAuthUser.value = authResult.user
-                                _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
-                                _events.emit(AnlaUiEvent.NavigateAfterAuthSuccess)
-                                emitFeedback("Google hesabıyla giriş yapıldı.")
-                            }
+                val pipeline = GoogleAuthPipeline(
+                    requestCredential = { GoogleSignInHelper.requestGoogleIdToken(activityContext) },
+                    signInWithIdToken = { idToken -> authRepository.signInWithGoogleIdToken(idToken) },
+                    initializeAccount = { user ->
+                        entitlementRepository.refreshEntitlement(user.uid)
+                    }
+                )
+                when (val outcome = pipeline.execute()) {
+                    is GoogleAuthPipelineOutcome.Authenticated -> {
+                        refreshedAuthUser.value = outcome.user
+                        _authUiState.update {
+                            it.copy(
+                                errorMessage = null,
+                                infoMessage = outcome.accountInitWarning
+                            )
+                        }
+                        _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        emitFeedback(
+                            outcome.accountInitWarning ?: "Google hesabıyla giriş yapıldı."
+                        )
+                    }
 
-                            is AuthUserActionResult.Failure -> {
-                                _authUiState.update { it.copy(errorMessage = authResult.message) }
-                            }
+                    is GoogleAuthPipelineOutcome.Cancelled -> {
+                        // İptal bir sistem hatası değildir; ancak kullanıcıya sessiz kalmadan net bilgi verilir.
+                        _authUiState.update {
+                            it.copy(
+                                errorMessage = null,
+                                infoMessage = outcome.infoMessage
+                            )
                         }
                     }
 
-                    GoogleSignInCredentialResult.Cancelled -> Unit
-
-                    is GoogleSignInCredentialResult.Failure -> {
-                        _authUiState.update { it.copy(errorMessage = credResult.message) }
+                    is GoogleAuthPipelineOutcome.Failed -> {
+                        _authUiState.update {
+                            it.copy(
+                                errorMessage = outcome.errorMessage,
+                                infoMessage = null
+                            )
+                        }
                     }
                 }
             } finally {
@@ -1614,7 +1643,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     is AuthUserActionResult.Success -> {
                         refreshedAuthUser.value = result.user
                         _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
-                        _events.emit(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
                         emitFeedback("Giriş yapıldı.")
                     }
 
@@ -1642,7 +1671,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             "Hesabınız oluşturuldu ancak doğrulama e-postası gönderilemedi. Aşağıdaki butondan tekrar gönderebilirsiniz."
                         }
                         _authUiState.update { it.copy(errorMessage = null, infoMessage = info) }
-                        _events.emit(AnlaUiEvent.NavigateToEmailVerification)
+                        _events.send(AnlaUiEvent.NavigateToEmailVerification)
                     }
 
                     is AuthUserActionResult.Failure -> {
@@ -1745,7 +1774,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     AuthActionResult.Success -> {
                         GoogleSignInHelper.clearCredentialStateSafely(appContext)
                         refreshedAuthUser.value = null
-                        _events.emit(AnlaUiEvent.NavigateAfterSignOut)
+                        _events.send(AnlaUiEvent.NavigateAfterSignOut)
                         emitFeedback("Oturum kapatıldı. Misafir olarak devam edebilirsiniz.")
                     }
 
@@ -1840,7 +1869,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
 
-                    GoogleSignInCredentialResult.Cancelled -> Unit
+                    is GoogleSignInCredentialResult.Cancelled -> {
+                        _authUiState.update {
+                            it.copy(
+                                requiresReauthForDelete = true,
+                                infoMessage = cred.userMessage
+                            )
+                        }
+                    }
 
                     is GoogleSignInCredentialResult.Failure -> {
                         _authUiState.update {
@@ -1872,7 +1908,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         infoMessage = "Firebase hesabınız kalıcı olarak silindi. Misafir olarak devam edebilirsiniz."
                     )
                 }
-                _events.emit(AnlaUiEvent.NavigateAfterAccountDeleted)
+                _events.send(AnlaUiEvent.NavigateAfterAccountDeleted)
                 emitFeedback("Hesabınız silindi. Misafir olarak devam edebilirsiniz.")
             }
 

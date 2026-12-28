@@ -108,7 +108,7 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
         val (status16Msg, status16Code) = GoogleSignInErrorClassifier.classifyRawMessage(
             "[16] Account reauth failed."
         )
-        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_CONFIG, status16Code)
+        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_REAUTH_16, status16Code)
         assertFalse(status16Msg.contains("AIza"))
 
         val (netMsg, netCode) = GoogleSignInErrorClassifier.classifyRawMessage(
