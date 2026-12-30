@@ -59,6 +59,7 @@ import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
+import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaCompactFeatureTile
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
@@ -115,40 +116,50 @@ fun HomeScreen(
             .padding(horizontal = AnlaSpacing.Lg, vertical = AnlaSpacing.Md),
         verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Lg)
     ) {
-        // 1. Üst Başlık: ANLA Marka, Kullanıcı Selamlaması ve Ayarlar
+        // 1. Üst Başlık: Resmi ANLA Marka Logosu, Kullanıcı Selamlaması ve Ayarlar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = greetingText,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+            ) {
+                AnlaBrandLogoMark(
+                    size = 40.dp,
+                    contentDescription = null
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineLarge,
-                        letterSpacing = 2.sp,
-                        color = colorScheme.onBackground,
-                        modifier = Modifier.semantics { heading() }
+                        text = greetingText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    AnlaStatusBadge(
-                        text = planBadgeLabel,
-                        tone = when (entitlementState.activePlan) {
-                            PlanTier.PRO -> AnlaBadgeTone.PRO
-                            PlanTier.PLUS -> AnlaBadgeTone.BRAND
-                            PlanTier.FREE -> AnlaBadgeTone.NEUTRAL
-                        }
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.headlineLarge,
+                            letterSpacing = 2.sp,
+                            color = colorScheme.onBackground,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        AnlaStatusBadge(
+                            text = planBadgeLabel,
+                            tone = when (entitlementState.activePlan) {
+                                PlanTier.PRO -> AnlaBadgeTone.PRO
+                                PlanTier.PLUS -> AnlaBadgeTone.BRAND
+                                PlanTier.FREE -> AnlaBadgeTone.NEUTRAL
+                            }
+                        )
+                    }
                 }
             }
 

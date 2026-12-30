@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthInputValidator
 import com.nasrii0133.anla.auth.AuthUser
+import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
 import com.nasrii0133.anla.ui.components.AnlaSecondaryButton
 import com.nasrii0133.anla.ui.components.AnlaSpacing
@@ -114,13 +115,20 @@ fun AuthSignInScreen(
         subtitle = stringResource(R.string.auth_login_subtitle),
         onBack = onBack
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.labelLarge,
-                letterSpacing = 2.sp,
-                color = colorScheme.primary
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+            ) {
+                AnlaBrandLogoMark(size = 32.dp)
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.sp,
+                    color = colorScheme.primary
+                )
+            }
             Text(
                 text = stringResource(R.string.auth_login_heading),
                 style = MaterialTheme.typography.headlineMedium,
@@ -297,6 +305,20 @@ fun AuthSignUpScreen(
         subtitle = stringResource(R.string.auth_register_subtitle),
         onBack = onBack
     ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+        ) {
+            AnlaBrandLogoMark(size = 32.dp)
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp,
+                color = colorScheme.primary
+            )
+        }
+
         AuthGoogleButton(
             isLoading = isLoading,
             onClick = {

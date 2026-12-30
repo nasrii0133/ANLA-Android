@@ -2,6 +2,7 @@ package com.nasrii0133.anla.ui.screens.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.nasrii0133.anla.BuildConfig
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.settings.AppThemeMode
+import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaDestructiveButton
 import com.nasrii0133.anla.ui.components.AnlaSecondaryButton
 import com.nasrii0133.anla.ui.components.AnlaSelectionCard
@@ -244,12 +247,18 @@ fun SettingsScreen(
                 }
             }
 
-            Text(
-                text = "ANLA • v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.bodySmall,
-                color = colorScheme.onSurfaceVariant,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm),
                 modifier = Modifier.padding(horizontal = 4.dp)
-            )
+            ) {
+                AnlaBrandLogoMark(size = 24.dp)
+                Text(
+                    text = "ANLA • v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

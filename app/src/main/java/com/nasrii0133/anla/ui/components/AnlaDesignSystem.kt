@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -52,6 +54,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -787,5 +791,32 @@ fun AnlaInfoBanner(
                 )
             }
         }
+    }
+}
+
+/**
+ * Resmi ANLA zümrüt yeşili + altın belge-A marka logosu.
+ * Açık ve koyu temada kenar kesilmeden yüksek çözünürlüklü PNG kaynaktan gösterilir.
+ */
+@Composable
+fun AnlaBrandLogoMark(
+    size: Dp = 36.dp,
+    cornerRadius: Dp = (size.value * 0.24f).dp,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val ext = AnlaThemeTokens.colors
+    Surface(
+        modifier = modifier.size(size),
+        shape = RoundedCornerShape(cornerRadius),
+        border = BorderStroke(1.dp, ext.subtleBorder),
+        shadowElevation = 0.dp
+    ) {
+        Image(
+            painter = painterResource(id = com.nasrii0133.anla.R.drawable.anla_brand_logo),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }

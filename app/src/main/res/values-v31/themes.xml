@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+        Android 12+ (API 31+) resmi ANLA açılış ekranı (Splash Screen):
+        - Resmi ANLA zümrüt yeşili zemin (#024D3D)
+        - Güvenli alanlı yeni ANLA belge-A ön plan logosu
+        - MIUI / HyperOS Force Dark korumasını devralır
+    -->
+    <style name="Theme.ANLA" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowSplashScreenBackground">@color/anla_brand_emerald</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

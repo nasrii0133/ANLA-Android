@@ -5,22 +5,13 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Monochrome lined document outline for Android 13+ themed icons -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M43,39.5 L62,39.5 A3.5,3.5 0 0,1 65.5,43 L65.5,65 A3.5,3.5 0 0,1 62,68.5 L43,68.5 A3.5,3.5 0 0,1 39.5,65 L39.5,43 A3.5,3.5 0 0,1 43,39.5 Z"
-        android:strokeWidth="3.0"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineJoin="round" />
-
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M40.5,46.75 L64.5,46.75 M40.5,54 L64.5,54 M40.5,61.25 L64.5,61.25"
-        android:strokeWidth="3.0"
-        android:strokeColor="#FFFFFFFF" />
-
-    <!-- Monochrome AI sparkle star -->
+    <!--
+        Resmi ANLA belge biçimli 'A' logosunun Android 13+ Material You monokrom silüeti.
+        66dp güvenli alan çemberi içine hassas olarak yerleştirilmiştir (evenOdd ile kıvrım,
+        çapraz şerit ve 3 belge satırı negatif kesim olarak korunur).
+    -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M71,32 L72.5,36.5 L77,38 L72.5,39.5 L71,44 L69.5,39.5 L65,38 L69.5,36.5 Z" />
+        android:fillType="evenOdd"
+        android:pathData="M49.0,32.6 L57.4,32.6 L57.4,44.4 Q57.4,47.2 60.2,47.2 L68.8,47.2 L70.2,50.8 Q62.0,51.2 57.2,52.0 L53.9,43.0 L47.9,55.2 Q41.5,58.0 37.8,61.6 Q42.5,55.5 49.4,52.6 L47.2,57.4 Q42.0,60.2 38.6,64.8 L35.0,73.4 L29.6,73.4 L45.6,35.6 Q46.9,32.6 49.0,32.6 Z M59.5,33.2 L68.5,45.2 L60.6,45.2 Q59.5,45.2 59.5,44.1 Z M36.8,73.4 L42.5,64.2 Q51.0,55.8 66.8,52.8 Q57.2,57.2 51.4,61.6 L55.4,71.4 Q56.3,73.4 58.6,73.4 L77.4,73.4 L69.8,54.8 Q56.5,54.4 45.8,59.4 Q40.2,62.4 36.8,73.4 Z M58.0,60.2 L69.4,60.2 A1.3,1.3 0 0,1 69.4,62.8 L58.0,62.8 A1.3,1.3 0 0,1 58.0,60.2 Z M58.0,64.1 L69.4,64.1 A1.3,1.3 0 0,1 69.4,66.7 L58.0,66.7 A1.3,1.3 0 0,1 58.0,64.1 Z M58.0,68.0 L67.4,68.0 A1.3,1.3 0 0,1 67.4,70.6 L58.0,70.6 A1.3,1.3 0 0,1 58.0,68.0 Z" />
 </vector>

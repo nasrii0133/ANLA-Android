@@ -1,3 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="anla_brand_emerald">#FF024D3D</color>
+    <color name="anla_brand_ivory">#FFFEF8ED</color>
+    <color name="anla_brand_gold">#FFFEBE2B</color>
 </resources>

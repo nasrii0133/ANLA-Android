@@ -71,6 +71,7 @@ import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
+import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaDestructiveButton
 import com.nasrii0133.anla.ui.components.AnlaErrorState
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
@@ -353,19 +354,10 @@ fun ProfileScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(AnlaRadius.Sm))
-                        .background(colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        tint = colorScheme.onPrimaryContainer
-                    )
-                }
+                AnlaBrandLogoMark(
+                    size = 42.dp,
+                    contentDescription = null
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ANLA • Sürüm ${BuildConfig.VERSION_NAME}",
