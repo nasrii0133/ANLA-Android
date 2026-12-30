@@ -215,57 +215,115 @@ fun ProfileScreen(
             onInspectPremium = onOpenPremium
         )
 
-        // 3. ANLA Premium Üyelik Merkezi Kartı
+        // 3. ANLA Premium Üyelik Kartı (Ücretsiz kullanıcıda üye izlenimi vermez; aktif Plus/Pro'da gerçek planı gösterir)
         AnlaSectionHeader(title = stringResource(R.string.profile_section_premium))
-        Surface(
-            onClick = onOpenPremium,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(AnlaRadius.Lg),
-            color = ext.heroBackground
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(AnlaSpacing.Lg),
-                verticalAlignment = Alignment.CenterVertically
+        val isPaidActive = entitlementState.activePlan == PlanTier.PLUS || entitlementState.activePlan == PlanTier.PRO
+        if (isPaidActive) {
+            Surface(
+                onClick = onOpenPremium,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(AnlaRadius.Lg),
+                color = ext.heroBackground
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(AnlaRadius.Sm))
-                        .background(ext.goldAccent),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(AnlaSpacing.Lg),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(AnlaRadius.Sm))
+                            .background(ext.goldAccent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WorkspacePremium,
+                            contentDescription = null,
+                            tint = ext.onGoldAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(AnlaSpacing.Md))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (entitlementState.activePlan == PlanTier.PRO) {
+                                "ANLA Pro • Aktif"
+                            } else {
+                                "ANLA Plus • Aktif"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ext.onHeroBackground
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (entitlementState.activePlan == PlanTier.PRO) {
+                                "Sınırsız belge (adil kullanım kuralları geçerlidir)."
+                            } else {
+                                "Aylık 100 benzersiz belge tarama hakkınız aktif."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.heroMuted
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.profile_premium_manage_cta),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ext.goldAccent
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
                     Icon(
-                        imageVector = Icons.Outlined.WorkspacePremium,
+                        imageVector = Icons.Outlined.ChevronRight,
                         contentDescription = null,
-                        tint = ext.onGoldAccent,
-                        modifier = Modifier.size(24.dp)
+                        tint = ext.onHeroBackground
                     )
                 }
-                Spacer(modifier = Modifier.width(AnlaSpacing.Md))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when (entitlementState.activePlan) {
-                            PlanTier.PLUS -> "ANLA Plus Aktif • Yönet"
-                            PlanTier.PRO -> "ANLA Pro Aktif • Yönet"
-                            PlanTier.FREE -> "ANLA Premium Planları"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ext.onHeroBackground
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.profile_premium_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ext.heroMuted
-                    )
+            }
+        } else {
+            AnlaSurfaceCard(
+                onClick = onOpenPremium,
+                borderColor = colorScheme.primary.copy(alpha = 0.35f)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(AnlaRadius.Sm))
+                            .background(colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WorkspacePremium,
+                            contentDescription = null,
+                            tint = colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ANLA Premium",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colorScheme.onBackground
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.profile_premium_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
-                Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    tint = ext.onHeroBackground
+                Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+                AnlaSecondaryButton(
+                    text = stringResource(R.string.profile_premium_cta),
+                    onClick = onOpenPremium,
+                    highlighted = true
                 )
             }
         }

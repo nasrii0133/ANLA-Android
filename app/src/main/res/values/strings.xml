@@ -18,7 +18,7 @@
     <string name="action_compare_documents">Belge Karşılaştır</string>
     <string name="action_view_analysis">Son Analiz Sonucunu Gör</string>
     <string name="action_scan_document_cta">Belge Tara</string>
-    <string name="action_inspect_premium">Premium</string>
+    <string name="action_inspect_premium">Planları Gör</string>
 
     <!-- Ana Sayfa -->
     <string name="home_greeting">Merhaba</string>
@@ -107,7 +107,9 @@
     <string name="profile_section_settings">Uygulama Ayarları</string>
     <string name="profile_section_privacy">Gizlilik Politikası</string>
     <string name="profile_section_about">Uygulama Hakkında</string>
-    <string name="profile_premium_desc">Ücretsiz, ANLA Plus (39,99 TL/ay) ve ANLA Pro (79,99 TL/ay) planlarını karşılaştırın.</string>
+    <string name="profile_premium_desc">Daha fazla belge tara ve gelişmiş özelliklerin kilidini aç.</string>
+    <string name="profile_premium_cta">Planları İncele</string>
+    <string name="profile_premium_manage_cta">Üyeliği Yönet</string>
     <string name="profile_privacy_desc">Veri işleme, OCR, Gemini AI ve Firebase gizlilik ilkelerini inceleyin.</string>
 
     <!-- Kimlik Doğrulama ve Hesap Yönetimi -->
@@ -181,7 +183,7 @@
     <string name="settings_theme_dark">Koyu Tema</string>
 
     <!-- Kota ve Üyelik -->
-    <string name="quota_title">Tarama hakkın</string>
+    <string name="quota_title">Kalan tarama hakkın</string>
     <string name="quota_loading_title">Kota bilgisi yükleniyor…</string>
     <string name="quota_loading_hint">Kullanım hakkınız kontrol ediliyor.</string>
     <string name="quota_unverified_title">Kota sunucudan doğrulanamadı</string>

@@ -26,7 +26,6 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -214,21 +213,26 @@ fun AnalysisResultScreen(
             }
 
             if (analysisState.recognizedText.isNotBlank()) {
-                // 1. Çıkarılan Belge İçeriği Kartı
+                // GRUP 1 — Belgeyi Oku (OCR / Çıkarılan İçerik)
                 AnlaSurfaceCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Belge İçeriği",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colorScheme.onBackground,
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics { heading() }
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Belgeyi Oku",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.primary
+                            )
+                            Text(
+                                text = "Belge İçeriği",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colorScheme.onBackground,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                        }
                         TextButton(
                             onClick = { isOcrTextExpanded = !isOcrTextExpanded },
                             modifier = Modifier.heightIn(min = 48.dp)
@@ -241,7 +245,7 @@ fun AnalysisResultScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
                         text = analysisState.recognizedText,
@@ -250,11 +254,96 @@ fun AnalysisResultScreen(
                         maxLines = if (isOcrTextExpanded) Int.MAX_VALUE else 5,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(AnlaSpacing.Md))
-                    HorizontalDivider(color = ext.subtleBorder)
+                // GRUP 2 — Hızlı Özet (Cihaz içi, çevrimdışı)
+                AnlaSurfaceCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Hızlı Özet",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colorScheme.onBackground,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { heading() }
+                        )
+                        AnlaStatusBadge(
+                            text = "Cihaz İçi • Aktif",
+                            tone = AnlaBadgeTone.SUCCESS
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "İnternet veya sunucu AI beklemeden belgenin ana noktalarını cihazınızda anında özetleyin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
                     Spacer(modifier = Modifier.height(AnlaSpacing.Md))
 
+                    Button(
+                        onClick = onGenerateQuickSummary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(AnlaRadius.Pill),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.secondary,
+                            contentColor = colorScheme.onSecondary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Hızlı Özet Oluştur",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+
+                // Hızlı Özet Sonucu Kartı (oluşturulduysa hemen Hızlı Özet grubunun altında görünür)
+                if (analysisState.summaryText.isNotEmpty()) {
+                    QuickSummaryResultCard(
+                        summaryText = analysisState.summaryText,
+                        isExportingPdf = analysisState.isExportingPdf,
+                        ttsState = ttsState,
+                        onExportPdf = onExportPdf,
+                        onCopyText = onCopyText,
+                        onSpeakTts = onSpeakTts,
+                        onPauseTts = onPauseTts,
+                        onResumeTts = onResumeTts,
+                        onStopTts = onStopTts
+                    )
+                }
+
+                // GRUP 3 — PDF ve Paylaşım (Cihaz içi)
+                AnlaSurfaceCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PDF ve Paylaşım",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colorScheme.onBackground,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { heading() }
+                        )
+                        AnlaStatusBadge(
+                            text = "Cihaz İçi",
+                            tone = AnlaBadgeTone.BRAND
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(AnlaSpacing.Md))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
@@ -289,57 +378,53 @@ fun AnalysisResultScreen(
                     }
                 }
 
-                // 2. Yapay Zekâ Bakım Modu Bilgilendirmesi (dürüst durum şeridi)
-                if (aiMaintenanceActive) {
-                    AnlaMaintenanceBanner(
-                        title = "Yapay Zekâ Özellikleri Geçici Bakımda",
-                        message = "Sunucu taraflı yapay zekâ analizi şu anda planlı bakım modundadır. Cihaz içi Hızlı Özet, PDF oluşturma, metin kopyalama ve sesli okuma özelliklerini kesintisiz kullanabilirsiniz."
-                    )
-                }
-
-                // 3. Belge İşlem Merkezi (Çevrimdışı Hızlı Özet vs Sunucu AI)
-                AnlaSurfaceCard {
-                    Text(
-                        text = "Belge İşlemleri",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colorScheme.onBackground,
-                        modifier = Modifier.semantics { heading() }
-                    )
-                    Spacer(modifier = Modifier.height(AnlaSpacing.Md))
-
-                    Button(
-                        onClick = onGenerateQuickSummary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp),
-                        shape = RoundedCornerShape(AnlaRadius.Pill),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colorScheme.secondary,
-                            contentColor = colorScheme.onSecondary
-                        )
+                // GRUP 4 — Gelişmiş AI İşlemleri (Bakım durumunda dürüstçe ayrıştırılır)
+                AnlaSurfaceCard(
+                    borderColor = if (aiMaintenanceActive) ext.warning.copy(alpha = 0.4f) else ext.subtleBorder
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Hızlı Özet Oluştur",
-                            style = MaterialTheme.typography.labelLarge
+                            text = "Gelişmiş AI İşlemleri",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colorScheme.onBackground,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { heading() }
+                        )
+                        AnlaStatusBadge(
+                            text = if (aiMaintenanceActive) "Bakımda" else "Sunucu Korumalı",
+                            tone = if (aiMaintenanceActive) AnlaBadgeTone.WARNING else AnlaBadgeTone.PRO
                         )
                     }
 
                     Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
 
-                    AnlaPrimaryButton(
-                        text = "AI ile Analiz Et",
-                        loadingText = "AI analiz ediyor…",
-                        isLoading = analysisState.isAnalyzingAi,
-                        onClick = onRunGeminiAnalysis,
-                        leadingIcon = Icons.Outlined.AutoAwesome,
-                        pill = true
-                    )
+                    if (aiMaintenanceActive) {
+                        AnlaMaintenanceBanner(
+                            title = "Yapay Zekâ Özellikleri Geçici Bakımda",
+                            message = "AI analizi, belgeye soru sorma ve AI karşılaştırma geçici bakım modundadır (kota tüketmez). Belgeyi Oku, Hızlı Özet, PDF oluşturma, metin kopyalama ve sesli okuma cihazınızda çalışmaya devam eder."
+                        )
+                        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+                        AnlaSecondaryButton(
+                            text = "AI ile Analiz Et (Bakımda)",
+                            onClick = onRunGeminiAnalysis,
+                            isLoading = analysisState.isAnalyzingAi,
+                            leadingIcon = Icons.Outlined.AutoAwesome
+                        )
+                    } else {
+                        AnlaPrimaryButton(
+                            text = "AI ile Analiz Et",
+                            loadingText = "AI analiz ediyor…",
+                            isLoading = analysisState.isAnalyzingAi,
+                            onClick = onRunGeminiAnalysis,
+                            leadingIcon = Icons.Outlined.AutoAwesome,
+                            pill = true
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
 
@@ -351,7 +436,7 @@ fun AnalysisResultScreen(
                             text = "Belgeye Soru Sor",
                             onClick = onOpenDocumentChat,
                             leadingIcon = Icons.Outlined.Forum,
-                            highlighted = true,
+                            highlighted = !aiMaintenanceActive,
                             modifier = Modifier.weight(1f)
                         )
 
@@ -359,13 +444,13 @@ fun AnalysisResultScreen(
                             text = "Karşılaştır",
                             onClick = onTransferToComparison,
                             leadingIcon = Icons.AutoMirrored.Outlined.CompareArrows,
-                            highlighted = true,
+                            highlighted = !aiMaintenanceActive,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
-                // 4. Belge Başına Bağımsız Özellik Hakları
+                // Belge Başına Bağımsız Özellik Hakları
                 if (!analysisState.documentHash.isNullOrBlank()) {
                     DocumentFeatureRightsCard(
                         snapshot = featureRightsSnapshot,
@@ -378,22 +463,7 @@ fun AnalysisResultScreen(
                 }
             }
 
-            // 5. Hızlı Özet Sonucu Kartı
-            if (analysisState.summaryText.isNotEmpty()) {
-                QuickSummaryResultCard(
-                    summaryText = analysisState.summaryText,
-                    isExportingPdf = analysisState.isExportingPdf,
-                    ttsState = ttsState,
-                    onExportPdf = onExportPdf,
-                    onCopyText = onCopyText,
-                    onSpeakTts = onSpeakTts,
-                    onPauseTts = onPauseTts,
-                    onResumeTts = onResumeTts,
-                    onStopTts = onStopTts
-                )
-            }
-
-            // 6. Gemini AI Hata / Bakım Yanıtı Kartı
+            // Gemini AI Hata / Bakım Yanıtı Kartı
             if (analysisState.aiError != null) {
                 AnlaErrorState(
                     title = "AI Analizi Tamamlanamadı",

@@ -22,12 +22,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WorkspacePremium
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -205,63 +208,123 @@ fun HomeScreen(
                     AnlaHeroDocumentIllustration(modifier = Modifier.size(86.dp))
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
-                ) {
-                    Button(
-                        onClick = onScanWithCamera,
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(AnlaRadius.Pill),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ext.onHeroBackground,
-                            contentColor = ext.heroBackground
-                        )
+                val useStackedHeroButtons = LocalDensity.current.fontScale >= 1.25f
+                if (useStackedHeroButtons) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CameraAlt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.action_scan_camera),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Surface(
-                        onClick = onPickFromFiles,
-                        shape = RoundedCornerShape(AnlaRadius.Pill),
-                        color = ext.heroHalo,
-                        modifier = Modifier
-                            .weight(0.95f)
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        Button(
+                            onClick = onScanWithCamera,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ext.onHeroBackground,
+                                contentColor = ext.heroBackground
+                            )
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
+                                imageVector = Icons.Outlined.CameraAlt,
                                 contentDescription = null,
-                                tint = ext.onHeroBackground,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_scan_camera),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        Surface(
+                            onClick = onPickFromFiles,
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            color = ext.heroHalo,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = null,
+                                    tint = ext.onHeroBackground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.action_pick_file),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ext.onHeroBackground
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+                    ) {
+                        Button(
+                            onClick = onScanWithCamera,
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ext.onHeroBackground,
+                                contentColor = ext.heroBackground
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CameraAlt,
+                                contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = stringResource(R.string.action_pick_file),
+                                text = stringResource(R.string.action_scan_camera),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = ext.onHeroBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        Surface(
+                            onClick = onPickFromFiles,
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            color = ext.heroHalo,
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = null,
+                                    tint = ext.onHeroBackground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.action_pick_file),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ext.onHeroBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -394,18 +457,30 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
             ) {
-                AnlaCompactFeatureTile(
-                    title = stringResource(R.string.action_pick_file),
-                    subtitle = "PDF, DOCX veya TXT",
-                    icon = Icons.Outlined.FolderOpen,
-                    onClick = onPickFromFiles,
-                    modifier = Modifier.weight(1f),
-                    accentContainer = colorScheme.secondaryContainer,
-                    accentContent = colorScheme.onSecondaryContainer
-                )
+                if (analysisState.hasActiveDocument) {
+                    AnlaCompactFeatureTile(
+                        title = "Hızlı Özet",
+                        subtitle = "Aktif belgeni özetle",
+                        icon = Icons.Outlined.Bolt,
+                        onClick = onOpenAnalysisResult,
+                        modifier = Modifier.weight(1f),
+                        accentContainer = colorScheme.secondaryContainer,
+                        accentContent = colorScheme.onSecondaryContainer
+                    )
+                } else {
+                    AnlaCompactFeatureTile(
+                        title = stringResource(R.string.documents_title),
+                        subtitle = "Kayıtlı özet ve geçmiş",
+                        icon = Icons.Outlined.History,
+                        onClick = onOpenAllDocuments,
+                        modifier = Modifier.weight(1f),
+                        accentContainer = colorScheme.secondaryContainer,
+                        accentContent = colorScheme.onSecondaryContainer
+                    )
+                }
                 AnlaCompactFeatureTile(
                     title = "ANLA Premium",
-                    subtitle = "Plus ve Pro planları",
+                    subtitle = "Planları incele",
                     icon = Icons.Outlined.WorkspacePremium,
                     onClick = onOpenPremium,
                     modifier = Modifier.weight(1f),

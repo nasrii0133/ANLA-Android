@@ -366,24 +366,45 @@ fun AnlaQuotaCard(
                 Surface(
                     onClick = onInspectPremium,
                     shape = RoundedCornerShape(AnlaRadius.Pill),
-                    color = if (isProPlan) ext.proContainer else colorScheme.primaryContainer,
+                    color = when {
+                        isProPlan -> ext.proContainer
+                        isPlusPlan -> colorScheme.primaryContainer
+                        else -> colorScheme.surfaceVariant
+                    },
+                    border = if (!isProPlan && !isPlusPlan) {
+                        BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.35f))
+                    } else {
+                        null
+                    },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WorkspacePremium,
-                            contentDescription = null,
-                            tint = if (isProPlan) ext.onProContainer else colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (isProPlan || isPlusPlan) {
+                            Icon(
+                                imageVector = Icons.Outlined.WorkspacePremium,
+                                contentDescription = null,
+                                tint = if (isProPlan) ext.onProContainer else colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = stringResource(R.string.action_inspect_premium),
+                            text = if (isProPlan || isPlusPlan) {
+                                "Planı Yönet"
+                            } else {
+                                stringResource(R.string.action_inspect_premium)
+                            },
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isProPlan) ext.onProContainer else colorScheme.onPrimaryContainer
+                            color = when {
+                                isProPlan -> ext.onProContainer
+                                isPlusPlan -> colorScheme.onPrimaryContainer
+                                else -> colorScheme.primary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

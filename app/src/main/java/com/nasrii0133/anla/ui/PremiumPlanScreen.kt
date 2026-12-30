@@ -120,6 +120,7 @@ fun PremiumPlanScreen(
     val isProPlan = entitlementState.activePlan == PlanTier.PRO
     val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
     val usedCount = entitlementState.usedDocuments.coerceIn(0, maxDocs)
+    val remainingCount = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
     val progress = if (isProPlan) 1f else entitlementState.progressFraction
     val activePlanLabel = when (entitlementState.activePlan) {
         PlanTier.FREE -> "Ücretsiz"
@@ -293,6 +294,18 @@ fun PremiumPlanScreen(
                             drawStopIndicator = {}
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = when {
+                            entitlementState.isLoading -> "Kullanım hakkınız kontrol ediliyor…"
+                            !entitlementState.hasVerifiedQuota -> "Kota sunucudan doğrulanamadı."
+                            isProPlan -> "Sayısal belge sınırı yok • Teknik adil kullanım koşulları geçerlidir."
+                            else -> "Kullanılan: $usedCount / $maxDocs • Kalan tarama hakkın: $remainingCount / $maxDocs"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
                 }
 
                 // Aktif Satın Alma / Doğrulama Geri Bildirimi

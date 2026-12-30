@@ -437,7 +437,7 @@ fun AnlaCompactFeatureTile(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     color = colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(

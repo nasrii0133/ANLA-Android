@@ -484,6 +484,7 @@ class UiModernizationScreenshotTest {
                                 DocumentsScreen(
                                     historyState = HistoryUiState(
                                         isLoading = false,
+                                        ownerScope = HistoryOwnerScope.fromUid(demoUser.uid),
                                         items = sampleHistory,
                                         totalCountForOwner = sampleHistory.size
                                     ),
