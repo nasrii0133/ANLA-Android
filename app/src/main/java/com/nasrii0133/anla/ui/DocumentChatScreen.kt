@@ -22,12 +22,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,7 +38,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,10 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.rag.DocumentChatMessage
+import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
+import com.nasrii0133.anla.ui.components.AnlaTopBar
+import com.nasrii0133.anla.ui.theme.AnlaRadius
+import com.nasrii0133.anla.ui.theme.AnlaThemeTokens
 
 private val DefaultSuggestedQuestions = listOf(
     "Belgede hangi tarihler geçiyor?",
@@ -68,6 +73,7 @@ fun DocumentChatScreen(
     onBack: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -84,71 +90,29 @@ fun DocumentChatScreen(
             .imePadding(),
         containerColor = colorScheme.background,
         topBar = {
-            Surface(
-                color = colorScheme.surface,
-                shadowElevation = 2.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 36.dp, bottom = 10.dp, start = 12.dp, end = 16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = onBack,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "← Geri",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Belgeye Soru Sor",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "$documentName • $chunkCount bölüm hazır",
-                                fontSize = 12.sp,
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
+            AnlaTopBar(
+                title = "Belgeye Soru Sor",
+                subtitle = "$documentName • $chunkCount bölüm hazır",
+                onBack = onBack
+            )
         },
         bottomBar = {
             Surface(
                 color = colorScheme.surface,
-                shadowElevation = 4.dp
+                tonalElevation = 0.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                 ) {
-                    HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.25f))
+                    HorizontalDivider(color = ext.subtleBorder)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = AnlaSpacing.Md, vertical = 10.dp),
                         verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
                     ) {
                         OutlinedTextField(
                             value = inputText,
@@ -157,18 +121,20 @@ fun DocumentChatScreen(
                             placeholder = {
                                 Text(
                                     text = "Belge hakkında sorunuzu yazın...",
-                                    fontSize = 14.sp,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = colorScheme.onSurfaceVariant
                                 )
                             },
                             maxLines = 4,
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Lg),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = colorScheme.primary,
-                                unfocusedBorderColor = colorScheme.outline.copy(alpha = 0.6f),
+                                unfocusedBorderColor = ext.subtleBorder,
                                 focusedTextColor = colorScheme.onSurface,
-                                unfocusedTextColor = colorScheme.onSurface
+                                unfocusedTextColor = colorScheme.onSurface,
+                                focusedContainerColor = colorScheme.background,
+                                unfocusedContainerColor = colorScheme.background
                             )
                         )
 
@@ -181,19 +147,25 @@ fun DocumentChatScreen(
                                 }
                             },
                             enabled = inputText.isNotBlank() && !isLoading,
-                            modifier = Modifier.height(52.dp),
-                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 52.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colorScheme.primary,
                                 contentColor = colorScheme.onPrimary,
-                                disabledContainerColor = colorScheme.primary.copy(alpha = 0.45f),
+                                disabledContainerColor = colorScheme.primary.copy(alpha = 0.42f),
                                 disabledContentColor = colorScheme.onPrimary
                             )
                         ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Gönder",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
@@ -207,58 +179,46 @@ fun DocumentChatScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(colorScheme.background),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = AnlaSpacing.Lg, vertical = AnlaSpacing.Md),
+            verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
             if (messages.isEmpty()) {
                 item(key = "intro_card") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = colorScheme.primaryContainer
-                        )
+                    AnlaSurfaceCard(
+                        containerColor = colorScheme.primaryContainer,
+                        borderColor = colorScheme.primary.copy(alpha = 0.25f)
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "Belge Odaklı Akıllı Soru-Cevap",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.onPrimaryContainer
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Sorunuzla en alakalı belge bölümleri yerel olarak seçilir ve Gemini yalnızca bu belge içeriğine göre yanıt üretir. Belgede yer almayan bilgiler açıkça belirtilir.",
-                                fontSize = 13.sp,
-                                color = colorScheme.onPrimaryContainer,
-                                lineHeight = 19.sp
-                            )
-                        }
+                        Text(
+                            text = "Belge Odaklı Akıllı Soru-Cevap",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Sorunuzla en alakalı belge bölümleri yerel olarak seçilir ve yanıt yalnızca bu belge içeriğine göre üretilir. Belgede yer almayan bilgiler açıkça belirtilir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onPrimaryContainer
+                        )
                     }
                 }
 
                 item(key = "suggestions") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)) {
                         Text(
                             text = "Örnek Sorular",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
                             color = colorScheme.onSurfaceVariant
                         )
 
                         DefaultSuggestedQuestions.forEach { sample ->
                             OutlinedButton(
-                                onClick = {
-                                    if (!isLoading) {
-                                        onSendQuestion(sample)
-                                    }
-                                },
+                                onClick = { if (!isLoading) onSendQuestion(sample) },
                                 enabled = !isLoading,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 42.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.55f)),
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(AnlaRadius.Md),
+                                border = BorderStroke(1.dp, ext.subtleBorder),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = colorScheme.surface,
                                     contentColor = colorScheme.onBackground
@@ -266,7 +226,8 @@ fun DocumentChatScreen(
                             ) {
                                 Text(
                                     text = sample,
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -287,9 +248,9 @@ fun DocumentChatScreen(
                 item(key = "loading_bubble") {
                     Card(
                         modifier = Modifier.widthIn(max = 310.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(AnlaRadius.Lg),
                         colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+                        border = BorderStroke(1.dp, ext.subtleBorder)
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
@@ -303,7 +264,7 @@ fun DocumentChatScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "İlgili belge bölümleri inceleniyor...",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = colorScheme.onSurface
                             )
                         }
@@ -321,6 +282,7 @@ private fun ChatMessageBubble(
     onRetry: (String) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -330,47 +292,45 @@ private fun ChatMessageBubble(
             Surface(
                 modifier = Modifier.widthIn(max = 300.dp),
                 shape = RoundedCornerShape(
-                    topStart = 16.dp,
+                    topStart = 18.dp,
                     topEnd = 4.dp,
-                    bottomStart = 16.dp,
-                    bottomEnd = 16.dp
+                    bottomStart = 18.dp,
+                    bottomEnd = 18.dp
                 ),
                 color = colorScheme.primary
             ) {
                 Text(
                     text = message.text,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = colorScheme.onPrimary,
-                    lineHeight = 20.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                 )
             }
         } else if (message.isError) {
             Card(
                 modifier = Modifier.fillMaxWidth(0.92f),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(AnlaRadius.Lg),
                 colors = CardDefaults.cardColors(containerColor = colorScheme.errorContainer)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "Yanıt Alınamadı",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall,
                         color = colorScheme.error
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = message.text,
-                        fontSize = 13.sp,
-                        color = colorScheme.onErrorContainer,
-                        lineHeight = 19.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onErrorContainer
                     )
                     if (!message.retryQuestion.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = { onRetry(message.retryQuestion) },
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Sm),
                             border = BorderStroke(1.dp, colorScheme.error),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = colorScheme.surface,
@@ -379,7 +339,7 @@ private fun ChatMessageBubble(
                         ) {
                             Text(
                                 text = "Yeniden Dene",
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -391,19 +351,18 @@ private fun ChatMessageBubble(
                 modifier = Modifier.fillMaxWidth(0.92f),
                 shape = RoundedCornerShape(
                     topStart = 4.dp,
-                    topEnd = 16.dp,
-                    bottomStart = 16.dp,
-                    bottomEnd = 16.dp
+                    topEnd = 18.dp,
+                    bottomStart = 18.dp,
+                    bottomEnd = 18.dp
                 ),
                 colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+                border = BorderStroke(1.dp, ext.subtleBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     if (!message.foundInDocument) {
                         Text(
                             text = "Belgede doğrudan bulunamadı",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelMedium,
                             color = colorScheme.error
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -411,19 +370,16 @@ private fun ChatMessageBubble(
 
                     Text(
                         text = message.text,
-                        fontSize = 14.sp,
-                        color = colorScheme.onSurface,
-                        lineHeight = 20.sp
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurface
                     )
 
                     if (message.citedSections.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "İlgili Bölüm: ${message.citedSections.joinToString(", ")}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colorScheme.tertiary,
-                            lineHeight = 17.sp
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colorScheme.primary
                         )
                     }
 
@@ -431,22 +387,20 @@ private fun ChatMessageBubble(
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Sm),
                             color = colorScheme.background
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Text(
                                     text = "Belge Dışı Genel Bilgi",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = message.generalInfoNote,
-                                    fontSize = 12.sp,
-                                    color = colorScheme.onSurfaceVariant,
-                                    lineHeight = 17.sp
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant
                                 )
                             }
                         }

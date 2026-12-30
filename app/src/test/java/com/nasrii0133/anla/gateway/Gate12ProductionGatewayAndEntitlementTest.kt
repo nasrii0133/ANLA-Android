@@ -67,9 +67,9 @@ class Gate12ProductionGatewayAndEntitlementTest {
         assertEquals("com.nasrii0133.anla", BuildConfig.APPLICATION_ID)
         assertTrue("GATE 12 production default server gateway açık olmalı", BuildConfig.ENABLE_INTERNAL_SERVER_GATEWAY)
         assertFalse("Normal release/debug derlemede dahili tanı ekranı kapalı olmalı", BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS)
-        assertTrue("versionCode Play Console V9'dan büyük olmalı", BuildConfig.VERSION_CODE > 9)
-        assertEquals(10, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.9", BuildConfig.VERSION_NAME)
+        assertTrue("versionCode Play Console V10'dan büyük olmalı", BuildConfig.VERSION_CODE > 10)
+        assertEquals(11, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.0", BuildConfig.VERSION_NAME)
     }
 
     @Test

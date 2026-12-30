@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
@@ -34,7 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -68,10 +69,19 @@ import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthUser
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
-import com.nasrii0133.anla.ui.components.AnlaCorners
+import com.nasrii0133.anla.subscription.PlanTier
+import com.nasrii0133.anla.ui.components.AnlaBadgeTone
+import com.nasrii0133.anla.ui.components.AnlaDestructiveButton
 import com.nasrii0133.anla.ui.components.AnlaErrorState
+import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
 import com.nasrii0133.anla.ui.components.AnlaQuotaCard
+import com.nasrii0133.anla.ui.components.AnlaSecondaryButton
+import com.nasrii0133.anla.ui.components.AnlaSectionHeader
 import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.components.AnlaStatusBadge
+import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
+import com.nasrii0133.anla.ui.theme.AnlaRadius
+import com.nasrii0133.anla.ui.theme.AnlaThemeTokens
 import com.nasrii0133.anla.viewmodel.AuthUiState
 
 @Composable
@@ -97,6 +107,7 @@ fun ProfileScreen(
     onRetryQuota: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     var showDeleteConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showDeleteConfirmDialog && currentUser != null) {
@@ -140,20 +151,19 @@ fun ProfileScreen(
         Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Xs)) {
             Text(
                 text = stringResource(R.string.profile_title),
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.headlineMedium,
                 color = colorScheme.onBackground,
                 modifier = Modifier.semantics { heading() }
             )
             Text(
                 text = stringResource(R.string.profile_subtitle),
-                fontSize = 14.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 color = colorScheme.onSurfaceVariant
             )
         }
 
-        // 1. Hesap Bölümü (Misafir veya Giriş Yapılmış Kullanıcı)
-        SectionTitle(text = stringResource(R.string.profile_section_account))
+        // 1. Hesap Kartı (Misafir veya Giriş Yapılmış Kullanıcı)
+        AnlaSectionHeader(title = stringResource(R.string.profile_section_account))
         if (currentUser == null) {
             GuestAccountCard(
                 isLoading = authUiState.isLoading,
@@ -164,6 +174,7 @@ fun ProfileScreen(
         } else {
             AuthenticatedAccountCard(
                 user = currentUser,
+                activePlan = entitlementState.activePlan,
                 isLoading = authUiState.isLoading,
                 isDeleting = authUiState.isDeletingAccount,
                 onOpenEmailVerification = onOpenEmailVerification,
@@ -183,21 +194,20 @@ fun ProfileScreen(
         if (!authUiState.infoMessage.isNullOrBlank()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(AnlaCorners.Md),
+                shape = RoundedCornerShape(AnlaRadius.Md),
                 color = colorScheme.primaryContainer
             ) {
                 Text(
                     text = authUiState.infoMessage,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onPrimaryContainer,
-                    lineHeight = 19.sp,
                     modifier = Modifier.padding(AnlaSpacing.Md)
                 )
             }
         }
 
-        // 2. Ücretsiz Kullanım Hakkı
-        SectionTitle(text = stringResource(R.string.profile_section_quota))
+        // 2. Plan & Kullanım Hakkı Merkezi
+        AnlaSectionHeader(title = stringResource(R.string.profile_section_quota))
         AnlaQuotaCard(
             quotaState = quotaState,
             entitlementState = entitlementState,
@@ -205,17 +215,63 @@ fun ProfileScreen(
             onInspectPremium = onOpenPremium
         )
 
-        // 3. Premium (Planlanan)
-        SectionTitle(text = stringResource(R.string.profile_section_premium))
-        ProfileMenuCard(
-            title = "ANLA Premium (Planlanan)",
-            subtitle = stringResource(R.string.profile_premium_desc),
-            icon = Icons.Outlined.WorkspacePremium,
-            onClick = onOpenPremium
-        )
+        // 3. ANLA Premium Üyelik Merkezi Kartı
+        AnlaSectionHeader(title = stringResource(R.string.profile_section_premium))
+        Surface(
+            onClick = onOpenPremium,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(AnlaRadius.Lg),
+            color = ext.heroBackground
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(AnlaSpacing.Lg),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(AnlaRadius.Sm))
+                        .background(ext.goldAccent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WorkspacePremium,
+                        contentDescription = null,
+                        tint = ext.onGoldAccent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(AnlaSpacing.Md))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when (entitlementState.activePlan) {
+                            PlanTier.PLUS -> "ANLA Plus Aktif • Yönet"
+                            PlanTier.PRO -> "ANLA Pro Aktif • Yönet"
+                            PlanTier.FREE -> "ANLA Premium Planları"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ext.onHeroBackground
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.profile_premium_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.heroMuted
+                    )
+                }
+                Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = ext.onHeroBackground
+                )
+            }
+        }
 
-        // 4. Uygulama Ayarları & 5. Gizlilik Politikası
-        SectionTitle(text = stringResource(R.string.profile_section_settings))
+        // 4. Uygulama Ayarları & Gizlilik Politikası
+        AnlaSectionHeader(title = stringResource(R.string.profile_section_settings))
         Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)) {
             ProfileMenuCard(
                 title = stringResource(R.string.profile_section_settings),
@@ -232,38 +288,36 @@ fun ProfileScreen(
             )
         }
 
-        // 6. Uygulama Hakkında
-        SectionTitle(text = stringResource(R.string.profile_section_about))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(AnlaCorners.Md),
-            colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-            border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
-        ) {
+        // 5. Uygulama Hakkında
+        AnlaSectionHeader(title = stringResource(R.string.profile_section_about))
+        AnlaSurfaceCard {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(AnlaSpacing.Lg),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = colorScheme.tertiary
-                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(AnlaRadius.Sm))
+                        .background(colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = colorScheme.onPrimaryContainer
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ANLA • Sürüm ${BuildConfig.VERSION_NAME}",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall,
                         color = colorScheme.onBackground
                     )
                     Text(
                         text = "Karmaşık belgeleri OCR ve yapay zekâ desteğiyle sadeleştiren Android uygulaması.",
-                        fontSize = 12.sp,
-                        color = colorScheme.onSurfaceVariant,
-                        lineHeight = 17.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -274,17 +328,6 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        fontSize = 15.sp,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.semantics { heading() }
-    )
-}
-
-@Composable
 private fun GuestAccountCard(
     isLoading: Boolean,
     onOpenLogin: () -> Unit,
@@ -292,133 +335,88 @@ private fun GuestAccountCard(
     onGoogleSignIn: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(AnlaCorners.Md),
-        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.3f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(AnlaSpacing.Lg),
-            verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+    AnlaSurfaceCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Person,
-                        contentDescription = null,
-                        tint = colorScheme.onSecondaryContainer
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.profile_guest_title),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onBackground
-                    )
-                    Text(
-                        text = stringResource(R.string.profile_guest_subtitle),
-                        fontSize = 12.sp,
-                        color = colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Text(
-                text = stringResource(R.string.profile_guest_desc),
-                fontSize = 13.sp,
-                color = colorScheme.onSurfaceVariant,
-                lineHeight = 19.sp
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
-            ) {
-                Button(
-                    onClick = onOpenLogin,
-                    enabled = !isLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .semantics { contentDescription = "Giriş ekranını aç" },
-                    shape = RoundedCornerShape(AnlaCorners.Sm),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colorScheme.primary,
-                        contentColor = colorScheme.onPrimary
-                    )
-                ) {
-                    Text(
-                        text = stringResource(R.string.auth_sign_in_cta),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onOpenRegister,
-                    enabled = !isLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .semantics { contentDescription = "Hesap oluşturma ekranını aç" },
-                    shape = RoundedCornerShape(AnlaCorners.Sm),
-                    border = BorderStroke(1.dp, colorScheme.outline)
-                ) {
-                    Text(
-                        text = stringResource(R.string.auth_register_cta),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.onBackground
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onGoogleSignIn,
-                enabled = !isLoading,
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Google hesabı ile devam et" },
-                shape = RoundedCornerShape(AnlaCorners.Sm),
-                border = BorderStroke(1.dp, colorScheme.outline)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = colorScheme.primary,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Person,
+                    contentDescription = null,
+                    tint = colorScheme.onPrimaryContainer
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.auth_google_continue),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = stringResource(R.string.profile_guest_title),
+                    style = MaterialTheme.typography.titleMedium,
                     color = colorScheme.onBackground
+                )
+                Text(
+                    text = stringResource(R.string.profile_guest_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+        Text(
+            text = stringResource(R.string.profile_guest_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+        ) {
+            AnlaPrimaryButton(
+                text = stringResource(R.string.auth_sign_in_cta),
+                onClick = onOpenLogin,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { contentDescription = "Giriş ekranını aç" }
+            )
+
+            AnlaSecondaryButton(
+                text = stringResource(R.string.auth_register_cta),
+                onClick = onOpenRegister,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { contentDescription = "Hesap oluşturma ekranını aç" }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+        AnlaSecondaryButton(
+            text = stringResource(R.string.auth_google_continue),
+            onClick = onGoogleSignIn,
+            enabled = !isLoading,
+            isLoading = isLoading,
+            modifier = Modifier.semantics { contentDescription = "Google hesabı ile devam et" }
+        )
     }
 }
 
 @Composable
 private fun AuthenticatedAccountCard(
     user: AuthUser,
+    activePlan: PlanTier,
     isLoading: Boolean,
     isDeleting: Boolean,
     onOpenEmailVerification: () -> Unit,
@@ -427,212 +425,131 @@ private fun AuthenticatedAccountCard(
     onRequestDeleteAccount: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     val busy = isLoading || isDeleting
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(AnlaCorners.Md),
-        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.4f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(AnlaSpacing.Lg),
-            verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+    AnlaSurfaceCard(borderColor = colorScheme.primary.copy(alpha = 0.35f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = user.avatarInitial.toString(),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colorScheme.onPrimaryContainer
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = user.resolvedDisplayName,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = user.email.orEmpty().ifBlank {
-                            stringResource(R.string.auth_email_not_provided)
-                        },
-                        fontSize = 13.sp,
-                        color = colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = user.providerSummaryLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colorScheme.tertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (user.isEmailVerified) {
-                        colorScheme.primaryContainer
-                    } else {
-                        colorScheme.errorContainer
-                    }
-                ) {
-                    Text(
-                        text = if (user.isEmailVerified) {
-                            stringResource(R.string.auth_verified_badge)
-                        } else {
-                            stringResource(R.string.auth_unverified_badge)
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (user.isEmailVerified) {
-                            colorScheme.onPrimaryContainer
-                        } else {
-                            colorScheme.error
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = stringResource(R.string.auth_free_plan_note),
-                fontSize = 12.sp,
-                color = colorScheme.onSurfaceVariant,
-                lineHeight = 17.sp
-            )
-
-            if (!user.isEmailVerified) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenEmailVerification,
-                        enabled = !busy,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(AnlaCorners.Sm),
-                        border = BorderStroke(1.dp, colorScheme.primary),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.auth_verify_email_cta),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.primary
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onRefreshVerification,
-                        enabled = !busy,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(AnlaCorners.Sm),
-                        border = BorderStroke(1.dp, colorScheme.outline),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.auth_refresh_status_cta),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colorScheme.onBackground
-                        )
-                    }
-                }
-            }
-
-            OutlinedButton(
-                onClick = onSignOut,
-                enabled = !busy,
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Oturumu kapat" },
-                shape = RoundedCornerShape(AnlaCorners.Sm),
-                border = BorderStroke(1.dp, colorScheme.outline),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.onBackground)
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = colorScheme.primary,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
                 Text(
-                    text = if (isLoading) {
-                        stringResource(R.string.auth_logging_out)
-                    } else {
-                        stringResource(R.string.auth_logout)
-                    },
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onBackground
+                    text = user.avatarInitial.toString(),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colorScheme.onPrimaryContainer
                 )
             }
 
-            OutlinedButton(
-                onClick = onRequestDeleteAccount,
-                enabled = !busy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Firebase hesabını kalıcı olarak sil" },
-                shape = RoundedCornerShape(AnlaCorners.Sm),
-                border = BorderStroke(1.dp, colorScheme.error),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.error)
-            ) {
-                if (isDeleting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = colorScheme.error,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = colorScheme.error
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isDeleting) {
-                        stringResource(R.string.auth_deleting_account)
-                    } else {
-                        stringResource(R.string.auth_delete_account)
+                    text = user.resolvedDisplayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = user.email.orEmpty().ifBlank {
+                        stringResource(R.string.auth_email_not_provided)
                     },
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.error
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = user.providerSummaryLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            AnlaStatusBadge(
+                text = if (user.isEmailVerified) {
+                    stringResource(R.string.auth_verified_badge)
+                } else {
+                    stringResource(R.string.auth_unverified_badge)
+                },
+                tone = if (user.isEmailVerified) AnlaBadgeTone.SUCCESS else AnlaBadgeTone.ERROR
+            )
+        }
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+        Text(
+            text = when (activePlan) {
+                PlanTier.PLUS -> "Mevcut Üyelik: ANLA Plus • Aylık 100 benzersiz belge kotası sunucu doğrulamalıdır."
+                PlanTier.PRO -> "Mevcut Üyelik: ANLA Pro • Sınırsız belge (teknik adil kullanım politikasına tabi)."
+                PlanTier.FREE -> stringResource(R.string.auth_free_plan_note)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = colorScheme.onSurfaceVariant
+        )
+
+        if (!user.isEmailVerified) {
+            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+            ) {
+                AnlaSecondaryButton(
+                    text = stringResource(R.string.auth_verify_email_cta),
+                    onClick = onOpenEmailVerification,
+                    enabled = !busy,
+                    highlighted = true,
+                    modifier = Modifier.weight(1f)
+                )
+                AnlaSecondaryButton(
+                    text = stringResource(R.string.auth_refresh_status_cta),
+                    onClick = onRefreshVerification,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+        AnlaSecondaryButton(
+            text = if (isLoading) {
+                stringResource(R.string.auth_logging_out)
+            } else {
+                stringResource(R.string.auth_logout)
+            },
+            onClick = onSignOut,
+            enabled = !busy,
+            isLoading = isLoading,
+            leadingIcon = Icons.AutoMirrored.Outlined.Logout,
+            modifier = Modifier.semantics { contentDescription = "Oturumu kapat" }
+        )
+
+        // Tehlikeli işlem diğer aksiyonlardan görsel ayraç ile net ayrılır
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = AnlaSpacing.Md),
+            color = ext.subtleBorder
+        )
+
+        AnlaDestructiveButton(
+            text = if (isDeleting) {
+                stringResource(R.string.auth_deleting_account)
+            } else {
+                stringResource(R.string.auth_delete_account)
+            },
+            onClick = onRequestDeleteAccount,
+            enabled = !busy,
+            isLoading = isDeleting,
+            leadingIcon = Icons.Outlined.DeleteOutline,
+            modifier = Modifier.semantics { contentDescription = "Firebase hesabını kalıcı olarak sil" }
+        )
     }
 }
 
@@ -648,15 +565,14 @@ private fun DeleteAccountConfirmDialog(
         title = {
             Text(
                 text = stringResource(R.string.auth_delete_dialog_title),
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
                 color = colorScheme.onSurface
             )
         },
         text = {
             Text(
                 text = stringResource(R.string.auth_delete_dialog_message),
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 color = colorScheme.onSurfaceVariant
             )
         },
@@ -709,7 +625,7 @@ private fun ReauthenticateForDeleteDialog(
         title = {
             Text(
                 text = stringResource(R.string.auth_reauth_title),
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
                 color = colorScheme.onSurface
             )
         },
@@ -717,8 +633,7 @@ private fun ReauthenticateForDeleteDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = stringResource(R.string.auth_reauth_message),
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onSurfaceVariant
                 )
 
@@ -767,8 +682,7 @@ private fun ReauthenticateForDeleteDialog(
                     ) {
                         Text(
                             text = stringResource(R.string.auth_reauth_google_confirm),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }
@@ -776,9 +690,8 @@ private fun ReauthenticateForDeleteDialog(
                 if (!errorMessage.isNullOrBlank()) {
                     Text(
                         text = errorMessage,
-                        fontSize = 12.sp,
-                        color = colorScheme.error,
-                        lineHeight = 17.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.error
                     )
                 }
             }
@@ -797,7 +710,7 @@ private fun ReauthenticateForDeleteDialog(
         confirmButton = {
             if (showPasswordOption) {
                 Button(
-                    onClick = { onConfirmPassword(password) },
+                    onClick = onConfirmPassword.let { cb -> { cb(password) } },
                     enabled = !isDeleting && password.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colorScheme.error,
@@ -822,40 +735,47 @@ private fun ProfileMenuCard(
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     Card(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 64.dp),
-        shape = RoundedCornerShape(AnlaCorners.Md),
+            .heightIn(min = 68.dp),
+        shape = RoundedCornerShape(AnlaRadius.Lg),
         colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
+        border = BorderStroke(1.dp, ext.subtleBorder)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(AnlaSpacing.Lg),
+                .padding(horizontal = AnlaSpacing.Lg, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colorScheme.primary,
-                modifier = Modifier.size(24.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(AnlaRadius.Sm))
+                    .background(colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             Spacer(modifier = Modifier.width(AnlaSpacing.Md))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleSmall,
                     color = colorScheme.onBackground
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariant,
-                    lineHeight = 17.sp
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant
                 )
             }
             Icon(

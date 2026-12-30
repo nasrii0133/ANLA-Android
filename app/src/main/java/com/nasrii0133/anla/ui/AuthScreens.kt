@@ -1,7 +1,9 @@
 package com.nasrii0133.anla.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,27 +13,32 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.LockReset
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -52,12 +60,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.auth.AuthInputValidator
 import com.nasrii0133.anla.auth.AuthUser
+import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
+import com.nasrii0133.anla.ui.components.AnlaSecondaryButton
+import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
+import com.nasrii0133.anla.ui.components.AnlaTopBar
+import com.nasrii0133.anla.ui.theme.AnlaRadius
+import com.nasrii0133.anla.ui.theme.AnlaThemeTokens
 
 @Composable
 fun AuthSignInScreen(
@@ -103,21 +117,19 @@ fun AuthSignInScreen(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = stringResource(R.string.app_name),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.labelLarge,
                 letterSpacing = 2.sp,
                 color = colorScheme.primary
             )
             Text(
                 text = stringResource(R.string.auth_login_heading),
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.headlineMedium,
                 color = colorScheme.onBackground,
                 modifier = Modifier.semantics { heading() }
             )
             Text(
                 text = stringResource(R.string.auth_login_subtitle),
-                fontSize = 14.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 color = colorScheme.onSurfaceVariant
             )
         }
@@ -150,89 +162,75 @@ fun AuthSignInScreen(
 
         AuthDividerRow(text = stringResource(R.string.auth_or_with_email))
 
-        AuthEmailField(
-            value = email,
-            onValueChange = {
-                email = it
-                localError = null
-            },
-            enabled = !isLoading,
-            imeAction = ImeAction.Next
-        )
+        AnlaSurfaceCard(contentPadding = PaddingValues(AnlaSpacing.Lg)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)) {
+                AuthEmailField(
+                    value = email,
+                    onValueChange = {
+                        email = it
+                        localError = null
+                    },
+                    enabled = !isLoading,
+                    imeAction = ImeAction.Next
+                )
 
-        AuthPasswordField(
-            value = password,
-            onValueChange = {
-                password = it
-                localError = null
-            },
-            label = stringResource(R.string.auth_password_label),
-            passwordVisible = passwordVisible,
-            onToggleVisibility = { passwordVisible = !passwordVisible },
-            enabled = !isLoading,
-            imeAction = ImeAction.Done,
-            onDone = { submitEmailSignIn() }
-        )
+                AuthPasswordField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        localError = null
+                    },
+                    label = stringResource(R.string.auth_password_label),
+                    passwordVisible = passwordVisible,
+                    onToggleVisibility = { passwordVisible = !passwordVisible },
+                    enabled = !isLoading,
+                    imeAction = ImeAction.Done,
+                    onDone = { submitEmailSignIn() }
+                )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
-        ) {
-            TextButton(
-                onClick = {
-                    if (!isLoading) {
-                        onNavigateToForgotPassword(email.trim())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (!isLoading) {
+                                onNavigateToForgotPassword(email.trim())
+                            }
+                        },
+                        enabled = !isLoading,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = "Şifre sıfırlama ekranını aç" }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auth_forgot_password),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colorScheme.primary
+                        )
                     }
-                },
-                enabled = !isLoading,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Şifre sıfırlama ekranını aç" }
-            ) {
-                Text(
-                    text = stringResource(R.string.auth_forgot_password),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.tertiary
+                }
+
+                AnlaPrimaryButton(
+                    text = stringResource(R.string.auth_sign_in_cta),
+                    loadingText = stringResource(R.string.auth_signing_in),
+                    isLoading = isLoading,
+                    onClick = { submitEmailSignIn() },
+                    pill = true
                 )
             }
         }
 
-        AuthPrimaryActionButton(
-            text = stringResource(R.string.auth_sign_in_cta),
-            loadingText = stringResource(R.string.auth_signing_in),
-            isLoading = isLoading,
-            onClick = { submitEmailSignIn() }
+        AnlaSecondaryButton(
+            text = stringResource(R.string.auth_no_account_register),
+            onClick = { if (!isLoading) onNavigateToSignUp() },
+            enabled = !isLoading,
+            highlighted = true,
+            modifier = Modifier.semantics { contentDescription = "Yeni ANLA hesabı oluştur" }
         )
 
-        OutlinedButton(
-            onClick = {
-                if (!isLoading) onNavigateToSignUp()
-            },
-            enabled = !isLoading,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .semantics { contentDescription = "Yeni ANLA hesabı oluştur" },
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.5.dp, colorScheme.primary),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = colorScheme.surface,
-                contentColor = colorScheme.primary
-            )
-        ) {
-            Text(
-                text = stringResource(R.string.auth_no_account_register),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.primary
-            )
-        }
-
         TextButton(
-            onClick = {
-                if (!isLoading) onContinueAsGuest()
-            },
+            onClick = { if (!isLoading) onContinueAsGuest() },
             enabled = !isLoading,
             modifier = Modifier
                 .fillMaxWidth()
@@ -241,18 +239,16 @@ fun AuthSignInScreen(
         ) {
             Text(
                 text = stringResource(R.string.auth_continue_guest),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelLarge,
                 color = colorScheme.onSurfaceVariant
             )
         }
 
         Text(
             text = stringResource(R.string.auth_guest_quota_note),
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             color = colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            lineHeight = 18.sp,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -329,72 +325,75 @@ fun AuthSignUpScreen(
 
         AuthDividerRow(text = stringResource(R.string.auth_or_with_email))
 
-        OutlinedTextField(
-            value = displayName,
-            onValueChange = { displayName = it },
-            label = { Text(stringResource(R.string.auth_display_name_label)) },
-            singleLine = true,
-            enabled = !isLoading,
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Text,
-                imeAction = ImeAction.Next
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = "Ad soyad alanı, isteğe bağlı" },
-            colors = authTextFieldColors()
-        )
+        AnlaSurfaceCard(contentPadding = PaddingValues(AnlaSpacing.Lg)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)) {
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text(stringResource(R.string.auth_display_name_label)) },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Next
+                    ),
+                    shape = RoundedCornerShape(AnlaRadius.Sm),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Ad soyad alanı, isteğe bağlı" },
+                    colors = authTextFieldColors()
+                )
 
-        AuthEmailField(
-            value = email,
-            onValueChange = {
-                email = it
-                localError = null
-            },
-            enabled = !isLoading,
-            imeAction = ImeAction.Next
-        )
+                AuthEmailField(
+                    value = email,
+                    onValueChange = {
+                        email = it
+                        localError = null
+                    },
+                    enabled = !isLoading,
+                    imeAction = ImeAction.Next
+                )
 
-        AuthPasswordField(
-            value = password,
-            onValueChange = {
-                password = it
-                localError = null
-            },
-            label = stringResource(R.string.auth_password_min_label),
-            passwordVisible = passwordVisible,
-            onToggleVisibility = { passwordVisible = !passwordVisible },
-            enabled = !isLoading,
-            imeAction = ImeAction.Next,
-            onDone = {}
-        )
+                AuthPasswordField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        localError = null
+                    },
+                    label = stringResource(R.string.auth_password_min_label),
+                    passwordVisible = passwordVisible,
+                    onToggleVisibility = { passwordVisible = !passwordVisible },
+                    enabled = !isLoading,
+                    imeAction = ImeAction.Next,
+                    onDone = {}
+                )
 
-        AuthPasswordField(
-            value = confirmPassword,
-            onValueChange = {
-                confirmPassword = it
-                localError = null
-            },
-            label = stringResource(R.string.auth_confirm_password_label),
-            passwordVisible = confirmVisible,
-            onToggleVisibility = { confirmVisible = !confirmVisible },
-            enabled = !isLoading,
-            imeAction = ImeAction.Done,
-            onDone = { submitSignUp() }
-        )
+                AuthPasswordField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        localError = null
+                    },
+                    label = stringResource(R.string.auth_confirm_password_label),
+                    passwordVisible = confirmVisible,
+                    onToggleVisibility = { confirmVisible = !confirmVisible },
+                    enabled = !isLoading,
+                    imeAction = ImeAction.Done,
+                    onDone = { submitSignUp() }
+                )
 
-        AuthPrimaryActionButton(
-            text = stringResource(R.string.auth_register_cta),
-            loadingText = stringResource(R.string.auth_registering),
-            isLoading = isLoading,
-            onClick = { submitSignUp() }
-        )
+                AnlaPrimaryButton(
+                    text = stringResource(R.string.auth_register_cta),
+                    loadingText = stringResource(R.string.auth_registering),
+                    isLoading = isLoading,
+                    onClick = { submitSignUp() },
+                    pill = true
+                )
+            }
+        }
 
         TextButton(
-            onClick = {
-                if (!isLoading) onNavigateToSignIn()
-            },
+            onClick = { if (!isLoading) onNavigateToSignIn() },
             enabled = !isLoading,
             modifier = Modifier
                 .fillMaxWidth()
@@ -402,36 +401,31 @@ fun AuthSignUpScreen(
         ) {
             Text(
                 text = stringResource(R.string.auth_have_account_login),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colorScheme.tertiary
+                style = MaterialTheme.typography.labelLarge,
+                color = colorScheme.primary
             )
         }
 
         TextButton(
-            onClick = {
-                if (!isLoading) onOpenPrivacyPolicy()
-            },
+            onClick = { if (!isLoading) onOpenPrivacyPolicy() },
             enabled = !isLoading,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .semantics { contentDescription = "Gizlilik politikasını tarayıcıda aç" }
         ) {
             Text(
                 text = stringResource(R.string.auth_privacy_policy_link),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = colorScheme.primary
+                style = MaterialTheme.typography.labelMedium,
+                color = colorScheme.onSurfaceVariant
             )
         }
 
         Text(
             text = stringResource(R.string.auth_register_quota_note),
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             color = colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            lineHeight = 18.sp,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -449,50 +443,62 @@ fun AuthEmailVerificationScreen(
     onBack: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
 
     AuthScaffold(
         title = stringResource(R.string.auth_email_verification_title),
         subtitle = stringResource(R.string.auth_email_verification_subtitle),
         onBack = onBack
     ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = colorScheme.primaryContainer
-            )
+        AnlaSurfaceCard(
+            containerColor = if (user.isEmailVerified) ext.successContainer else colorScheme.primaryContainer,
+            borderColor = colorScheme.primary.copy(alpha = 0.25f)
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
             ) {
-                Text(
-                    text = if (user.isEmailVerified) {
-                        "E-posta Adresiniz Doğrulandı"
-                    } else {
-                        "Doğrulama Bağlantısı Gönderildi"
-                    },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onPrimaryContainer
-                )
-                Text(
-                    text = user.email.orEmpty().ifBlank { stringResource(R.string.auth_email_not_provided) },
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onPrimaryContainer
-                )
-                Text(
-                    text = if (user.isEmailVerified) {
-                        "Hesabınızın e-posta doğrulaması tamamlandı. ANLA'yı kullanmaya devam edebilirsiniz."
-                    } else {
-                        "Gelen kutunuza (ve gerekirse spam klasörüne) gönderilen doğrulama bağlantısına tıklayın, ardından aşağıdan durumu yenileyin. Bu bağlantı yalnızca e-posta doğrulaması içindir."
-                    },
-                    fontSize = 13.sp,
-                    color = colorScheme.onPrimaryContainer,
-                    lineHeight = 19.sp
-                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.surface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (user.isEmailVerified) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
+                        contentDescription = null,
+                        tint = colorScheme.primary
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (user.isEmailVerified) {
+                            "E-posta Adresiniz Doğrulandı"
+                        } else {
+                            "Doğrulama Bağlantısı Gönderildi"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (user.isEmailVerified) ext.onSuccessContainer else colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = user.email.orEmpty().ifBlank { stringResource(R.string.auth_email_not_provided) },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (user.isEmailVerified) ext.onSuccessContainer else colorScheme.onPrimaryContainer
+                    )
+                }
             }
+            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+            Text(
+                text = if (user.isEmailVerified) {
+                    "Hesabınızın e-posta doğrulaması tamamlandı. ANLA'yı kullanmaya devam edebilirsiniz."
+                } else {
+                    "Gelen kutunuza (ve gerekirse spam klasörüne) gönderilen doğrulama bağlantısına tıklayın, ardından aşağıdan durumu yenileyin."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (user.isEmailVerified) ext.onSuccessContainer else colorScheme.onPrimaryContainer
+            )
         }
 
         if (!errorMessage.isNullOrBlank()) {
@@ -512,61 +518,28 @@ fun AuthEmailVerificationScreen(
         }
 
         if (!user.isEmailVerified) {
-            AuthPrimaryActionButton(
+            AnlaPrimaryButton(
                 text = stringResource(R.string.auth_refresh_status_cta),
                 loadingText = stringResource(R.string.auth_checking_status),
                 isLoading = isLoading,
-                onClick = onRefreshStatus
+                onClick = onRefreshStatus,
+                pill = true
             )
 
-            OutlinedButton(
-                onClick = {
-                    if (!isLoading) onResendVerification()
-                },
+            AnlaSecondaryButton(
+                text = stringResource(R.string.auth_resend_verification_cta),
+                onClick = { if (!isLoading) onResendVerification() },
                 enabled = !isLoading,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .semantics { contentDescription = "Doğrulama e-postasını tekrar gönder" },
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.5.dp, colorScheme.outline),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = colorScheme.surface,
-                    contentColor = colorScheme.onBackground
-                )
-            ) {
-                Text(
-                    text = stringResource(R.string.auth_resend_verification_cta),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onBackground,
-                    textAlign = TextAlign.Center
-                )
-            }
+                modifier = Modifier.semantics { contentDescription = "Doğrulama e-postasını tekrar gönder" }
+            )
         }
 
-        OutlinedButton(
-            onClick = {
-                if (!isLoading) onContinueToApp()
-            },
+        AnlaSecondaryButton(
+            text = stringResource(R.string.auth_continue_to_app),
+            onClick = { if (!isLoading) onContinueToApp() },
             enabled = !isLoading,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.5.dp, colorScheme.primary),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = colorScheme.surface,
-                contentColor = colorScheme.primary
-            )
-        ) {
-            Text(
-                text = stringResource(R.string.auth_continue_to_app),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.primary
-            )
-        }
+            highlighted = true
+        )
     }
 }
 
@@ -601,23 +574,55 @@ fun AuthForgotPasswordScreen(
         subtitle = stringResource(R.string.auth_forgot_password_subtitle),
         onBack = onBackToSignIn
     ) {
-        Text(
-            text = stringResource(R.string.auth_forgot_password_desc),
-            fontSize = 14.sp,
-            color = colorScheme.onSurface,
-            lineHeight = 20.sp
-        )
+        AnlaSurfaceCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(AnlaRadius.Sm))
+                        .background(colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LockReset,
+                        contentDescription = null,
+                        tint = colorScheme.onPrimaryContainer
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.auth_forgot_password_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-        AuthEmailField(
-            value = email,
-            onValueChange = {
-                email = it
-                localError = null
-            },
-            enabled = !isLoading,
-            imeAction = ImeAction.Done,
-            onDone = { submitReset() }
-        )
+            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+            AuthEmailField(
+                value = email,
+                onValueChange = {
+                    email = it
+                    localError = null
+                },
+                enabled = !isLoading,
+                imeAction = ImeAction.Done,
+                onDone = { submitReset() }
+            )
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+            AnlaPrimaryButton(
+                text = stringResource(R.string.auth_send_reset_link),
+                loadingText = stringResource(R.string.auth_sending),
+                isLoading = isLoading,
+                onClick = { submitReset() },
+                pill = true
+            )
+        }
 
         val activeError = localError ?: errorMessage
         if (!activeError.isNullOrBlank()) {
@@ -636,17 +641,8 @@ fun AuthForgotPasswordScreen(
             )
         }
 
-        AuthPrimaryActionButton(
-            text = stringResource(R.string.auth_send_reset_link),
-            loadingText = stringResource(R.string.auth_sending),
-            isLoading = isLoading,
-            onClick = { submitReset() }
-        )
-
         TextButton(
-            onClick = {
-                if (!isLoading) onBackToSignIn()
-            },
+            onClick = { if (!isLoading) onBackToSignIn() },
             enabled = !isLoading,
             modifier = Modifier
                 .fillMaxWidth()
@@ -654,9 +650,8 @@ fun AuthForgotPasswordScreen(
         ) {
             Text(
                 text = stringResource(R.string.auth_back_to_login),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colorScheme.tertiary
+                style = MaterialTheme.typography.labelLarge,
+                color = colorScheme.primary
             )
         }
     }
@@ -668,6 +663,7 @@ private fun AuthGoogleButton(
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     OutlinedButton(
         onClick = { if (!isLoading) onClick() },
         enabled = !isLoading,
@@ -675,8 +671,8 @@ private fun AuthGoogleButton(
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .semantics { contentDescription = "Google hesabı ile devam et" },
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.5.dp, colorScheme.outline),
+        shape = RoundedCornerShape(AnlaRadius.Pill),
+        border = BorderStroke(1.2.dp, ext.subtleBorder),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = colorScheme.surface,
             contentColor = colorScheme.onBackground,
@@ -691,11 +687,18 @@ private fun AuthGoogleButton(
                 strokeWidth = 2.dp
             )
             Spacer(modifier = Modifier.width(10.dp))
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.VerifiedUser,
+                contentDescription = null,
+                tint = colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
         }
         Text(
             text = stringResource(R.string.auth_google_continue),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelLarge,
             color = if (isLoading) colorScheme.onSurfaceVariant else colorScheme.onBackground
         )
     }
@@ -704,25 +707,26 @@ private fun AuthGoogleButton(
 @Composable
 private fun AuthDividerRow(text: String) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HorizontalDivider(
             modifier = Modifier.weight(1f),
-            color = colorScheme.outline.copy(alpha = 0.35f)
+            color = ext.subtleBorder
         )
         Text(
             text = text,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             color = colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 12.dp)
         )
         HorizontalDivider(
             modifier = Modifier.weight(1f),
-            color = colorScheme.outline.copy(alpha = 0.35f)
+            color = ext.subtleBorder
         )
     }
 }
@@ -741,66 +745,24 @@ private fun AuthScaffold(
             .imePadding(),
         containerColor = colorScheme.background,
         topBar = {
-            Surface(
-                color = colorScheme.surface,
-                shadowElevation = 2.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(top = 8.dp, bottom = 10.dp, start = 12.dp, end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onBack,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .semantics { contentDescription = "Önceki ekrana geri dön" }
-                    ) {
-                        Text(
-                            text = "← ${stringResource(R.string.action_back)}",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.tertiary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() }
-                        )
-                        Text(
-                            text = subtitle,
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            AnlaTopBar(
+                title = title,
+                subtitle = subtitle,
+                onBack = onBack
+            )
         }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = AnlaSpacing.Lg, vertical = AnlaSpacing.Lg),
+            verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
             content()
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
         }
     }
 }
@@ -825,7 +787,7 @@ private fun AuthEmailField(
             imeAction = imeAction
         ),
         keyboardActions = KeyboardActions(onDone = { onDone() }),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AnlaRadius.Sm),
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = "E-posta adresi giriş alanı" },
@@ -873,9 +835,8 @@ private fun AuthPasswordField(
             ) {
                 Text(
                     text = toggleLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.tertiary
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.primary
                 )
             }
         },
@@ -884,58 +845,12 @@ private fun AuthPasswordField(
             imeAction = imeAction
         ),
         keyboardActions = KeyboardActions(onDone = { onDone() }),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AnlaRadius.Sm),
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = "$label giriş alanı" },
         colors = authTextFieldColors()
     )
-}
-
-@Composable
-private fun AuthPrimaryActionButton(
-    text: String,
-    loadingText: String,
-    isLoading: Boolean,
-    onClick: () -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    Button(
-        onClick = { if (!isLoading) onClick() },
-        enabled = !isLoading,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colorScheme.primary,
-            contentColor = colorScheme.onPrimary,
-            disabledContainerColor = colorScheme.primary.copy(alpha = 0.65f),
-            disabledContentColor = colorScheme.onPrimary
-        )
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                color = colorScheme.onPrimary,
-                strokeWidth = 2.dp
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = loadingText,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.onPrimary
-            )
-        } else {
-            Text(
-                text = text,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.onPrimary
-            )
-        }
-    }
 }
 
 @Composable
@@ -947,7 +862,7 @@ private fun AuthBannerCard(
     val colorScheme = MaterialTheme.colorScheme
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AnlaRadius.Md),
         colors = CardDefaults.cardColors(
             containerColor = if (isError) colorScheme.errorContainer else colorScheme.primaryContainer
         )
@@ -955,16 +870,14 @@ private fun AuthBannerCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleSmall,
                 color = if (isError) colorScheme.error else colorScheme.onPrimaryContainer
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = message,
-                fontSize = 13.sp,
-                color = if (isError) colorScheme.onErrorContainer else colorScheme.onPrimaryContainer,
-                lineHeight = 19.sp
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isError) colorScheme.onErrorContainer else colorScheme.onPrimaryContainer
             )
         }
     }
@@ -973,7 +886,7 @@ private fun AuthBannerCard(
 @Composable
 private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = MaterialTheme.colorScheme.primary,
-    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+    unfocusedBorderColor = AnlaThemeTokens.colors.subtleBorder,
     focusedTextColor = MaterialTheme.colorScheme.onSurface,
     unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
     disabledTextColor = MaterialTheme.colorScheme.onSurfaceVariant,

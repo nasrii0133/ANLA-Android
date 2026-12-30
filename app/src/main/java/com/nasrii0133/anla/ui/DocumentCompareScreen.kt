@@ -10,17 +10,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -32,15 +33,26 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonResult
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
+import com.nasrii0133.anla.ui.components.AnlaBadgeTone
+import com.nasrii0133.anla.ui.components.AnlaErrorState
+import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
+import com.nasrii0133.anla.ui.components.AnlaSecondaryButton
+import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.components.AnlaStatusBadge
+import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
+import com.nasrii0133.anla.ui.components.AnlaTopBar
+import com.nasrii0133.anla.ui.theme.AnlaRadius
+import com.nasrii0133.anla.ui.theme.AnlaThemeTokens
 
 @Composable
 fun DocumentCompareScreen(
@@ -80,58 +92,21 @@ fun DocumentCompareScreen(
         containerColor = colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            Surface(
-                color = colorScheme.surface,
-                shadowElevation = 2.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 36.dp, bottom = 10.dp, start = 12.dp, end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onBack,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "← Geri",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.tertiary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "İki Belgeyi Karşılaştır",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Farklılıkları, tarihleri ve ücret değişikliklerini gör",
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            AnlaTopBar(
+                title = "İki Belgeyi Karşılaştır",
+                subtitle = "Farklılıkları, tarihleri ve ücret değişikliklerini gör",
+                onBack = onBack
+            )
         }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = AnlaSpacing.Lg, vertical = AnlaSpacing.Md),
+            verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
             CompareSlotCard(
                 slotLabel = "Belge 1",
@@ -153,7 +128,7 @@ fun DocumentCompareScreen(
             val remainingDocs = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(AnlaRadius.Md),
                 color = colorScheme.primaryContainer
             ) {
                 Row(
@@ -169,33 +144,30 @@ fun DocumentCompareScreen(
                             !entitlementState.hasVerifiedQuota -> "Kota sunucudan doğrulanamadı"
                             else -> "Tarama hakkın: $remainingDocs / $maxDocs belge"
                         },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
                         color = colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f)
                     )
                     if (!entitlementState.hasVerifiedQuota && onRetryQuota != null) {
                         TextButton(
                             onClick = onRetryQuota,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text(
                                 text = "Tekrar Dene",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.primary
                             )
                         }
                     } else {
                         TextButton(
                             onClick = onOpenPremium,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text(
                                 text = "Planlar",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.primary
                             )
                         }
                     }
@@ -203,255 +175,117 @@ fun DocumentCompareScreen(
             }
 
             if (!quotaNotice.isNullOrBlank()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = colorScheme.errorContainer)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Ücretsiz Belge Kotası Doldu",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.error
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = quotaNotice,
-                            fontSize = 13.sp,
-                            color = colorScheme.onErrorContainer,
-                            lineHeight = 19.sp
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        TextButton(
-                            onClick = onOpenPremium,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "Premium Planı İncele",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.error
-                            )
-                        }
-                    }
-                }
+                AnlaErrorState(
+                    title = "Ücretsiz Belge Kotası Doldu",
+                    message = quotaNotice,
+                    actionLabel = "Premium Planı İncele",
+                    onAction = onOpenPremium
+                )
             }
 
             if (!cameraNotice.isNullOrBlank()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.45f))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Kamera Bilgilendirmesi",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onBackground
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = cameraNotice,
-                            fontSize = 13.sp,
-                            color = colorScheme.onSurface,
-                            lineHeight = 19.sp
-                        )
-                    }
+                AnlaSurfaceCard {
+                    Text(
+                        text = "Kamera Bilgilendirmesi",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colorScheme.onBackground
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = cameraNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurface
+                    )
                 }
             }
 
             if (doc1.text.isBlank() || doc2.text.isBlank()) {
                 Text(
-                    text = "Karşılaştırmayı başlatmak için her iki belgeyi de tarayın veya galeriden seçin.",
-                    fontSize = 13.sp,
-                    color = colorScheme.onSurfaceVariant,
-                    lineHeight = 18.sp
+                    text = "Karşılaştırmayı başlatmak için her iki belgeyi de tarayın veya galeriden/dosyalardan seçin.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant
                 )
             }
 
-            Button(
-                onClick = onCompare,
+            AnlaPrimaryButton(
+                text = "Belgeleri Karşılaştır",
+                loadingText = "Belgeler karşılaştırılıyor…",
+                isLoading = isComparing,
                 enabled = canCompare,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(55.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colorScheme.primary,
-                    contentColor = colorScheme.onPrimary,
-                    disabledContainerColor = colorScheme.primary.copy(alpha = 0.45f),
-                    disabledContentColor = colorScheme.onPrimary
-                )
-            ) {
-                if (isComparing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = colorScheme.onPrimary,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Belgeler karşılaştırılıyor...",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onPrimary
-                    )
-                } else {
-                    Text(
-                        text = "Belgeleri Karşılaştır",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onPrimary
-                    )
-                }
-            }
+                onClick = onCompare,
+                leadingIcon = Icons.AutoMirrored.Outlined.CompareArrows,
+                pill = true
+            )
 
             if (!comparisonError.isNullOrBlank()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = colorScheme.errorContainer)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Karşılaştırma Tamamlanamadı",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.error
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = comparisonError,
-                            fontSize = 14.sp,
-                            color = colorScheme.onErrorContainer,
-                            lineHeight = 20.sp
-                        )
-                    }
-                }
+                AnlaErrorState(
+                    title = "Karşılaştırma Tamamlanamadı",
+                    message = comparisonError
+                )
             }
 
             comparisonResult?.let { result ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                AnlaSurfaceCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)) {
                         Text(
                             text = "Karşılaştırma Sonucu",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onBackground
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colorScheme.onBackground,
+                            modifier = Modifier.semantics { heading() }
                         )
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = "Genel Karşılaştırma Özeti",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.tertiary
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colorScheme.primary
                             )
                             Text(
                                 text = result.generalSummary,
-                                fontSize = 14.sp,
-                                color = colorScheme.onSurface,
-                                lineHeight = 21.sp
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colorScheme.onSurface
                             )
                         }
 
-                        ComparisonListSection(
-                            title = "Ortak Noktalar",
-                            items = result.commonPoints
-                        )
-                        ComparisonListSection(
-                            title = "Farklılıklar",
-                            items = result.differences
-                        )
-                        ComparisonListSection(
-                            title = "Değişen Tarihler",
-                            items = result.changedDates
-                        )
-                        ComparisonListSection(
-                            title = "Değişen Ücretler ve Tutarlar",
-                            items = result.changedAmounts
-                        )
-                        ComparisonListSection(
-                            title = "Farklı Yükümlülükler",
-                            items = result.differentObligations
-                        )
-                        ComparisonListSection(
-                            title = "Kullanıcı Açısından Dikkat Edilmesi Gereken Noktalar",
-                            items = result.attentionPoints
-                        )
+                        ComparisonListSection(title = "Ortak Noktalar", items = result.commonPoints)
+                        ComparisonListSection(title = "Farklılıklar", items = result.differences)
+                        ComparisonListSection(title = "Değişen Tarihler", items = result.changedDates)
+                        ComparisonListSection(title = "Değişen Ücretler ve Tutarlar", items = result.changedAmounts)
+                        ComparisonListSection(title = "Farklı Yükümlülükler", items = result.differentObligations)
+                        ComparisonListSection(title = "Kullanıcı Açısından Dikkat Edilmesi Gereken Noktalar", items = result.attentionPoints)
 
                         if (!result.notice.isNullOrBlank()) {
                             Text(
                                 text = result.notice,
-                                fontSize = 12.sp,
-                                color = colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant
                             )
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
                         ) {
-                            OutlinedButton(
+                            AnlaSecondaryButton(
+                                text = if (isExportingPdf) "Hazırlanıyor…" else "PDF Olarak Kaydet",
                                 onClick = { onSavePdf(result) },
                                 enabled = !isExportingPdf,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, colorScheme.outline),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = colorScheme.surface,
-                                    contentColor = colorScheme.onBackground
-                                )
-                            ) {
-                                Text(
-                                    text = if (isExportingPdf) "Hazırlanıyor..." else "PDF Olarak Kaydet",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                                leadingIcon = Icons.Outlined.PictureAsPdf,
+                                modifier = Modifier.weight(1f)
+                            )
 
-                            OutlinedButton(
+                            AnlaSecondaryButton(
+                                text = "Tamamını Kopyala",
                                 onClick = { onCopyAll(result) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, colorScheme.outline),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = colorScheme.surface,
-                                    contentColor = colorScheme.onBackground
-                                )
-                            ) {
-                                Text(
-                                    text = "Tamamını Kopyala",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                                leadingIcon = Icons.Outlined.ContentCopy,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
         }
     }
 }
@@ -465,138 +299,128 @@ private fun CompareSlotCard(
     onPickFile: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (slot.text.isNotBlank()) colorScheme.primary.copy(alpha = 0.65f)
-            else colorScheme.outline.copy(alpha = 0.35f)
-        )
+    AnlaSurfaceCard(
+        borderColor = if (slot.text.isNotBlank()) colorScheme.primary.copy(alpha = 0.6f) else ext.subtleBorder,
+        contentPadding = PaddingValues(AnlaSpacing.Md)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (slot.name.isNotBlank()) "$slotLabel • ${slot.name}" else slotLabel,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                val badgeText = when {
-                    slot.isProcessingOcr -> "Okunuyor..."
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (slot.name.isNotBlank()) "$slotLabel • ${slot.name}" else slotLabel,
+                style = MaterialTheme.typography.titleSmall,
+                color = colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
+            AnlaStatusBadge(
+                text = when {
+                    slot.isProcessingOcr -> "Okunuyor…"
                     slot.text.isNotBlank() -> "Hazır (${slot.text.length} krk)"
                     else -> "Seçilmedi"
+                },
+                tone = when {
+                    slot.isProcessingOcr -> AnlaBadgeTone.WARNING
+                    slot.text.isNotBlank() -> AnlaBadgeTone.SUCCESS
+                    else -> AnlaBadgeTone.NEUTRAL
                 }
-                Text(
-                    text = badgeText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (slot.text.isNotBlank()) colorScheme.tertiary else colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (slot.status.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = slot.status,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (slot.text.isBlank() && !slot.isProcessingOcr) colorScheme.error else colorScheme.primary
+            )
+        }
+
+        if (slot.text.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = slot.text.replace('\n', ' ').take(140) +
+                    if (slot.text.length > 140) "..." else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+        ) {
+            Button(
+                onClick = onScan,
+                enabled = !slot.isProcessingOcr,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(AnlaRadius.Sm),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorScheme.secondary,
+                    contentColor = colorScheme.onSecondary
                 )
-            }
-
-            if (slot.status.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = slot.status,
-                    fontSize = 12.sp,
-                    color = if (slot.text.isBlank() && !slot.isProcessingOcr) colorScheme.error else colorScheme.tertiary
-                )
-            }
-
-            if (slot.text.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = slot.text.replace('\n', ' ').take(140) +
-                        if (slot.text.length > 140) "..." else "",
-                    fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 17.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(
-                    onClick = onScan,
-                    enabled = !slot.isProcessingOcr,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colorScheme.secondary,
-                        contentColor = colorScheme.onSecondary
-                    )
-                ) {
-                    Text(
-                        text = "Kamera",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    text = "Kamera",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
 
-                OutlinedButton(
-                    onClick = onPickGallery,
-                    enabled = !slot.isProcessingOcr,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = colorScheme.surface,
-                        contentColor = colorScheme.onBackground
-                    )
-                ) {
-                    Text(
-                        text = "Galeri",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                }
+            OutlinedButton(
+                onClick = onPickGallery,
+                enabled = !slot.isProcessingOcr,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(AnlaRadius.Sm),
+                border = BorderStroke(1.dp, ext.subtleBorder),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colorScheme.surface,
+                    contentColor = colorScheme.onBackground
+                )
+            ) {
+                Text(
+                    text = "Galeri",
+                    style = MaterialTheme.typography.labelMedium,
+                    textAlign = TextAlign.Center
+                )
+            }
 
-                OutlinedButton(
-                    onClick = onPickFile,
-                    enabled = !slot.isProcessingOcr,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = colorScheme.surface,
-                        contentColor = colorScheme.onBackground
-                    )
-                ) {
-                    Text(
-                        text = "Dosyalar",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                }
+            OutlinedButton(
+                onClick = onPickFile,
+                enabled = !slot.isProcessingOcr,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(AnlaRadius.Sm),
+                border = BorderStroke(1.dp, ext.subtleBorder),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colorScheme.surface,
+                    contentColor = colorScheme.onBackground
+                )
+            ) {
+                Text(
+                    text = "Dosyalar",
+                    style = MaterialTheme.typography.labelMedium,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }
@@ -611,24 +435,21 @@ private fun ComparisonListSection(
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = colorScheme.tertiary
+            style = MaterialTheme.typography.titleSmall,
+            color = colorScheme.primary
         )
         if (items.isEmpty()) {
             Text(
                 text = "Belgelerde bu başlıkta tespit edilen bir kayıt bulunmadı.",
-                fontSize = 13.sp,
-                color = colorScheme.onSurfaceVariant,
-                lineHeight = 19.sp
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant
             )
         } else {
             items.forEach { item ->
                 Text(
                     text = "• $item",
-                    fontSize = 14.sp,
-                    color = colorScheme.onSurface,
-                    lineHeight = 20.sp
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurface
                 )
             }
         }

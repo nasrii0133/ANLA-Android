@@ -1,0 +1,146 @@
+package com.nasrii0133.anla.ui
+
+import androidx.compose.ui.graphics.Color
+import com.nasrii0133.anla.subscription.SubscriptionCatalog
+import com.nasrii0133.anla.ui.theme.AnlaDarkColorScheme
+import com.nasrii0133.anla.ui.theme.AnlaDarkExtendedColors
+import com.nasrii0133.anla.ui.theme.AnlaLightColorScheme
+import com.nasrii0133.anla.ui.theme.AnlaLightExtendedColors
+import com.nasrii0133.anla.ui.theme.AnlaShapes
+import com.nasrii0133.anla.ui.theme.Typography
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/**
+ * ANLA Premium UI/UX Modernization — Tasarım sistemi, WCAG 2.1 AA genişletilmiş kontrast,
+ * TR/EN çeviri eşliği ve mimari bütünlük birim testleri.
+ */
+class DesignSystemAndModernizationUnitTest {
+
+    private fun locateRepoRoot(): File {
+        var cursor: File? = File(System.getProperty("user.dir") ?: ".")
+        repeat(6) {
+            val dir = cursor ?: return@repeat
+            if (File(dir, "settings.gradle.kts").exists() && File(dir, "app/build.gradle.kts").exists()) {
+                return dir
+            }
+            cursor = dir.parentFile
+        }
+        throw IllegalStateException("ANLA repository root bulunamadı")
+    }
+
+    private fun relativeLuminance(color: Color): Double {
+        fun channel(c: Float): Double {
+            val v = c.toDouble()
+            return if (v <= 0.03928) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
+    }
+
+    private fun contrastRatio(fg: Color, bg: Color): Double {
+        val l1 = relativeLuminance(fg)
+        val l2 = relativeLuminance(bg)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    @Test
+    fun extendedSemanticColors_meetWcagAaNormalTextContrastInLightAndDark() {
+        val pairs = listOf(
+            "Light heroOnBg/heroBg" to (AnlaLightExtendedColors.onHeroBackground to AnlaLightExtendedColors.heroBackground),
+            "Light heroMuted/heroBg" to (AnlaLightExtendedColors.heroMuted to AnlaLightExtendedColors.heroBackground),
+            "Light onGold/gold" to (AnlaLightExtendedColors.onGoldAccent to AnlaLightExtendedColors.goldAccent),
+            "Light success/surface" to (AnlaLightExtendedColors.success to AnlaLightColorScheme.surface),
+            "Light onSuccessContainer/successContainer" to (AnlaLightExtendedColors.onSuccessContainer to AnlaLightExtendedColors.successContainer),
+            "Light warning/surface" to (AnlaLightExtendedColors.warning to AnlaLightColorScheme.surface),
+            "Light onWarningContainer/warningContainer" to (AnlaLightExtendedColors.onWarningContainer to AnlaLightExtendedColors.warningContainer),
+            "Light proAccent/surface" to (AnlaLightExtendedColors.proAccent to AnlaLightColorScheme.surface),
+            "Light onProContainer/proContainer" to (AnlaLightExtendedColors.onProContainer to AnlaLightExtendedColors.proContainer),
+            "Light onBackground/selectedCard" to (AnlaLightColorScheme.onBackground to AnlaLightExtendedColors.selectedCardContainer),
+            "Light primary/selectedCard" to (AnlaLightColorScheme.primary to AnlaLightExtendedColors.selectedCardContainer),
+
+            "Dark heroOnBg/heroBg" to (AnlaDarkExtendedColors.onHeroBackground to AnlaDarkExtendedColors.heroBackground),
+            "Dark heroMuted/heroBg" to (AnlaDarkExtendedColors.heroMuted to AnlaDarkExtendedColors.heroBackground),
+            "Dark onGold/gold" to (AnlaDarkExtendedColors.onGoldAccent to AnlaDarkExtendedColors.goldAccent),
+            "Dark success/surface" to (AnlaDarkExtendedColors.success to AnlaDarkColorScheme.surface),
+            "Dark onSuccessContainer/successContainer" to (AnlaDarkExtendedColors.onSuccessContainer to AnlaDarkExtendedColors.successContainer),
+            "Dark warning/surface" to (AnlaDarkExtendedColors.warning to AnlaDarkColorScheme.surface),
+            "Dark onWarningContainer/warningContainer" to (AnlaDarkExtendedColors.onWarningContainer to AnlaDarkExtendedColors.warningContainer),
+            "Dark proAccent/surface" to (AnlaDarkExtendedColors.proAccent to AnlaDarkColorScheme.surface),
+            "Dark onProContainer/proContainer" to (AnlaDarkExtendedColors.onProContainer to AnlaDarkExtendedColors.proContainer),
+            "Dark onBackground/selectedCard" to (AnlaDarkColorScheme.onBackground to AnlaDarkExtendedColors.selectedCardContainer),
+            "Dark primary/selectedCard" to (AnlaDarkColorScheme.primary to AnlaDarkExtendedColors.selectedCardContainer)
+        )
+
+        pairs.forEach { (label, pair) ->
+            val ratio = contrastRatio(pair.first, pair.second)
+            assertTrue(
+                "$label WCAG AA 4.5:1 hedefini karşılamıyor (gerçek: ${"%.2f".format(ratio)}:1)",
+                ratio >= 4.5
+            )
+        }
+    }
+
+    @Test
+    fun typographyAndShapes_defineCompleteNonDefaultHierarchy() {
+        assertTrue(Typography.displaySmall.fontSize > Typography.headlineLarge.fontSize)
+        assertTrue(Typography.headlineLarge.fontSize > Typography.headlineMedium.fontSize)
+        assertTrue(Typography.headlineMedium.fontSize > Typography.titleLarge.fontSize)
+        assertTrue(Typography.titleLarge.fontSize > Typography.bodyLarge.fontSize)
+        assertTrue(Typography.bodyLarge.fontSize > Typography.bodySmall.fontSize)
+        assertNotEquals(AnlaShapes.small, AnlaShapes.large)
+    }
+
+    @Test
+    fun turkishStringResources_areValidCompleteAndPreserveExistingLanguageScope() {
+        val root = locateRepoRoot()
+        val trFile = File(root, "app/src/main/res/values/strings.xml")
+        assertTrue("values/strings.xml mevcut olmalı", trFile.exists())
+
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(trFile)
+        val nodes = doc.getElementsByTagName("string")
+        val keys = linkedMapOf<String, String>()
+        for (i in 0 until nodes.length) {
+            val node = nodes.item(i)
+            val key = node.attributes.getNamedItem("name").nodeValue
+            val value = node.textContent.trim()
+            keys[key] = value
+        }
+
+        assertTrue("En az 140 yerelleştirilmiş string kaynağı bulunmalı", keys.size >= 140)
+        assertTrue("Boş metin kaynağı olmamalı", keys.values.none { it.isEmpty() })
+        assertTrue("Yeni Premium hero başlığı tanımlı olmalı", keys.containsKey("premium_hero_title"))
+        assertTrue("Ücretsiz devam et kaynağı tanımlı olmalı", keys.containsKey("premium_continue_free"))
+        assertTrue(
+            "Mevcut dil kapsamı dışında kısmi values-en karışık dil üretmemeli",
+            !File(root, "app/src/main/res/values-en/strings.xml").exists()
+        )
+    }
+
+    @Test
+    fun modernizedScreens_useUnifiedTopBarInsteadOfHardcodedTopPaddingAndPreserveBillingCatalog() {
+        val root = locateRepoRoot()
+        val chatScreen = File(root, "app/src/main/java/com/nasrii0133/anla/ui/DocumentChatScreen.kt").readText()
+        val compareScreen = File(root, "app/src/main/java/com/nasrii0133/anla/ui/DocumentCompareScreen.kt").readText()
+
+        assertTrue("DocumentChatScreen AnlaTopBar kullanmalı", chatScreen.contains("AnlaTopBar("))
+        assertFalse("DocumentChatScreen hardcoded top=36.dp kullanmamalı", chatScreen.contains("top = 36.dp"))
+        assertTrue("DocumentCompareScreen AnlaTopBar kullanmalı", compareScreen.contains("AnlaTopBar("))
+        assertFalse("DocumentCompareScreen hardcoded top=36.dp kullanmamalı", compareScreen.contains("top = 36.dp"))
+
+        // Resmi Billing politikası ve ürün kimlikleri değiştirilmemeli
+        assertEquals("anla_plus", SubscriptionCatalog.PRODUCT_ID_PLUS)
+        assertEquals("anla_pro", SubscriptionCatalog.PRODUCT_ID_PRO)
+        assertEquals(5, SubscriptionCatalog.FREE_DOCUMENT_LIMIT)
+        assertEquals(100, SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT)
+        assertEquals("39,99 TL/ay", SubscriptionCatalog.PLANNED_PLUS_PRICE_LABEL_TRY)
+        assertEquals("79,99 TL/ay", SubscriptionCatalog.PLANNED_PRO_PRICE_LABEL_TRY)
+    }
+}

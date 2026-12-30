@@ -52,8 +52,8 @@ class MainActivity : ComponentActivity() {
                 darkScrim = AndroidColor.TRANSPARENT
             ),
             navigationBarStyle = SystemBarStyle.auto(
-                lightScrim = AndroidColor.argb(0xE6, 0xF5, 0xF8, 0xFA),
-                darkScrim = AndroidColor.argb(0xCC, 0x0E, 0x17, 0x26)
+                lightScrim = AndroidColor.argb(0xE6, 0xF6, 0xF9, 0xF8),
+                darkScrim = AndroidColor.argb(0xCC, 0x0B, 0x13, 0x12)
             )
         )
         setContent {
@@ -91,11 +91,11 @@ private fun AnlaApplicationHost(
                 )
             }
             val navStyle = if (darkTheme) {
-                SystemBarStyle.dark(AndroidColor.argb(0xCC, 0x0E, 0x17, 0x26))
+                SystemBarStyle.dark(AndroidColor.argb(0xCC, 0x0B, 0x13, 0x12))
             } else {
                 SystemBarStyle.light(
-                    scrim = AndroidColor.argb(0xE6, 0xF5, 0xF8, 0xFA),
-                    darkScrim = AndroidColor.argb(0xCC, 0x0E, 0x17, 0x26)
+                    scrim = AndroidColor.argb(0xE6, 0xF6, 0xF9, 0xF8),
+                    darkScrim = AndroidColor.argb(0xCC, 0x0B, 0x13, 0x12)
                 )
             }
             activity.enableEdgeToEdge(

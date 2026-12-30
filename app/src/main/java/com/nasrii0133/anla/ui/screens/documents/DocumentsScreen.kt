@@ -31,7 +31,6 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,7 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,17 +57,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.document.DocumentType
 import com.nasrii0133.anla.history.DocumentHistoryItem
 import com.nasrii0133.anla.history.HistoryDocumentFilter
 import com.nasrii0133.anla.history.HistoryUiState
-import com.nasrii0133.anla.ui.components.AnlaCorners
+import com.nasrii0133.anla.ui.components.AnlaBadgeTone
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
+import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
 import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.components.AnlaStatusBadge
+import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
+import com.nasrii0133.anla.ui.theme.AnlaRadius
+import com.nasrii0133.anla.ui.theme.AnlaThemeTokens
 import com.nasrii0133.anla.viewmodel.AnalysisUiState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -94,6 +97,7 @@ fun DocumentsScreen(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
 
     // Tek belge silme onay penceresi
     historyState.pendingDeleteItem?.let { pending ->
@@ -102,13 +106,13 @@ fun DocumentsScreen(
             title = {
                 Text(
                     text = stringResource(R.string.documents_delete_dialog_title),
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.titleMedium
                 )
             },
             text = {
                 Text(
                     text = stringResource(R.string.documents_delete_dialog_message, pending.displayName),
-                    lineHeight = 20.sp
+                    style = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
@@ -141,13 +145,13 @@ fun DocumentsScreen(
             title = {
                 Text(
                     text = stringResource(R.string.documents_clear_all_dialog_title),
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.titleMedium
                 )
             },
             text = {
                 Text(
                     text = stringResource(R.string.documents_clear_all_dialog_message),
-                    lineHeight = 20.sp
+                    style = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
@@ -194,8 +198,7 @@ fun DocumentsScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.documents_title),
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.headlineMedium,
                         color = colorScheme.onBackground,
                         modifier = Modifier.semantics { heading() }
                     )
@@ -205,7 +208,7 @@ fun DocumentsScreen(
                         } else {
                             stringResource(R.string.documents_subtitle)
                         },
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )
                     Text(
@@ -214,7 +217,7 @@ fun DocumentsScreen(
                         } else {
                             stringResource(R.string.documents_account_scope_note)
                         },
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                     )
                 }
@@ -230,15 +233,14 @@ fun DocumentsScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.documents_clear_all_action),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }
             }
         }
 
-        // 2. Aktif oturumda henüz açık olan belgeye hızlı dönüş
+        // 2. Aktif oturumda açık olan belgeye hızlı dönüş
         if (analysisState.recognizedText.isNotBlank()) {
             item(key = "active_session_card") {
                 DocumentSessionCard(
@@ -251,7 +253,7 @@ fun DocumentsScreen(
             }
         }
 
-        // 3. Arama ve belge türü filtreleri (kayıt varken veya aktif filtre/sorgu varken göster)
+        // 3. Arama ve belge türü filtreleri
         if (historyState.totalCountForOwner > 0 || historyState.hasActiveFilterOrQuery) {
             item(key = "search_bar") {
                 OutlinedTextField(
@@ -261,11 +263,11 @@ fun DocumentsScreen(
                         .fillMaxWidth()
                         .testTag("documents_search_field"),
                     singleLine = true,
-                    shape = RoundedCornerShape(AnlaCorners.Md),
+                    shape = RoundedCornerShape(AnlaRadius.Pill),
                     placeholder = {
                         Text(
                             text = stringResource(R.string.documents_search_placeholder),
-                            fontSize = 14.sp
+                            style = MaterialTheme.typography.bodyMedium
                         )
                     },
                     leadingIcon = {
@@ -288,7 +290,13 @@ fun DocumentsScreen(
                                 )
                             }
                         }
-                    }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colorScheme.primary,
+                        unfocusedBorderColor = ext.subtleBorder,
+                        focusedContainerColor = colorScheme.surface,
+                        unfocusedContainerColor = colorScheme.surface
+                    )
                 )
             }
 
@@ -305,16 +313,25 @@ fun DocumentsScreen(
                             selected = selected,
                             onClick = { onSelectFilter(filter) },
                             modifier = Modifier.testTag("documents_filter_${filter.name.lowercase()}"),
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
                             label = {
                                 Text(
                                     text = filterLabel(filter),
-                                    fontSize = 13.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colorScheme.primaryContainer,
-                                selectedLabelColor = colorScheme.onPrimaryContainer
+                                selectedContainerColor = colorScheme.primary,
+                                selectedLabelColor = colorScheme.onPrimary,
+                                containerColor = colorScheme.surface,
+                                labelColor = colorScheme.onSurfaceVariant
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = ext.subtleBorder,
+                                selectedBorderColor = colorScheme.primary
                             )
                         )
                     }
@@ -322,7 +339,7 @@ fun DocumentsScreen(
             }
         }
 
-        // 4. İçerik durumu: Yükleniyor / Hata / Boş geçmiş / Arama sonucu yok / Liste
+        // 4. İçerik durumu
         when {
             historyState.isLoading -> {
                 item(key = "loading_state") {
@@ -391,6 +408,7 @@ fun DocumentHistoryCard(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
     val formattedDate = remember(item.updatedAt) {
         formatHistoryTimestamp(item.updatedAt)
     }
@@ -401,9 +419,9 @@ fun DocumentHistoryCard(
             .fillMaxWidth()
             .testTag("history_card_${item.id}")
             .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(AnlaCorners.Md),
+        shape = RoundedCornerShape(AnlaRadius.Lg),
         colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.25f))
+        border = BorderStroke(1.dp, ext.subtleBorder)
     ) {
         Column(
             modifier = Modifier
@@ -418,14 +436,14 @@ fun DocumentHistoryCard(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(AnlaCorners.Sm))
+                        .clip(RoundedCornerShape(AnlaRadius.Sm))
                         .background(colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = documentTypeIcon(item.documentType),
                         contentDescription = null,
-                        tint = colorScheme.primary
+                        tint = colorScheme.onPrimaryContainer
                     )
                 }
 
@@ -437,15 +455,14 @@ fun DocumentHistoryCard(
                 ) {
                     Text(
                         text = item.displayName,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall,
                         color = colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${item.formattedTypeSummary} • $formattedDate",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -470,40 +487,23 @@ fun DocumentHistoryCard(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Xs),
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (item.isAiAnalysis) {
-                        colorScheme.secondaryContainer
+                AnlaStatusBadge(
+                    text = if (item.isAiAnalysis) {
+                        stringResource(R.string.documents_badge_ai)
                     } else {
-                        colorScheme.primaryContainer
-                    }
-                ) {
-                    Text(
-                        text = if (item.isAiAnalysis) {
-                            stringResource(R.string.documents_badge_ai)
-                        } else {
-                            stringResource(R.string.documents_badge_quick)
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (item.isAiAnalysis) {
-                            colorScheme.onSecondaryContainer
-                        } else {
-                            colorScheme.onPrimaryContainer
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
+                        stringResource(R.string.documents_badge_quick)
+                    },
+                    tone = if (item.isAiAnalysis) AnlaBadgeTone.PRO else AnlaBadgeTone.BRAND
+                )
 
                 if (item.documentTopic.isNotBlank()) {
                     Text(
                         text = item.documentTopic,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colorScheme.tertiary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -513,9 +513,8 @@ fun DocumentHistoryCard(
             if (item.previewText.isNotBlank()) {
                 Text(
                     text = item.previewText,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onSurface,
-                    lineHeight = 19.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -533,90 +532,58 @@ fun DocumentSessionCard(
     onOpen: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(AnlaCorners.Md),
-        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.4f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(AnlaSpacing.Lg),
-            verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = colorScheme.secondaryContainer
-            ) {
-                Text(
-                    text = badgeLabel,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
+    AnlaSurfaceCard(borderColor = colorScheme.primary.copy(alpha = 0.45f)) {
+        AnlaStatusBadge(text = badgeLabel, tone = AnlaBadgeTone.BRAND)
+        Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(AnlaCorners.Sm))
-                        .background(colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = colorScheme.primary
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(AnlaSpacing.Md))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = typeLabel,
-                        fontSize = 12.sp,
-                        color = colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Text(
-                text = note,
-                fontSize = 12.sp,
-                color = colorScheme.onSurfaceVariant,
-                lineHeight = 17.sp
-            )
-
-            Button(
-                onClick = onOpen,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-                shape = RoundedCornerShape(AnlaCorners.Sm),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colorScheme.primary,
-                    contentColor = colorScheme.onPrimary
-                )
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(AnlaRadius.Sm))
+                    .background(colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
+                Icon(
+                    imageVector = Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = colorScheme.onPrimaryContainer
+                )
+            }
+
+            Spacer(modifier = Modifier.width(AnlaSpacing.Md))
+
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.action_view_analysis),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = typeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+        Text(
+            text = note,
+            style = MaterialTheme.typography.bodySmall,
+            color = colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+
+        AnlaPrimaryButton(
+            text = stringResource(R.string.action_view_analysis),
+            onClick = onOpen,
+            pill = true
+        )
     }
 }
 
