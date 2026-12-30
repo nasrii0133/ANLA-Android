@@ -66,6 +66,7 @@ fun AnlaAppNavRoot(
 
     val quotaState by viewModel.quotaState.collectAsStateWithLifecycle()
     val entitlementQuotaState by viewModel.entitlementQuotaState.collectAsStateWithLifecycle()
+    val billingUiState by viewModel.billingUiState.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentAuthUser.collectAsStateWithLifecycle()
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
@@ -500,6 +501,24 @@ fun AnlaAppNavRoot(
                 PremiumPlanScreen(
                     quotaState = quotaState,
                     entitlementState = entitlementQuotaState,
+                    billingState = billingUiState,
+                    isSignedIn = currentUser != null,
+                    onLoadCatalog = { viewModel.loadSubscriptionCatalog() },
+                    onPurchasePlan = { tier -> viewModel.purchaseSubscription(context, tier) },
+                    onRestorePurchases = { viewModel.restoreSubscriptions(userInitiated = true) },
+                    onManageSubscriptions = {
+                        openExternalUrl(
+                            context = context,
+                            url = viewModel.getSubscriptionManagementUrl(),
+                            fallbackError = "Google Play abonelik yönetim ekranı açılamadı.",
+                            onError = { viewModel.emitFeedback(it) }
+                        )
+                    },
+                    onOpenSignIn = {
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.LOGIN)
+                    },
+                    onClearBillingFeedback = { viewModel.clearBillingFeedback() },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -633,12 +652,26 @@ private fun openExternalPrivacyPolicy(
     context: Context,
     onError: (String) -> Unit
 ) {
+    openExternalUrl(
+        context = context,
+        url = ANLA_PRIVACY_POLICY_URL,
+        fallbackError = "Gizlilik politikası bağlantısı açılamadı.",
+        onError = onError
+    )
+}
+
+private fun openExternalUrl(
+    context: Context,
+    url: String,
+    fallbackError: String,
+    onError: (String) -> Unit
+) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW, ANLA_PRIVACY_POLICY_URL.toUri())
+        val intent = Intent(Intent.ACTION_VIEW, url.toUri())
         context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
-        onError("Cihazda gizlilik politikasını açabilecek bir tarayıcı bulunamadı.")
+        onError("Cihazda bağlantıyı açabilecek bir tarayıcı veya Google Play uygulaması bulunamadı.")
     } catch (_: Exception) {
-        onError("Gizlilik politikası bağlantısı açılamadı.")
+        onError(fallbackError)
     }
 }

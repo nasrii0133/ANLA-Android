@@ -3,6 +3,23 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { deleteApp, getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, Firestore } from "firebase-admin/firestore";
 import {
+  GooglePlaySubscriptionV2Result,
+  PlaySubscriptionsApiClient
+} from "../src/billing/googlePlayDeveloperApiClient";
+import {
+  ANLA_ANDROID_PACKAGE_NAME,
+  ANLA_PRODUCT_ID_PLUS
+} from "../src/billing/playSubscriptionMapper";
+import {
+  FirestoreBillingVerificationStore,
+  PurchaseVerificationService
+} from "../src/billing/purchaseVerificationService";
+import {
+  FirestoreRtdnEventStore,
+  PLAY_RTDN_SUBSCRIPTION_TYPES,
+  PlayRtdnProcessor
+} from "../src/billing/rtdnProcessor";
+import {
   CostGuardConfig,
   DEFAULT_COST_GUARD_CONFIG
 } from "../src/config/costGuardConfig";
@@ -612,5 +629,183 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
     );
     assert.equal(feat1Again.status, 200);
     assert.equal((feat1Again.body.result as Record<string, unknown>).status, "ALREADY_USED");
+  });
+
+  it("FAZ 6 Firestore & Functions Emulator: atomik satın alma doğrulama, çapraz hesap replay reddi, eşzamanlı doğrulama, RTDN iptal ve FREE kota koruma", async () => {
+    const now = Date.now();
+    const cfg = makeConfig();
+    const billingStore = new FirestoreBillingVerificationStore(db, cfg);
+    const rtdnStore = new FirestoreRtdnEventStore(db);
+    const resStore = new FirestoreReservationStore(db, cfg);
+
+    // 1) Mevcut FREE kullanıcı 2 belge taramış olsun (3/5 kalan)
+    const uidOwner = `emu_bill_owner_${now}`;
+    const uidAttacker = `emu_bill_attacker_${now}`;
+    for (let i = 1; i <= 2; i++) {
+      await resStore.registerDocumentScanAtomically({
+        uid: uidOwner,
+        operationId: `op_emu_free_seed_${i}_${now}`,
+        requestFingerprint: `${i}`.repeat(64),
+        documentFingerprint: `${i + 4}`.repeat(64),
+        sourceFileHash: null,
+        extractionFeature: "ocrExtraction",
+        nowMs: now
+      });
+    }
+    const beforeUpgrade = await resStore.getQuotaSnapshot(uidOwner, now);
+    assert.equal(beforeUpgrade.consumedUniqueDocuments, 2);
+    assert.equal(beforeUpgrade.remainingUniqueDocuments, 3);
+
+    let mockSubState: GooglePlaySubscriptionV2Result = {
+      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+      acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
+      latestOrderId: `GPA.EMU.${now}`,
+      linkedPurchaseToken: null,
+      obfuscatedExternalAccountId: null,
+      isRevokedOrRefunded: false,
+      startTimeMs: now - 1000,
+      lineItems: [
+        {
+          productId: ANLA_PRODUCT_ID_PLUS,
+          expiryTimeMs: now + 30 * 86_400_000,
+          autoRenewing: true,
+          basePlanId: "monthly-standard"
+        }
+      ]
+    };
+    let ackCalls = 0;
+    const mockPlayApi: PlaySubscriptionsApiClient = {
+      providerName: "EMULATOR_MOCK_PLAY_API",
+      isConfigured: true,
+      async getSubscriptionV2() {
+        return mockSubState;
+      },
+      async acknowledgeSubscription() {
+        ackCalls += 1;
+        return { acknowledged: true };
+      }
+    };
+
+    const verifySvc = new PurchaseVerificationService(billingStore, mockPlayApi, cfg, () => now);
+    const token = `emu_play_token_${now}_abcdef123456`;
+
+    // 2) Eşzamanlı 2 doğrulama isteği -> ikisi de tutarlı PLUS döner, FREE 2/5 korunur
+    const [rA, rB] = await Promise.allSettled([
+      verifySvc.verifyGooglePlayPurchase(
+        { uid: uidOwner, appCheckVerified: true },
+        {
+          operationId: `bill_emu_conc_1_${now}`,
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          productId: ANLA_PRODUCT_ID_PLUS,
+          purchaseToken: token
+        }
+      ),
+      verifySvc.verifyGooglePlayPurchase(
+        { uid: uidOwner, appCheckVerified: true },
+        {
+          operationId: `bill_emu_conc_2_${now}`,
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          productId: ANLA_PRODUCT_ID_PLUS,
+          purchaseToken: token
+        }
+      )
+    ]);
+    assert.equal(rA.status, "fulfilled");
+    assert.equal(rB.status, "fulfilled");
+    assert.ok(ackCalls >= 1);
+
+    const afterUpgrade = await resStore.getQuotaSnapshot(uidOwner, now);
+    assert.equal(afterUpgrade.planTier, "PLUS");
+    assert.equal(afterUpgrade.subscriptionStatus, "ACTIVE");
+    assert.equal(afterUpgrade.consumedUniqueDocuments, 2, "FREE kullanım sıfırlanmamalı");
+    assert.equal(afterUpgrade.remainingUniqueDocuments, 3);
+    assert.equal(afterUpgrade.plusMonthlyDocumentLimit, 100);
+
+    // 3) Farklı kullanıcı (uidAttacker) aynı token'ı kullanırsa -> PURCHASE_TOKEN_OWNERSHIP_CONFLICT
+    await assert.rejects(
+      () =>
+        verifySvc.verifyGooglePlayPurchase(
+          { uid: uidAttacker, appCheckVerified: true },
+          {
+            operationId: `bill_emu_steal_${now}`,
+            packageName: ANLA_ANDROID_PACKAGE_NAME,
+            productId: ANLA_PRODUCT_ID_PLUS,
+            purchaseToken: token
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PURCHASE_TOKEN_OWNERSHIP_CONFLICT"
+    );
+    const attackerQuota = await resStore.getQuotaSnapshot(uidAttacker, now);
+    assert.equal(attackerQuota.planTier, "FREE");
+
+    // 4) RTDN REVOKED -> kullanıcı anında FREE'ye düşer ama mevcut 2/5 FREE kullanımı korunur!
+    mockSubState = {
+      ...mockSubState,
+      subscriptionState: "SUBSCRIPTION_STATE_CANCELED",
+      isRevokedOrRefunded: true
+    };
+    const rtdnProc = new PlayRtdnProcessor(billingStore, rtdnStore, mockPlayApi, () => now + 5_000);
+    const rtdnPayload = Buffer.from(
+      JSON.stringify({
+        version: "1.0",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        eventTimeMillis: String(now + 4_000),
+        subscriptionNotification: {
+          version: "1.0",
+          notificationType: PLAY_RTDN_SUBSCRIPTION_TYPES.REVOKED,
+          purchaseToken: token,
+          subscriptionId: ANLA_PRODUCT_ID_PLUS
+        }
+      }),
+      "utf8"
+    ).toString("base64");
+    const rtdnRes = await rtdnProc.processPubSubMessage({
+      messageId: `emu_rtdn_revoke_${now}`,
+      dataBase64: rtdnPayload
+    });
+    assert.equal(rtdnRes.outcome, "PROCESSED");
+    assert.equal(rtdnRes.effectivePlan, "FREE");
+
+    const afterRevoke = await resStore.getQuotaSnapshot(uidOwner, now + 6_000);
+    assert.equal(afterRevoke.planTier, "FREE");
+    assert.equal(afterRevoke.consumedUniqueDocuments, 2, "İptal sonrası önceki FREE kullanım korunmalı");
+    assert.equal(afterRevoke.remainingUniqueDocuments, 3);
+
+    // 5a) Canlı Functions Emulator callable çapraz hesap token reddi (HTTP 403 PURCHASE_TOKEN_OWNERSHIP_CONFLICT)
+    const authUser = await createAuthEmulatorUser(`bill_call_${now}@anla.local`, "TestPass123!");
+    const callableConflict = await callFunctionsEmulator(
+      "verifyGooglePlayPurchaseGateway",
+      {
+        operationId: `bill_emu_conf_${now}`,
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PLUS,
+        purchaseToken: token
+      },
+      authUser.idToken
+    );
+    assert.equal(callableConflict.status, 403);
+    const conflictErrBody = callableConflict.body.error as Record<string, unknown>;
+    assert.equal(
+      (conflictErrBody.details as Record<string, unknown>).gatewayCode,
+      "PURCHASE_TOKEN_OWNERSHIP_CONFLICT"
+    );
+
+    // 5b) Canlı Functions Emulator callable taze token ile fail-closed kontrolü (HTTP 400 BILLING_PROVIDER_UNCONFIGURED)
+    const callableFailClosed = await callFunctionsEmulator(
+      "verifyGooglePlayPurchaseGateway",
+      {
+        operationId: `bill_emu_call_${now}`,
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PLUS,
+        purchaseToken: `emu_fresh_token_${now}_xyz987654321`
+      },
+      authUser.idToken
+    );
+    assert.equal(callableFailClosed.status, 400);
+    const errBody = callableFailClosed.body.error as Record<string, unknown>;
+    assert.equal(
+      (errBody.details as Record<string, unknown>).gatewayCode,
+      "BILLING_PROVIDER_UNCONFIGURED"
+    );
   });
 });

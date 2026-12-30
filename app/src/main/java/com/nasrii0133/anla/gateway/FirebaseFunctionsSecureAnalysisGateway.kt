@@ -250,4 +250,39 @@ class FirebaseFunctionsSecureAnalysisGateway(
             )
         }
     }
+
+    override suspend fun verifyGooglePlayPurchase(
+        request: VerifyGooglePlayPurchaseRequest
+    ): VerifyGooglePlayPurchaseResult {
+        coroutineContext.ensureActive()
+        if (request.purchaseToken.isBlank() || request.productId.isBlank() || request.packageName.isBlank()) {
+            return VerifyGooglePlayPurchaseResult.Failure(
+                operationId = request.operationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.INVALID_REQUEST,
+                    userMessage = "Satın alma doğrulama bilgileri eksik.",
+                    retryable = false
+                )
+            )
+        }
+        val payload = GatewayCallableMapper.toVerifyGooglePlayPurchaseMap(request)
+        return try {
+            val raw = transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_VERIFY_GOOGLE_PLAY_PURCHASE,
+                payload = payload,
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            GatewayCallableMapper.parseVerifyGooglePlayPurchaseResult(
+                expectedOperationId = request.operationId,
+                raw = raw
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            VerifyGooglePlayPurchaseResult.Failure(
+                operationId = request.operationId,
+                error = FirebaseFunctionsErrorMapper.map(t)
+            )
+        }
+    }
 }

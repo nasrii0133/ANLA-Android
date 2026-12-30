@@ -41,6 +41,19 @@ interface SecureAnalysisGateway {
             )
         )
     }
+
+    suspend fun verifyGooglePlayPurchase(
+        request: VerifyGooglePlayPurchaseRequest
+    ): VerifyGooglePlayPurchaseResult {
+        return VerifyGooglePlayPurchaseResult.Failure(
+            operationId = request.operationId,
+            error = GatewayError(
+                category = GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED,
+                userMessage = "Sunucu abonelik doğrulama servisi bu derlemede yapılandırılmamış.",
+                retryable = false
+            )
+        )
+    }
 }
 
 /**
@@ -123,6 +136,18 @@ class QuotaSyncingSecureAnalysisGateway(
             is ConsumeDocumentFeatureResult.Consumed -> onQuotaSnapshot(result.quotaSnapshot)
             is ConsumeDocumentFeatureResult.AlreadyUsed -> onQuotaSnapshot(result.quotaSnapshot)
             else -> Unit
+        }
+        return result
+    }
+
+    override suspend fun verifyGooglePlayPurchase(
+        request: VerifyGooglePlayPurchaseRequest
+    ): VerifyGooglePlayPurchaseResult {
+        val result = delegate.verifyGooglePlayPurchase(request)
+        when (result) {
+            is VerifyGooglePlayPurchaseResult.Verified -> onQuotaSnapshot(result.quotaSnapshot)
+            is VerifyGooglePlayPurchaseResult.Pending -> onQuotaSnapshot(result.quotaSnapshot)
+            is VerifyGooglePlayPurchaseResult.Failure -> Unit
         }
         return result
     }

@@ -205,7 +205,13 @@ export function evaluateServerQuotaPolicy(
   }
 
   // 5. Dakikalık ve günlük hız / token limitleri (aynı belge tekrarında dahi geçerlidir)
-  if (normalizedQuota.minuteRequestCount >= config.maxRequestsPerMinutePerUser) {
+  // PRO kullanıcılar için teknik adil kullanım limitleri (5/dk, 150/gün) belge kotasından ayrı uygulanır.
+  const effectiveMinuteLimit =
+    effectivePlan === "PRO"
+      ? Math.max(config.maxRequestsPerMinutePerUser, 5)
+      : config.maxRequestsPerMinutePerUser;
+
+  if (normalizedQuota.minuteRequestCount >= effectiveMinuteLimit) {
     throw new GatewayError({
       code: "RATE_LIMITED",
       userMessage: "Çok hızlı yapay zekâ isteği gönderdiniz. Lütfen bir dakika bekleyip tekrar deneyin.",
@@ -214,9 +220,14 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
+  const baseDailyLimit =
+    effectivePlan === "PRO"
+      ? Math.max(config.maxDailyRequestsPerUser, 150)
+      : config.maxDailyRequestsPerUser;
+
   const effectiveUserDailyReqLimit = isInternalTestMode
-    ? Math.min(aiControl.maxTestDailyRequests ?? 1, config.maxDailyRequestsPerUser)
-    : config.maxDailyRequestsPerUser;
+    ? Math.min(aiControl.maxTestDailyRequests ?? 1, baseDailyLimit)
+    : baseDailyLimit;
 
   if (normalizedQuota.dailyRequestCount >= effectiveUserDailyReqLimit) {
     throw new GatewayError({
@@ -237,13 +248,15 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
-  // 6. Benzersiz belge kotası (FREE = 5 benzersiz belge; aynı belge tekrarında tüketilmez)
-  // Uzun belgelerde ara parçalar kotanın dolmadığını doğrular ancak belge hakkını yalnızca
-  // son birleştirme (veya tek parça) tamamlandığında 1 kez tüketir.
+  // 6. Benzersiz belge kotası:
+  // - FREE: toplam 5 benzersiz belge (aynı belge tekrarında tüketilmez)
+  // - PLUS: aylık fatura dönemi başına 100 benzersiz belge (FREE sayacını sıfırlamaz)
+  // - PRO: sayısal belge kotası yok (yalnızca yukarıdaki teknik adil kullanım limitleri geçerlidir)
   const needsUniqueDocumentEligibility =
-    effectivePlan === "FREE" && !isKnownDocumentFingerprint;
+    (effectivePlan === "FREE" || effectivePlan === "PLUS") && !isKnownDocumentFingerprint;
 
   if (
+    effectivePlan === "FREE" &&
     needsUniqueDocumentEligibility &&
     normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
   ) {
@@ -252,6 +265,22 @@ export function evaluateServerQuotaPolicy(
       userMessage: `Ücretsiz plandaki ${normalizedQuota.freeUniqueDocumentLimit} benzersiz belge hakkınız doldu.`,
       retryable: false
     });
+  }
+
+  if (effectivePlan === "PLUS" && needsUniqueDocumentEligibility) {
+    const plusLimit =
+      normalizedQuota.plusMonthlyDocumentLimit ?? config.plusMonthlyDocumentLimit;
+    const sameCycle =
+      Boolean(entitlement.currentCycleId) &&
+      normalizedQuota.plusCycleId === entitlement.currentCycleId;
+    const plusUsed = sameCycle ? (normalizedQuota.plusCycleUsedDocuments ?? 0) : 0;
+    if (plusUsed >= plusLimit) {
+      throw new GatewayError({
+        code: "QUOTA_EXHAUSTED",
+        userMessage: `ANLA Plus aylık ${plusLimit} benzersiz belge hakkınız doldu. Yeni fatura döneminde kotanız yenilenecektir.`,
+        retryable: false
+      });
+    }
   }
 
   const willConsumeUniqueDocumentSlot =

@@ -53,3 +53,20 @@
   - Firebase Local Emulator Suite: **26 / 26 PASS** (`17/17` Firestore Rules + `9/9` Functions Emulator)
   - Android Lint: **0 hata** (`28` uyarı)
   - Secret Scan: **0 bulgu**; Release DEX: `PlayIntegrity=2`, `DebugAppCheck=0`, `JapaneseTextRecognizerOptions=2`, `11` gömülü Japonca OCR modeli, `legacy AI=0`, `API key=0`.
+
+---
+
+## 4. GATE 12 Kanıta Dayalı Kapanış Denetimi Eki (30 Aralık 2026)
+
+- **V9 Fiziksel Google Auth Doğrulaması (`VERIFIED PASS`):**
+  - Kullanıcı V9 (`1.0.8` / `versionCode = 9`) imzalı AAB'yi Play Console Closed Testing (`ANLA-Test`) hattına yükledi ve gerçek cihazda Play Store üzerinden kurdu.
+  - İlk denemede ekranda görünen gerçek Play Active App Signing SHA-1 (`F3:39:4F:D0:C6:3B:4F:44:EE:1D:EA:12:9E:5B:59:48:66:A7:6E:2B`) Firebase Console Android app kayıtlarına eklendi; yeni derleme gerektirmeden mevcut V9 kurulumunda Google ile giriş/kayıt çalıştı.
+  - Salt okunur canlı Firebase doğrulaması (`30.12.2026`): `firebase.googleapis.com` üzerinde 4 SHA-1 (`cd10...` Debug, `5535...` Upload `key0`, `3141...` Play Classic, `f339...` Play Active) ve 3 SHA-256 (`4f77...`, `a197...`, `2c93...`) kayıtlı; `identitytoolkit` üzerinde toplam `5` kullanıcı (`google.com: 3`, `password: 3`) ile Google oturumunun canlı oluştuğu bağımsız doğrulandı.
+  - **Üretim Güvenlik Sertleştirmesi:** `GoogleSignInErrorClassifier` içine `f339...` eklendi; normal son kullanıcı üretim derlemelerinde (`!BuildConfig.DEBUG && !BuildConfig.ENABLE_INTERNAL_GATEWAY_DIAGNOSTICS`) ham APK SHA-1 ve `[GOOGLE_OAUTH_*]` iç tanı kodlarının gösterimi kaldırıldı (dahili/debug derlemelerde korundu).
+- **Canlı Production Güvenlik & Kota Durumu (`VERIFIED PASS`):**
+  - Canlı 4 Cloud Functions v2 (`europe-west1`, `nodejs22`, `512MiB`): `getQuotaStatusGateway`, `registerDocumentScanGateway`, `consumeDocumentFeatureGateway`, `analyzeDocumentGateway`.
+  - Canlı `systemConfig/aiControl`: `aiEnabled=false`, `internalTestOnly=true`, `freeAnalysisEnabled=false`, `premiumAnalysisEnabled=false`, `maintenanceMode=false`, `maxGlobalDailyRequests=1`, `maxGlobalDailyTokens=20000`, `maxTestDailyRequests=1`, `allowedTestUidsCount=1`.
+  - Canlı `userQuotas`: `2` kayıt (`consumedUniqueDocuments=2` ve `1`), `userEntitlements`: `2` kayıt; hiçbir canlı kullanıcı verisi değiştirilmedi veya sıfırlanmadı.
+- **Fiziksel Japonca Kamera OCR Durumu (`PENDING PHYSICAL VALIDATION`):**
+  - Tüm otomatik ve Android 36 gerçek gömülü ML Kit Japonca OCR testleri **4/4 PASS** olmasına karşın, kullanıcının kız kardeşi tarafından yapılacak gerçek fiziksel kamera testi henüz tamamlanmadığından GATE 12 dürüstçe **`CONDITIONAL PASS / PENDING PHYSICAL VALIDATION (ONLY PHYSICAL JAPANESE CAMERA OCR REMAINING)`** olarak kayıt altına alınmıştır.
+  - FAZ 6 (Google Play Billing) yerel kod, sunucu doğrulama/RTDN, emulator ve test uygulaması, V9 Closed Testing dağıtımına dokunmadan paralel olarak tamamlanmıştır (bkz. `docs/phase6/01_PHASE_6_GOOGLE_PLAY_BILLING_AND_READINESS.md`).

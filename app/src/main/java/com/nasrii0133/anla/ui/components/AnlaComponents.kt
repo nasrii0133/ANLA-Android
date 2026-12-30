@@ -59,6 +59,7 @@ import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.quota.FeatureRightDisplayStatus
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
+import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.tts.TtsPlaybackState
 import com.nasrii0133.anla.tts.TtsUiState
 
@@ -266,10 +267,12 @@ fun AnlaQuotaCard(
     onRetryQuota: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val isProPlan = entitlementState.activePlan == PlanTier.PRO
+    val isPlusPlan = entitlementState.activePlan == PlanTier.PLUS
     val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
     val remaining = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
-    val progress = entitlementState.progressFraction
-    val isExhausted = !entitlementState.isLoading && entitlementState.isQuotaExhausted
+    val progress = if (isProPlan) 1f else entitlementState.progressFraction
+    val isExhausted = !entitlementState.isLoading && !isProPlan && entitlementState.isQuotaExhausted
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -296,7 +299,11 @@ fun AnlaQuotaCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.quota_title),
+                        text = when {
+                            isProPlan -> "ANLA Pro Planı"
+                            isPlusPlan -> "ANLA Plus Aylık Hakkı"
+                            else -> stringResource(R.string.quota_title)
+                        },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
@@ -305,6 +312,8 @@ fun AnlaQuotaCard(
                         text = when {
                             entitlementState.isLoading -> stringResource(R.string.quota_loading_title)
                             !entitlementState.hasVerifiedQuota -> stringResource(R.string.quota_unverified_title)
+                            isProPlan -> "Sınırsız belge"
+                            isPlusPlan -> "$remaining / $maxDocs aylık belge"
                             else -> "$remaining / $maxDocs belge"
                         },
                         fontSize = 16.sp,

@@ -48,7 +48,11 @@ export function toHttpsErrorCode(
       return "resource-exhausted";
     case "KILL_SWITCH_ACTIVE":
     case "FEATURE_RIGHT_EXHAUSTED":
+    case "BILLING_VERIFICATION_FAILED":
+    case "BILLING_PROVIDER_UNCONFIGURED":
       return "failed-precondition";
+    case "PURCHASE_TOKEN_OWNERSHIP_CONFLICT":
+      return "permission-denied";
     case "IDEMPOTENCY_CONFLICT":
       return "already-exists";
     case "OPERATION_IN_PROGRESS":

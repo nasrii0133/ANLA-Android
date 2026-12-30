@@ -26,6 +26,11 @@ import com.nasrii0133.anla.auth.GoogleAuthPipeline
 import com.nasrii0133.anla.auth.GoogleAuthPipelineOutcome
 import com.nasrii0133.anla.auth.GoogleSignInCredentialResult
 import com.nasrii0133.anla.auth.GoogleSignInHelper
+import com.nasrii0133.anla.auth.GoogleSignInHelper.findActivityOrNull
+import com.nasrii0133.anla.billing.BillingUiState
+import com.nasrii0133.anla.billing.GooglePlayBillingClientGateway
+import com.nasrii0133.anla.billing.SubscriptionPurchaseCoordinator
+import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonOutcome
 import com.nasrii0133.anla.compare.DocumentComparisonResult
@@ -266,6 +271,20 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         documentScanRegistrar = { request -> secureAnalysisGateway.registerDocumentScan(request) }
     )
 
+    private val billingClientGateway = GooglePlayBillingClientGateway(appContext)
+    private val subscriptionPurchaseCoordinator = SubscriptionPurchaseCoordinator(
+        billingGateway = billingClientGateway,
+        verifyPurchaseOnServer = { request -> secureAnalysisGateway.verifyGooglePlayPurchase(request) },
+        refreshEntitlementFromServer = { quotaEntitlementCoordinator.refresh() },
+        currentEntitlementProvider = { entitlementRepository.getCurrentEntitlement(currentAuthUser.value?.uid) },
+        authUserIdFlow = currentAuthUser.map { it?.uid },
+        packageName = appContext.packageName,
+        scope = viewModelScope,
+        policyEvaluator = quotaPolicyEvaluator
+    )
+
+    val billingUiState: StateFlow<BillingUiState> = subscriptionPurchaseCoordinator.uiState
+
     val quotaState: StateFlow<DocumentQuotaState> = quotaEntitlementCoordinator.quotaState
 
     val entitlementQuotaState: StateFlow<EntitlementQuotaUiState> = quotaEntitlementCoordinator.uiState
@@ -498,6 +517,39 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshEntitlementAndQuota() {
         quotaEntitlementCoordinator.refresh()
+    }
+
+    fun loadSubscriptionCatalog() {
+        viewModelScope.launch {
+            subscriptionPurchaseCoordinator.loadSubscriptionCatalog()
+        }
+    }
+
+    fun purchaseSubscription(activityContext: Context, targetTier: PlanTier) {
+        val activity = activityContext.findActivityOrNull()
+        if (activity == null) {
+            emitFeedback("Google Play satın alma ekranı için geçerli uygulama penceresi bulunamadı.")
+            return
+        }
+        viewModelScope.launch {
+            subscriptionPurchaseCoordinator.startSubscriptionPurchase(activity, targetTier)
+        }
+    }
+
+    fun restoreSubscriptions(userInitiated: Boolean = true) {
+        viewModelScope.launch {
+            subscriptionPurchaseCoordinator.restorePurchases(userInitiated = userInitiated)
+        }
+    }
+
+    fun clearBillingFeedback() {
+        subscriptionPurchaseCoordinator.clearPurchaseFeedback()
+    }
+
+    fun getSubscriptionManagementUrl(): String {
+        val activeProductId = billingUiState.value.activePlayProductId
+            ?: entitlementQuotaState.value.activePlan.googlePlayProductId
+        return subscriptionPurchaseCoordinator.buildManageSubscriptionUrl(activeProductId)
     }
 
     fun onActivityResumed() {
@@ -2277,6 +2329,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         compareDoc1Job?.cancel()
         compareDoc2Job?.cancel()
         compareJob?.cancel()
+        subscriptionPurchaseCoordinator.close()
         ttsController.release()
     }
 

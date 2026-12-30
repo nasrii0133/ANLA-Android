@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,53 +21,69 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nasrii0133.anla.billing.BillingPurchaseFlowState
+import com.nasrii0133.anla.billing.BillingUiState
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.subscription.SubscriptionCatalog
+import com.nasrii0133.anla.subscription.SubscriptionStatus
 
 /**
- * Faz 5.2 minimum entegrasyonu: gerçek [EntitlementQuotaUiState] durumunu gösterir.
+ * FAZ 6 — Google Play Billing entegrasyon ekranı.
  *
- * Planlanan fiyatlar yalnızca [SubscriptionCatalog] referans değerleridir;
- * Faz 5.4'te Google Play Billing ProductDetails'ten dönen gerçek lokalize fiyatlarla değiştirilecektir.
- * Kapsamlı görsel yeniden tasarım Faz 5.3'e bırakılmıştır.
+ * - Google Play `ProductDetails` fiyatları mevcut olduğunda doğrudan mağaza fiyatlarını gösterir;
+ *   mağaza ürünleri henüz etkin değilse planlanan referans fiyatları açıkça etiketler.
+ * - Satın alma yetkisi asla istemci callback'iyle verilmez; sunucu doğrulaması zorunludur.
+ * - Genişletilmiş üyelik UX/fatura geçmişi/karşılaştırma tasarımı FAZ 7 kapsamındadır.
  */
 @Composable
 fun PremiumPlanScreen(
     quotaState: DocumentQuotaState,
     onBack: () -> Unit,
-    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState)
+    entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
+    billingState: BillingUiState = BillingUiState(),
+    isSignedIn: Boolean = !entitlementState.isGuest,
+    onLoadCatalog: () -> Unit = {},
+    onPurchasePlan: (PlanTier) -> Unit = {},
+    onRestorePurchases: () -> Unit = {},
+    onManageSubscriptions: () -> Unit = {},
+    onOpenSignIn: () -> Unit = {},
+    onClearBillingFeedback: () -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    var showComingSoonInfo by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        onLoadCatalog()
+    }
+
+    val isProPlan = entitlementState.activePlan == PlanTier.PRO
     val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
     val usedCount = entitlementState.usedDocuments.coerceIn(0, maxDocs)
     val remainingCount = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
-    val progress = entitlementState.progressFraction
+    val progress = if (isProPlan) 1f else entitlementState.progressFraction
     val activePlanLabel = when (entitlementState.activePlan) {
         PlanTier.FREE -> "Ücretsiz"
-        PlanTier.PLUS -> "Plus"
-        PlanTier.PRO -> "Pro"
+        PlanTier.PLUS -> "ANLA Plus"
+        PlanTier.PRO -> "ANLA Pro"
     }
+    val statusBadge = subscriptionStatusLabel(entitlementState.subscriptionStatus)
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -77,7 +96,8 @@ fun PremiumPlanScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 36.dp, bottom = 10.dp, start = 12.dp, end = 16.dp),
+                        .statusBarsPadding()
+                        .padding(top = 8.dp, bottom = 10.dp, start = 12.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
@@ -104,7 +124,7 @@ fun PremiumPlanScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Ücretsiz kullanım kotası ve planlanan abonelik",
+                            text = "Google Play abonelik ve sunucu doğrulamalı haklar",
                             fontSize = 12.sp,
                             color = colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -123,6 +143,7 @@ fun PremiumPlanScreen(
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 1. Mevcut Plan & Kota Kartı
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -136,16 +157,27 @@ fun PremiumPlanScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Mevcut Plan: $activePlanLabel",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onPrimaryContainer
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mevcut Plan: $activePlanLabel",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.onPrimaryContainer
+                            )
+                            if (statusBadge != null) {
+                                Text(
+                                    text = "Durum: $statusBadge",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
                         Text(
                             text = when {
                                 entitlementState.isLoading -> "Yükleniyor…"
                                 !entitlementState.hasVerifiedQuota -> "Doğrulanamadı"
+                                isProPlan -> "Sınırsız"
                                 else -> "$usedCount / $maxDocs belge"
                             },
                             fontSize = 13.sp,
@@ -170,7 +202,7 @@ fun PremiumPlanScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp),
-                            color = if (entitlementState.isQuotaExhausted) colorScheme.error else colorScheme.primary,
+                            color = if (!isProPlan && entitlementState.isQuotaExhausted) colorScheme.error else colorScheme.primary,
                             trackColor = colorScheme.surface.copy(alpha = 0.65f)
                         )
                     }
@@ -180,16 +212,22 @@ fun PremiumPlanScreen(
                     Text(
                         text = when {
                             entitlementState.isLoading ->
-                                "Yerel ücretsiz kullanım kotanız yükleniyor…"
+                                "Üyelik ve kullanım hakkınız doğrulanıyor…"
 
                             entitlementState.errorMessage != null ->
                                 entitlementState.errorMessage
 
+                            isProPlan ->
+                                "ANLA Pro aboneliğiniz aktif. Sayısal belge kotası olmadan teknik adil kullanım sınırları içinde analiz yapabilirsiniz."
+
+                            entitlementState.activePlan == PlanTier.PLUS ->
+                                "ANLA Plus aylık kalan benzersiz belge hakkınız: $remainingCount / $maxDocs."
+
                             entitlementState.isQuotaExhausted ->
-                                "Ücretsiz $maxDocs farklı belge işleme hakkınız doldu. Daha önce işlediğiniz belgeleri ve kayıtlı geçmişinizi açmaya devam edebilirsiniz."
+                                "Ücretsiz $maxDocs farklı belge tarama hakkınız doldu. Daha önce taradığınız belgelerin kullanılmamış özelliklerini ve kayıtlı geçmişinizi kullanmaya devam edebilirsiniz."
 
                             else ->
-                                "Kalan ücretsiz belge hakkınız: $remainingCount / $maxDocs. Aynı belgeyi tekrar işlediğinizde ek hak düşmez."
+                                "Kalan ücretsiz belge tarama hakkınız: $remainingCount / $maxDocs. Aynı belgeyi tekrar işlediğinizde ek hak düşmez."
                         },
                         fontSize = 13.sp,
                         color = colorScheme.onPrimaryContainer,
@@ -198,6 +236,56 @@ fun PremiumPlanScreen(
                 }
             }
 
+            // 2. Aktif Satın Alma / Doğrulama Geri Bildirimi
+            BillingFlowStatusBanner(
+                purchaseFlowState = billingState.purchaseFlowState,
+                lastRestoreMessage = billingState.lastRestoreMessage,
+                onDismiss = onClearBillingFeedback
+            )
+
+            // 3. Katalog Yükleniyor / Mağaza Durumu Bildirimi
+            if (billingState.isLoadingProducts) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colorScheme.surface,
+                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colorScheme.primary
+                        )
+                        Text(
+                            text = "Google Play abonelik seçenekleri yükleniyor…",
+                            fontSize = 13.sp,
+                            color = colorScheme.onSurface
+                        )
+                    }
+                }
+            } else if (!billingState.productsUnavailableReason.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colorScheme.surface,
+                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = billingState.productsUnavailableReason,
+                        fontSize = 12.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            // 4. Ücretsiz Plan Kartı
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -206,7 +294,7 @@ fun PremiumPlanScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -220,143 +308,130 @@ fun PremiumPlanScreen(
                             color = colorScheme.onBackground
                         )
                         Text(
-                            text = "Aktif",
+                            text = if (entitlementState.activePlan == PlanTier.FREE) "Aktif" else "0 TL",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = colorScheme.tertiary
                         )
                     }
-
-                    Text(
-                        text = "Toplam ${quotaState.maxFreeDocuments} farklı belge işleme hakkı",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.onSurface
-                    )
-
-                    PlanBullet("Kamera ve galeriden belge metni çıkarma (OCR)")
-                    PlanBullet("Çevrimdışı hızlı özet ve Gemini AI belge analizi")
-                    PlanBullet("Belgeye Soru Sor (yerel RAG) ve İki Belge Karşılaştırma")
-                    PlanBullet("PDF olarak kaydetme, kopyalama ve Türkçe sesli okuma (TTS)")
-                    PlanBullet("Aynı belge tekrar işlendiğinde veya hata/iptal durumunda hak düşmez")
+                    PlanBullet("Toplam ${quotaState.maxFreeDocuments} benzersiz belge tarama hakkı")
+                    PlanBullet("Her belge için bağımsız OCR, Hızlı Özet, PDF, AI Analiz, Soru-Cevap ve Karşılaştırma hakları")
+                    PlanBullet("Aynı belge tekrarında veya hata/iptal durumunda hak düşmez")
                 }
             }
 
+            // 5. ANLA Plus Kartı (anla_plus)
+            SubscriptionTierCard(
+                title = "ANLA Plus",
+                productId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                priceLabel = billingState.priceLabelFor(PlanTier.PLUS),
+                isLiveStorePrice = billingState.isLiveStorePrice(PlanTier.PLUS),
+                isCurrentPlan = entitlementState.activePlan == PlanTier.PLUS,
+                isSignedIn = isSignedIn,
+                isBusy = billingState.isBusy,
+                highlighted = false,
+                bullets = listOf(
+                    "Aylık ${SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT} benzersiz belge tarama ve analiz hakkı",
+                    "Google Play Faturalandırma + sunucu doğrulamalı hak koruması",
+                    "Google veya e-posta hesabınızla cihazlar arası senkronizasyon"
+                ),
+                ctaLabel = when {
+                    entitlementState.activePlan == PlanTier.PLUS -> "Mevcut Aktif Planınız"
+                    !isSignedIn -> "Giriş Yap ve Plus Seç"
+                    !billingState.isLiveStorePrice(PlanTier.PLUS) -> "Google Play'de Henüz Aktif Değil"
+                    entitlementState.activePlan == PlanTier.PRO -> "Plus Planına Geç"
+                    else -> "ANLA Plus'a Abone Ol"
+                },
+                onAction = {
+                    if (!isSignedIn) onOpenSignIn() else onPurchasePlan(PlanTier.PLUS)
+                }
+            )
+
+            // 6. ANLA Pro Kartı (anla_pro)
+            SubscriptionTierCard(
+                title = "ANLA Pro",
+                productId = SubscriptionCatalog.PRODUCT_ID_PRO,
+                priceLabel = billingState.priceLabelFor(PlanTier.PRO),
+                isLiveStorePrice = billingState.isLiveStorePrice(PlanTier.PRO),
+                isCurrentPlan = entitlementState.activePlan == PlanTier.PRO,
+                isSignedIn = isSignedIn,
+                isBusy = billingState.isBusy,
+                highlighted = true,
+                bullets = listOf(
+                    "Sayısal belge sınırı olmadan yoğun analiz (teknik adil kullanım kurallarına tabi)",
+                    "AI analiz, Belgeye Soru Sor (RAG), Karşılaştırma ve PDF dışa aktarma",
+                    "Sunucu doğrulamalı abonelik ve Google Play üzerinden dilediğiniz zaman iptal"
+                ),
+                ctaLabel = when {
+                    entitlementState.activePlan == PlanTier.PRO -> "Mevcut Aktif Planınız"
+                    !isSignedIn -> "Giriş Yap ve Pro Seç"
+                    !billingState.isLiveStorePrice(PlanTier.PRO) -> "Google Play'de Henüz Aktif Değil"
+                    entitlementState.activePlan == PlanTier.PLUS -> "ANLA Pro'ya Yükselt"
+                    else -> "ANLA Pro'ya Abone Ol"
+                },
+                onAction = {
+                    if (!isSignedIn) onOpenSignIn() else onPurchasePlan(PlanTier.PRO)
+                }
+            )
+
+            // 7. Geri Yükleme ve Abonelik Yönetimi
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                border = BorderStroke(1.5.dp, colorScheme.primary)
+                border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "ANLA Premium",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = colorScheme.onBackground
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "Yakında",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
                     Text(
-                        text = "Planlanan paketler: Plus (${SubscriptionCatalog.PLANNED_PLUS_PRICE_LABEL_TRY}) • Pro (${SubscriptionCatalog.PLANNED_PRO_PRICE_LABEL_TRY})",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.tertiary
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = "Planlanan üyelik seçenekleri (henüz satın alınabilir değil):",
-                        fontSize = 13.sp,
+                        text = "Abonelik İşlemleri",
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = colorScheme.onBackground
                     )
-                    PlanBullet("ANLA Plus (${SubscriptionCatalog.PLANNED_PLUS_PRICE_LABEL_TRY} — planlanan): Aylık ${SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT} benzersiz belge, Google/e-posta hesabı ile")
-                    PlanBullet("ANLA Pro (${SubscriptionCatalog.PLANNED_PRO_PRICE_LABEL_TRY} — planlanan): Sınırsız belge analizi (teknik adil kullanım koşullarına tabi)")
-                    PlanBullet("Gemini AI analiz, Belgeye Soru Sor (RAG), İki Belge Karşılaştırma ve yerel belge geçmişi")
 
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = "Sonraki sürümde planlanan abonelik altyapısı:",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onBackground
-                    )
-                    PlanBullet("Google Play Faturalandırma ile güvenli aylık abonelik (planlanan)")
-                    PlanBullet("Sunucu doğrulamalı abonelik ve cihazlar arası hak koruma (planlanan)")
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Button(
-                        onClick = { showComingSoonInfo = true },
+                    OutlinedButton(
+                        onClick = onRestorePurchases,
+                        enabled = !billingState.isBusy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colorScheme.secondary,
-                            contentColor = colorScheme.onSecondary
-                        )
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp)
                     ) {
+                        if (billingState.isRestoringPurchases) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Text(
-                            text = "Plus / Pro Yakında Aktif Olacak",
+                            text = "Satın Alımları Geri Yükle",
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onSecondary
+                            fontWeight = FontWeight.Bold
                         )
                     }
 
-                    if (showComingSoonInfo) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = colorScheme.background,
-                            border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.4f))
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = "Ödeme Sistemi Henüz Aktif Değil",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colorScheme.onBackground
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Google Play abonelik ve ödeme doğrulaması bir sonraki sürümde eklenecektir. Şu anda ücret tahsil edilmez ve doğrulanmış abonelik olmadan ücretsiz 5 belge kotası atlanmaz.",
-                                    fontSize = 12.sp,
-                                    color = colorScheme.onSurfaceVariant,
-                                    lineHeight = 18.sp
-                                )
-                            }
-                        }
+                    OutlinedButton(
+                        onClick = onManageSubscriptions,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "Google Play Aboneliğini Yönet / İptal Et",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
 
             Text(
-                text = "Not: Oturum açık hesaplarda yapay zekâ belge kotası sunucu tarafından yalnızca SHA-256 belge özetiyle doğrulanır; misafir oturumunda cihaz içinde saklanır. Ham belge içeriğiniz kota kontrolü için depolanmaz.",
+                text = "Abonelik bilgilendirmesi: Ödemeler Google Play hesabınız üzerinden tahsil edilir ve dönem bitiminden önce Google Play abonelik ayarlarından iptal edilmedikçe otomatik yenilenir. Tüm abonelik yetkileri sunucu üzerinden doğrulanır; ham belge içeriğiniz depolanmaz.",
                 fontSize = 12.sp,
                 color = colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp
@@ -365,6 +440,276 @@ fun PremiumPlanScreen(
             Spacer(modifier = Modifier.height(10.dp))
         }
     }
+}
+
+@Composable
+private fun SubscriptionTierCard(
+    title: String,
+    productId: String,
+    priceLabel: String,
+    isLiveStorePrice: Boolean,
+    isCurrentPlan: Boolean,
+    isSignedIn: Boolean,
+    isBusy: Boolean,
+    highlighted: Boolean,
+    bullets: List<String>,
+    ctaLabel: String,
+    onAction: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val actionEnabled = !isCurrentPlan && !isBusy && (!isSignedIn || isLiveStorePrice)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(
+            width = if (highlighted) 1.5.dp else 1.dp,
+            color = if (highlighted) colorScheme.primary else colorScheme.outline.copy(alpha = 0.45f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colorScheme.onBackground
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isCurrentPlan || isLiveStorePrice) {
+                        colorScheme.primaryContainer
+                    } else {
+                        colorScheme.secondaryContainer
+                    }
+                ) {
+                    Text(
+                        text = when {
+                            isCurrentPlan -> "Aktif"
+                            isLiveStorePrice -> priceLabel
+                            else -> "$priceLabel • Planlanan"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isCurrentPlan || isLiveStorePrice) {
+                            colorScheme.onPrimaryContainer
+                        } else {
+                            colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = if (isLiveStorePrice) {
+                    "Google Play fiyatı: $priceLabel"
+                } else {
+                    "Hedef referans fiyat: $priceLabel (Google Play ürün kimliği: $productId)"
+                },
+                fontSize = 12.sp,
+                color = colorScheme.onSurfaceVariant
+            )
+
+            bullets.forEach { PlanBullet(it) }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Button(
+                onClick = onAction,
+                enabled = actionEnabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (highlighted) colorScheme.primary else colorScheme.secondary,
+                    contentColor = if (highlighted) colorScheme.onPrimary else colorScheme.onSecondary
+                )
+            ) {
+                Text(
+                    text = ctaLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BillingFlowStatusBanner(
+    purchaseFlowState: BillingPurchaseFlowState,
+    lastRestoreMessage: String?,
+    onDismiss: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    when (purchaseFlowState) {
+        BillingPurchaseFlowState.Idle -> {
+            if (!lastRestoreMessage.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = lastRestoreMessage,
+                        fontSize = 13.sp,
+                        color = colorScheme.onSecondaryContainer,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
+        is BillingPurchaseFlowState.Launching,
+        is BillingPurchaseFlowState.VerifyingWithServer -> {
+            val label = if (purchaseFlowState is BillingPurchaseFlowState.VerifyingWithServer) {
+                "Satın alma sunucu üzerinden doğrulanıyor…"
+            } else {
+                "Google Play ödeme ekranı başlatılıyor…"
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colorScheme.primary
+                    )
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
+        is BillingPurchaseFlowState.PendingPayment -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.secondaryContainer
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "Ödeme Onayı Bekleniyor",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onSecondaryContainer
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = purchaseFlowState.message,
+                        fontSize = 12.sp,
+                        color = colorScheme.onSecondaryContainer,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+
+        is BillingPurchaseFlowState.Verified -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = purchaseFlowState.message,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("Kapat", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        is BillingPurchaseFlowState.Cancelled -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.surface,
+                border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = purchaseFlowState.message,
+                        fontSize = 13.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("Tamam", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        is BillingPurchaseFlowState.Error -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.errorContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = purchaseFlowState.message,
+                        fontSize = 13.sp,
+                        color = colorScheme.onErrorContainer,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("Kapat", fontSize = 12.sp, color = colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun subscriptionStatusLabel(status: SubscriptionStatus): String? = when (status) {
+    SubscriptionStatus.NONE -> null
+    SubscriptionStatus.ACTIVE -> "Aktif"
+    SubscriptionStatus.GRACE_PERIOD -> "Ödeme Yeniden Deneme Süresi"
+    SubscriptionStatus.ON_HOLD -> "Ödeme Beklemede (Askıda)"
+    SubscriptionStatus.PAUSED -> "Duraklatıldı"
+    SubscriptionStatus.CANCELLED -> "İptal Edildi (Dönem Sonuna Kadar Aktif)"
+    SubscriptionStatus.EXPIRED -> "Süresi Doldu"
+    SubscriptionStatus.REVOKED -> "İptal / İade Edildi"
 }
 
 @Composable

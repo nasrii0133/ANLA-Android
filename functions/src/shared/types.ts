@@ -29,7 +29,8 @@ export type AnalysisOperationType = "DOCUMENT_ANALYSIS" | "DOCUMENT_RAG" | "DOCU
 export type GatewayOperationKind =
   | AnalysisOperationType
   | "DOCUMENT_SCAN"
-  | "DOCUMENT_FEATURE_CONSUME";
+  | "DOCUMENT_FEATURE_CONSUME"
+  | "BILLING_PURCHASE_VERIFY";
 
 export type DocumentFeatureKey =
   | "ocrExtraction"
@@ -84,6 +85,9 @@ export type GatewayErrorCode =
   | "KILL_SWITCH_ACTIVE"
   | "IDEMPOTENCY_CONFLICT"
   | "OPERATION_IN_PROGRESS"
+  | "PURCHASE_TOKEN_OWNERSHIP_CONFLICT"
+  | "BILLING_VERIFICATION_FAILED"
+  | "BILLING_PROVIDER_UNCONFIGURED"
   | "PROVIDER_UNAVAILABLE"
   | "PROVIDER_TIMEOUT"
   | "SAFETY_BLOCKED"
@@ -107,6 +111,10 @@ export interface UserQuotaDoc {
   monthlyTokenCount: number;
   quotaPeriodStartMs: number;
   quotaPeriodEndMs: number | null;
+  /** FAZ 6: PLUS aylık dönem benzersiz belge kotası (FREE kullanımını asla sıfırlamaz) */
+  plusMonthlyDocumentLimit?: number;
+  plusCycleId?: string | null;
+  plusCycleUsedDocuments?: number;
   lastUpdatedAtMs: number;
   createdAtMs: number;
 }
@@ -120,6 +128,76 @@ export interface UserEntitlementDoc {
   validUntilMs: number | null;
   provider: "NONE" | "GOOGLE_PLAY";
   revision: number;
+  /** FAZ 6: Google Play abonelik meta verileri (ham purchaseToken ASLA saklanmaz) */
+  productId?: string | null;
+  basePlanId?: string | null;
+  autoRenewing?: boolean;
+  purchaseTokenHash?: string | null;
+  latestOrderIdHash?: string | null;
+  acknowledgementState?: "PENDING" | "ACKNOWLEDGED" | "NOT_REQUIRED";
+  currentCycleId?: string | null;
+  lastRtdnEventTimeMs?: number | null;
+  updatedAtMs?: number;
+}
+
+/**
+ * FAZ 6 — Sunucu içi satın alma belirteci sahiplik kaydı (`purchaseTokens/{tokenHash}`).
+ * İstemci erişimine tamamen kapalıdır; çapraz hesap tekrar kullanımını (cross-account replay) engeller.
+ * Ham purchaseToken ASLA saklanmaz; yalnızca SHA-256 hash kullanılır.
+ */
+export interface PurchaseTokenOwnershipDoc {
+  tokenHash: string;
+  uid: string;
+  packageName: string;
+  productId: string;
+  tier: PlanTier;
+  status: SubscriptionStatus;
+  firstVerifiedAtMs: number;
+  lastVerifiedAtMs: number;
+  validUntilMs: number | null;
+  autoRenewing: boolean;
+  acknowledgedByServer: boolean;
+  latestOrderIdHash: string | null;
+  lastEventTimeMs: number | null;
+  currentCycleId: string | null;
+}
+
+/**
+ * FAZ 6 — RTDN ve satın alma doğrulama denetim/idempotency kaydı (`subscriptionEvents/{eventId}`).
+ * İstemci erişimine tamamen kapalıdır; ham purchaseToken içermez.
+ */
+export interface SubscriptionEventAuditDoc {
+  eventId: string;
+  source: "CALLABLE" | "RTDN";
+  notificationType: number | null;
+  tokenHashPrefix: string;
+  uid: string | null;
+  eventTimeMs: number;
+  processedAtMs: number;
+  outcome: string;
+}
+
+export interface VerifyGooglePlayPurchasePayload {
+  operationId: string;
+  packageName: string;
+  productId: string;
+  purchaseToken: string;
+  basePlanId?: string;
+  orderId?: string;
+}
+
+export interface VerifyGooglePlayPurchaseResponse {
+  operationId: string;
+  verificationStatus: SubscriptionStatus | "PENDING" | "INVALID";
+  effectivePlan: PlanTier;
+  acknowledgedByServer: boolean;
+  reusedExistingVerification: boolean;
+  productId: string | null;
+  validUntilMs: number | null;
+  autoRenewing: boolean;
+  currentCycleId: string | null;
+  userMessage: string;
+  quotaSnapshot: QuotaSnapshotResponse;
 }
 
 export interface DocumentFingerprintDoc {
@@ -277,8 +355,15 @@ export interface QuotaSnapshotResponse {
   dailyTokenLimit: number;
   aiEnabled: boolean;
   verifiedAtMs: number;
-  /** GATE 12 v2 geriye dönük uyumlu alanlar */
+  /** GATE 12 v2 & FAZ 6 geriye dönük uyumlu alanlar */
   policyVersion?: number;
   knownDocumentFingerprints?: string[];
   documentFeatureRights?: Record<string, DocumentFeatureRightsMap>;
+  validUntilMs?: number | null;
+  autoRenewing?: boolean;
+  productId?: string | null;
+  plusMonthlyDocumentLimit?: number;
+  plusCycleUsedDocuments?: number;
+  currentCycleId?: string | null;
+  entitlementRevision?: number;
 }

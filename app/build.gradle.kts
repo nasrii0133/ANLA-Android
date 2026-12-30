@@ -125,4 +125,5 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     testImplementation(libs.androidx.room.testing)
     androidTestImplementation(libs.androidx.room.testing)
+    implementation(libs.android.billing.ktx)
 }

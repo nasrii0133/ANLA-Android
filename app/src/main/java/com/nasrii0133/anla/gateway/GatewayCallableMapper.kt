@@ -22,6 +22,7 @@ object GatewayCallableMapper {
     const val CALLABLE_ANALYZE_DOCUMENT: String = "analyzeDocumentGateway"
     const val CALLABLE_REGISTER_DOCUMENT_SCAN: String = "registerDocumentScanGateway"
     const val CALLABLE_CONSUME_DOCUMENT_FEATURE: String = "consumeDocumentFeatureGateway"
+    const val CALLABLE_VERIFY_GOOGLE_PLAY_PURCHASE: String = "verifyGooglePlayPurchaseGateway"
 
     private const val STATUS_COMPLETED: String = "COMPLETED"
     private const val NEAR_DAILY_LIMIT_RATIO: Double = 0.8
@@ -84,6 +85,14 @@ object GatewayCallableMapper {
         val dailyTokLimit = map.readInt("dailyTokenLimit", 100_000).coerceAtLeast(0)
         val aiEnabled = map.readBoolean("aiEnabled", defaultValue = false)
         val verifiedAtMs = map.readLongOrNull("verifiedAtMs")
+        val validUntilMs = map.readLongOrNull("validUntilMs")
+        val autoRenewing = map.readBoolean("autoRenewing", defaultValue = false)
+        val productId = map.readNonBlankString("productId")
+        val plusLimit = map.readInt("plusMonthlyDocumentLimit", SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT)
+            .coerceAtLeast(1)
+        val plusUsed = map.readInt("plusCycleUsedDocuments", 0).coerceAtLeast(0)
+        val currentCycleId = map.readNonBlankString("currentCycleId")
+        val entitlementRevision = map.readLongOrNull("entitlementRevision") ?: 0L
         val policyVersion = map.readInt("policyVersion", 1)
         val knownFingerprints = parseStringSet(map["knownDocumentFingerprints"])
         val docFeatureRights = parseDocumentFeatureRightsByDoc(map["documentFeatureRights"])
@@ -127,7 +136,14 @@ object GatewayCallableMapper {
                 plan = safePlan,
                 status = safeStatus,
                 source = rawSource,
-                verifiedAtMillis = verifiedAtMs
+                verifiedAtMillis = verifiedAtMs,
+                validUntilMillis = validUntilMs,
+                autoRenewing = autoRenewing,
+                productId = productId ?: safePlan.googlePlayProductId,
+                plusMonthlyDocumentLimit = plusLimit,
+                plusCycleUsedDocuments = plusUsed,
+                currentCycleId = currentCycleId,
+                revision = entitlementRevision
             )
         )
     }
@@ -314,6 +330,101 @@ object GatewayCallableMapper {
                 )
             )
         }
+    }
+
+    fun toVerifyGooglePlayPurchaseMap(request: VerifyGooglePlayPurchaseRequest): Map<String, Any> {
+        val payload = LinkedHashMap<String, Any>()
+        payload["operationId"] = request.operationId.value
+        payload["packageName"] = request.packageName.trim()
+        payload["productId"] = request.productId.trim().lowercase()
+        payload["purchaseToken"] = request.purchaseToken.trim()
+        request.basePlanId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            payload["basePlanId"] = it
+        }
+        request.orderId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            payload["orderId"] = it
+        }
+        return payload
+    }
+
+    fun parseVerifyGooglePlayPurchaseResult(
+        expectedOperationId: OperationId,
+        raw: Any?
+    ): VerifyGooglePlayPurchaseResult {
+        val map = asStringMap(raw) ?: return VerifyGooglePlayPurchaseResult.Failure(
+            operationId = expectedOperationId,
+            error = GatewayError(
+                category = GatewayErrorCategory.BILLING_VERIFICATION_FAILED,
+                userMessage = "Sunucu satın alma doğrulama yanıtı okunamadı.",
+                retryable = false
+            )
+        )
+        val statusRaw = map.readNonBlankString("verificationStatus")?.uppercase()
+        val quotaSnapshot = parseQuotaSnapshot(map["quotaSnapshot"])
+        if (statusRaw == null || quotaSnapshot == null) {
+            return VerifyGooglePlayPurchaseResult.Failure(
+                operationId = expectedOperationId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.BILLING_VERIFICATION_FAILED,
+                    userMessage = "Sunucu abonelik doğrulama yanıtı eksik.",
+                    retryable = false
+                )
+            )
+        }
+
+        val responseOpIdRaw = map.readNonBlankString("operationId")
+        val resolvedOpId = if (responseOpIdRaw != null && OperationId.isValid(responseOpIdRaw)) {
+            OperationId(responseOpIdRaw)
+        } else {
+            expectedOperationId
+        }
+        val productId = map.readNonBlankString("productId")
+        val userMessage = map.readNonBlankString("userMessage")
+            ?: "Abonelik durumunuz sunucu tarafından güncellendi."
+
+        if (statusRaw == "PENDING") {
+            return VerifyGooglePlayPurchaseResult.Pending(
+                operationId = resolvedOpId,
+                productId = productId,
+                userMessage = userMessage,
+                quotaSnapshot = quotaSnapshot
+            )
+        }
+
+        if (statusRaw == "INVALID") {
+            return VerifyGooglePlayPurchaseResult.Failure(
+                operationId = resolvedOpId,
+                error = GatewayError(
+                    category = GatewayErrorCategory.BILLING_VERIFICATION_FAILED,
+                    userMessage = userMessage,
+                    retryable = false
+                )
+            )
+        }
+
+        val effectivePlan = if (quotaSnapshot.entitlement.isAuthoritative) {
+            parsePlanTier(map.readNonBlankString("effectivePlan"))
+        } else {
+            PlanTier.FREE
+        }
+        val subscriptionStatus = parseSubscriptionStatus(statusRaw)
+        val validUntilMillis = map.readLongOrNull("validUntilMs")
+        val autoRenewing = map.readBoolean("autoRenewing", defaultValue = false)
+        val acknowledgedByServer = map.readBoolean("acknowledgedByServer", defaultValue = false)
+        val reusedExisting = map.readBoolean("reusedExistingVerification", defaultValue = false)
+
+        return VerifyGooglePlayPurchaseResult.Verified(
+            operationId = resolvedOpId,
+            effectivePlan = effectivePlan,
+            subscriptionStatus = subscriptionStatus,
+            productId = productId,
+            validUntilMillis = validUntilMillis,
+            autoRenewing = autoRenewing,
+            acknowledgedByServer = acknowledgedByServer,
+            reusedExistingVerification = reusedExisting,
+            userMessage = userMessage,
+            quotaSnapshot = quotaSnapshot
+        )
     }
 
     private fun parseStringSet(raw: Any?): Set<String> {

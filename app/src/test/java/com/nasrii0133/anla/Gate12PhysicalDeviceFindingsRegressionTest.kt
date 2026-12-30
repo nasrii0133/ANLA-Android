@@ -96,16 +96,20 @@ class Gate12PhysicalDeviceFindingsRegressionTest {
     @Test
     fun googleSignInErrorClassifier_classifiesOAuthSha1MismatchNetworkAndCancelSafely() {
         val (devMsg, devCode) = GoogleSignInErrorClassifier.classifyRawMessage(
-            "com.google.android.gms.common.api.ApiException: 10: DEVELOPER_ERROR"
+            "com.google.android.gms.common.api.ApiException: 10: DEVELOPER_ERROR",
+            includeInternalDiagnostics = false
         )
         assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_CONFIG, devCode)
-        assertTrue(devMsg.contains("yapılandırması"))
+        assertTrue(devMsg.contains("Google ile giriş"))
+        assertFalse(devMsg.contains("GOOGLE_OAUTH_"))
+        assertFalse(devMsg.contains("SHA-1"))
 
         val (reauthMsg, reauthCode) = GoogleSignInErrorClassifier.classifyRawMessage(
-            "[28444] Developer console is not set up correctly / caller is not authorized"
+            "[28444] Developer console is not set up correctly / caller is not authorized",
+            includeInternalDiagnostics = true
         )
         assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_CONFIG, reauthCode)
-        assertTrue(reauthMsg.contains("OAuth"))
+        assertTrue(reauthMsg.contains("GOOGLE_OAUTH_CONFIG_ERROR"))
 
         val (status16Msg, status16Code) = GoogleSignInErrorClassifier.classifyRawMessage(
             "[16] Account reauth failed."

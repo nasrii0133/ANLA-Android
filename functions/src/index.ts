@@ -13,9 +13,19 @@ import { AnalysisGatewayService } from "./gateway/analysisGatewayService";
 import { FirestoreReservationStore } from "./operations/reservationService";
 import { createSafeServerProvider } from "./providers/providerFactory";
 import {
+  GooglePlayDeveloperApiClient,
+  PlaySubscriptionsApiClient,
+  UnconfiguredPlaySubscriptionsApiClient
+} from "./billing/googlePlayDeveloperApiClient";
+import {
+  FirestoreBillingVerificationStore,
+  PurchaseVerificationService
+} from "./billing/purchaseVerificationService";
+import {
   AnalysisRequestPayload,
   ConsumeDocumentFeaturePayload,
-  RegisterDocumentScanPayload
+  RegisterDocumentScanPayload,
+  VerifyGooglePlayPurchasePayload
 } from "./shared/types";
 
 if (getApps().length === 0) {
@@ -96,6 +106,17 @@ function createAnalyzeGatewayService(): AnalysisGatewayService {
   });
 
   return new AnalysisGatewayService(store, provider, ACTIVE_RUNTIME_CONFIG);
+}
+
+function createBillingVerificationService(): PurchaseVerificationService {
+  const db = getFirestore();
+  const store = new FirestoreBillingVerificationStore(db, ACTIVE_RUNTIME_CONFIG);
+  const enableLivePlayApi =
+    !IS_SAFE_LOCAL_DEMO_EMULATOR && process.env.ANLA_ENABLE_PLAY_BILLING_API === "true";
+  const playApiClient: PlaySubscriptionsApiClient = enableLivePlayApi
+    ? new GooglePlayDeveloperApiClient()
+    : new UnconfiguredPlaySubscriptionsApiClient();
+  return new PurchaseVerificationService(store, playApiClient, ACTIVE_RUNTIME_CONFIG);
 }
 
 // NOT: Firebase Local Emulator Suite yerel App Check emülatörü sunmadığından,
@@ -218,5 +239,33 @@ export const analyzeDocumentGateway = onCall(ANALYZE_CALLABLE_OPTIONS, async (re
     }
     logger.error("analyzeDocumentGateway unexpected error");
     throw new HttpsError("internal", "Belge analizi sırasında bir sunucu hatası oluştu.");
+  }
+});
+
+// FAZ 6: Sunucu yetkili Google Play satın alma doğrulama geçidi.
+// En az yetki ilkesi: GEMINI_API_KEY sırrına veya AI sağlayıcısına erişmez;
+// ham purchaseToken loglanmaz; üretimde ANLA_ENABLE_PLAY_BILLING_API=true olmadan fail-closed davranır.
+export const verifyGooglePlayPurchaseGateway = onCall(CALLABLE_OPTIONS, async (request) => {
+  const uid = request.auth?.uid ?? "";
+  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
+  const service = createBillingVerificationService();
+  const payload = (request.data ?? {}) as VerifyGooglePlayPurchasePayload;
+
+  try {
+    logger.info("verifyGooglePlayPurchaseGateway invoked", {
+      productId: typeof payload.productId === "string" ? payload.productId : "UNKNOWN",
+      hasOperationId: Boolean(payload.operationId)
+    });
+    return await service.verifyGooglePlayPurchase({ uid, appCheckVerified }, payload);
+  } catch (err) {
+    if (err instanceof GatewayError) {
+      logger.warn("verifyGooglePlayPurchaseGateway rejected", { code: err.code });
+      throw new HttpsError(toHttpsErrorCode(err.code), err.userMessage, {
+        gatewayCode: err.code,
+        retryable: err.retryable
+      });
+    }
+    logger.error("verifyGooglePlayPurchaseGateway unexpected error");
+    throw new HttpsError("internal", "Satın alma doğrulaması şu anda tamamlanamadı.");
   }
 });

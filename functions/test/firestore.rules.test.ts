@@ -237,4 +237,43 @@ describe("ANLA Firestore Security Rules — 16 Senaryo (Gerçek Emülatör)", ()
       })
     );
   });
+
+  it("18. FAZ 6 purchaseTokens ve subscriptionEvents istemci okuma/yazma/listeleme işlemlerine tamamen kapalıdır", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, "purchaseTokens/token_hash_1"), {
+        tokenHash: "token_hash_1",
+        uid: "alice",
+        productId: "anla_plus",
+        status: "ACTIVE"
+      });
+      await setDoc(doc(adminDb, "subscriptionEvents/msg_rtdn_1"), {
+        eventId: "msg_rtdn_1",
+        source: "RTDN",
+        uid: "alice"
+      });
+    });
+
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const guestDb = testEnv.unauthenticatedContext().firestore();
+
+    for (const dbCtx of [aliceDb, bobDb, guestDb]) {
+      await assertFails(getDoc(doc(dbCtx, "purchaseTokens/token_hash_1")));
+      await assertFails(getDocs(collection(dbCtx, "purchaseTokens")));
+      await assertFails(
+        setDoc(doc(dbCtx, "purchaseTokens/forged_hash"), {
+          uid: "alice",
+          productId: "anla_pro"
+        })
+      );
+      await assertFails(getDoc(doc(dbCtx, "subscriptionEvents/msg_rtdn_1")));
+      await assertFails(getDocs(collection(dbCtx, "subscriptionEvents")));
+      await assertFails(
+        setDoc(doc(dbCtx, "subscriptionEvents/forged_event"), {
+          eventId: "forged_event"
+        })
+      );
+    }
+  });
 });

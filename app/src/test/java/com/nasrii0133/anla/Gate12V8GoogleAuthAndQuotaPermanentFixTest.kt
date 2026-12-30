@@ -64,48 +64,82 @@ class Gate12V8GoogleAuthAndQuotaPermanentFixTest {
     @Test
     fun cancellationClassifier_neverSwallowsPlayServicesReauth16OrDeveloperError() {
         // credentials-play-services-auth:1.5.0 ApiException(16) -> GetCredentialCancellationException("[16] Account reauth failed.")
-        val reauth16 = GoogleSignInErrorClassifier.classifyCancellationException(
+        val reauth16Internal = GoogleSignInErrorClassifier.classifyCancellationException(
             rawMessage = "[16] Account reauth failed.",
-            installedApkSha1 = "31:41:0B:B2:23:81:94:3C:51:DC:F6:0C:3A:76:B2:A3:1C:49:22:9E"
+            installedApkSha1 = "31:41:0B:B2:23:81:94:3C:51:DC:F6:0C:3A:76:B2:A3:1C:49:22:9E",
+            includeInternalDiagnostics = true
         )
-        assertTrue("statusCode=16 sessiz iptal olmamalı", reauth16 is GoogleSignInCredentialResult.Failure)
-        reauth16 as GoogleSignInCredentialResult.Failure
-        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_REAUTH_16, reauth16.diagnosticCode)
-        assertTrue(reauth16.message.contains("GOOGLE_OAUTH_REAUTH_16"))
+        assertTrue("statusCode=16 sessiz iptal olmamalı", reauth16Internal is GoogleSignInCredentialResult.Failure)
+        reauth16Internal as GoogleSignInCredentialResult.Failure
+        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_REAUTH_16, reauth16Internal.diagnosticCode)
+        assertTrue(reauth16Internal.message.contains("GOOGLE_OAUTH_REAUTH_16"))
+
+        // Üretim son kullanıcı modunda ham iç tanı kodu gizlenir, temiz Türkçe mesaj gösterilir.
+        val reauth16Prod = GoogleSignInErrorClassifier.classifyCancellationException(
+            rawMessage = "[16] Account reauth failed.",
+            installedApkSha1 = "F3:39:4F:D0:C6:3B:4F:44:EE:1D:EA:12:9E:5B:59:48:66:A7:6E:2B",
+            includeInternalDiagnostics = false
+        )
+        assertTrue(reauth16Prod is GoogleSignInCredentialResult.Failure)
+        reauth16Prod as GoogleSignInCredentialResult.Failure
+        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_REAUTH_16, reauth16Prod.diagnosticCode)
+        assertFalse(reauth16Prod.message.contains("GOOGLE_OAUTH_"))
+        assertFalse(reauth16Prod.message.contains("SHA-1"))
 
         val dev28444 = GoogleSignInErrorClassifier.classifyCancellationException(
             rawMessage = "During get sign-in intent, failure response from one tap: 28444: Developer console is not set up correctly",
-            installedApkSha1 = "31:41:0B:B2:23:81:94:3C:51:DC:F6:0C:3A:76:B2:A3:1C:49:22:9E"
+            installedApkSha1 = "31:41:0B:B2:23:81:94:3C:51:DC:F6:0C:3A:76:B2:A3:1C:49:22:9E",
+            includeInternalDiagnostics = true
         )
         assertTrue(dev28444 is GoogleSignInCredentialResult.Failure)
-        assertTrue((dev28444 as GoogleSignInCredentialResult.Failure).message.contains("OAuth"))
+        val devCode = (dev28444 as GoogleSignInCredentialResult.Failure).diagnosticCode.orEmpty()
+        assertTrue(devCode.startsWith("GOOGLE_OAUTH_"))
     }
 
     @Test
-    fun cancellationClassifier_detectsUnregisteredPlaySigningSha1WhenResultCanceledOccurs() {
+    fun cancellationClassifier_detectsUnregisteredPlaySigningSha1AndHidesRawSha1InProduction() {
         // Gerçek Play Store APK'sının SHA-1'i Firebase OAuth kayıtlarında yoksa,
-        // CredentialManager "activity is cancelled by the user." üretse dahi SHA-1 uyumsuzluğu raporlanır.
+        // dahili tanı modunda SHA-1 gösterilir; normal üretim modunda ham SHA-1 sızdırılmaz.
         val unregisteredSha1 = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD"
-        val result = GoogleSignInErrorClassifier.classifyCancellationException(
+        val internalResult = GoogleSignInErrorClassifier.classifyCancellationException(
             rawMessage = "activity is cancelled by the user.",
-            installedApkSha1 = unregisteredSha1
+            installedApkSha1 = unregisteredSha1,
+            includeInternalDiagnostics = true
         )
-        assertTrue(result is GoogleSignInCredentialResult.Failure)
-        result as GoogleSignInCredentialResult.Failure
-        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_SHA1_MISMATCH, result.diagnosticCode)
-        assertTrue(result.message.contains("GOOGLE_OAUTH_SHA1_MISMATCH"))
-        assertTrue(result.message.contains(unregisteredSha1))
+        assertTrue(internalResult is GoogleSignInCredentialResult.Failure)
+        internalResult as GoogleSignInCredentialResult.Failure
+        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_SHA1_MISMATCH, internalResult.diagnosticCode)
+        assertTrue(internalResult.message.contains("GOOGLE_OAUTH_SHA1_MISMATCH"))
+        assertTrue(internalResult.message.contains(unregisteredSha1))
+
+        val prodResult = GoogleSignInErrorClassifier.classifyCancellationException(
+            rawMessage = "activity is cancelled by the user.",
+            installedApkSha1 = unregisteredSha1,
+            includeInternalDiagnostics = false
+        )
+        assertTrue(prodResult is GoogleSignInCredentialResult.Failure)
+        prodResult as GoogleSignInCredentialResult.Failure
+        assertEquals(GoogleSignInErrorClassifier.CODE_OAUTH_SHA1_MISMATCH, prodResult.diagnosticCode)
+        assertFalse("Üretim kullanıcı hatası ham SHA-1 sızdırmamalı", prodResult.message.contains(unregisteredSha1))
+        assertFalse("Üretim kullanıcı hatası iç tanı kodu göstermemeli", prodResult.message.contains("GOOGLE_OAUTH_SHA1_MISMATCH"))
     }
 
     @Test
     fun cancellationClassifier_preservesTrueUserCancelWhenApkSha1MatchesRegisteredOAuth() {
         val registeredClassicSha1 = "31:41:0B:B2:23:81:94:3C:51:DC:F6:0C:3A:76:B2:A3:1C:49:22:9E"
-        val result = GoogleSignInErrorClassifier.classifyCancellationException(
+        val registeredV9ActivePlaySha1 = "F3:39:4F:D0:C6:3B:4F:44:EE:1D:EA:12:9E:5B:59:48:66:A7:6E:2B"
+        val resultClassic = GoogleSignInErrorClassifier.classifyCancellationException(
             rawMessage = "activity is cancelled by the user.",
             installedApkSha1 = registeredClassicSha1
         )
-        assertTrue("Kayıtlı SHA-1 ile gerçek geri tuşu iptali hata değil Cancelled olmalı", result is GoogleSignInCredentialResult.Cancelled)
-        assertTrue((result as GoogleSignInCredentialResult.Cancelled).userMessage.isNotBlank())
+        assertTrue("Kayıtlı Classic SHA-1 ile gerçek geri tuşu iptali Cancelled olmalı", resultClassic is GoogleSignInCredentialResult.Cancelled)
+        assertTrue((resultClassic as GoogleSignInCredentialResult.Cancelled).userMessage.isNotBlank())
+
+        val resultActivePlay = GoogleSignInErrorClassifier.classifyCancellationException(
+            rawMessage = "activity is cancelled by the user.",
+            installedApkSha1 = registeredV9ActivePlaySha1
+        )
+        assertTrue("V9 fiziksel cihazda doğrulanan Play Active SHA-1 kayıtlı tanınmalı", resultActivePlay is GoogleSignInCredentialResult.Cancelled)
     }
 
     @Test

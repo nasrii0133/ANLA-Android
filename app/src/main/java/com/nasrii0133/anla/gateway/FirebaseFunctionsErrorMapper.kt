@@ -143,6 +143,9 @@ object FirebaseFunctionsErrorMapper {
         "KILL_SWITCH_ACTIVE" -> GatewayErrorCategory.KILL_SWITCH_ACTIVE
         "IDEMPOTENCY_CONFLICT" -> GatewayErrorCategory.IDEMPOTENCY_CONFLICT
         "OPERATION_IN_PROGRESS" -> GatewayErrorCategory.OPERATION_IN_PROGRESS
+        "PURCHASE_TOKEN_OWNERSHIP_CONFLICT" -> GatewayErrorCategory.PURCHASE_TOKEN_OWNERSHIP_CONFLICT
+        "BILLING_VERIFICATION_FAILED" -> GatewayErrorCategory.BILLING_VERIFICATION_FAILED
+        "BILLING_PROVIDER_UNCONFIGURED" -> GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED
         "PROVIDER_UNAVAILABLE" -> GatewayErrorCategory.PROVIDER_UNAVAILABLE
         "PROVIDER_TIMEOUT" -> GatewayErrorCategory.TIMEOUT
         "SAFETY_BLOCKED" -> GatewayErrorCategory.SAFETY_BLOCKED
@@ -198,6 +201,12 @@ object FirebaseFunctionsErrorMapper {
             "Bu işlem kimliği daha önce kullanıldı. Lütfen yeni bir işlem başlat."
         GatewayErrorCategory.OPERATION_IN_PROGRESS ->
             "Bu analiz isteği zaten işleniyor. Lütfen tamamlanmasını bekle."
+        GatewayErrorCategory.PURCHASE_TOKEN_OWNERSHIP_CONFLICT ->
+            "Bu Google Play aboneliği başka bir ANLA hesabına bağlı görünüyor. Lütfen doğru hesapla giriş yapın."
+        GatewayErrorCategory.BILLING_VERIFICATION_FAILED ->
+            "Google Play satın alma doğrulaması tamamlanamadı. Lütfen daha sonra tekrar deneyin."
+        GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED ->
+            "Abonelik sunucu doğrulama servisi henüz etkinleştirilmemiştir."
         GatewayErrorCategory.PROVIDER_UNAVAILABLE ->
             "Sunucu geçici olarak yanıt veremiyor. Lütfen biraz sonra tekrar dene."
         GatewayErrorCategory.TIMEOUT ->

@@ -71,8 +71,9 @@ object GatewayMigrationAdapter {
             plan = resolvedPlan,
             subscriptionStatus = resolvedStatus,
             userId = cleanUid,
-            productId = resolvedPlan.googlePlayProductId,
+            productId = remoteEnt.productId ?: resolvedPlan.googlePlayProductId,
             periodEndMillis = remoteEnt.validUntilMillis,
+            autoRenewing = remoteEnt.autoRenewing,
             verifiedAtMillis = remoteEnt.verifiedAtMillis
                 ?: remoteQuota.verifiedAtMillis
                 ?: if (resolvedSource == EntitlementSource.SERVER_VERIFIED) System.currentTimeMillis() else null,
@@ -151,7 +152,10 @@ object GatewayMigrationAdapter {
             GatewayErrorCategory.GLOBAL_LIMIT_EXCEEDED -> AnalysisErrorType.RATE_LIMITED
             GatewayErrorCategory.KILL_SWITCH_ACTIVE -> AnalysisErrorType.CONFIGURATION_ERROR
             GatewayErrorCategory.OPERATION_IN_PROGRESS,
+            GatewayErrorCategory.BILLING_VERIFICATION_FAILED,
+            GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED,
             GatewayErrorCategory.PROVIDER_UNAVAILABLE -> AnalysisErrorType.SERVER_ERROR
+            GatewayErrorCategory.PURCHASE_TOKEN_OWNERSHIP_CONFLICT -> AnalysisErrorType.CONFIGURATION_ERROR
             GatewayErrorCategory.TIMEOUT -> AnalysisErrorType.TIMEOUT
             GatewayErrorCategory.NETWORK_OFFLINE -> AnalysisErrorType.NO_INTERNET
             GatewayErrorCategory.SAFETY_BLOCKED -> AnalysisErrorType.SAFETY_BLOCKED

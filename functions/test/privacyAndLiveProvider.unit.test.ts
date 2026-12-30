@@ -813,7 +813,8 @@ describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (G
       "analyzeDocumentGateway",
       "consumeDocumentFeatureGateway",
       "getQuotaStatusGateway",
-      "registerDocumentScanGateway"
+      "registerDocumentScanGateway",
+      "verifyGooglePlayPurchaseGateway"
     ]);
     // En az yetki: yalnızca analyzeDocumentGateway ANALYZE_CALLABLE_OPTIONS (GEMINI_API_KEY secret) kullanır
     const secretBoundCalls = Array.from(

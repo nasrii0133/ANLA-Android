@@ -166,7 +166,7 @@ export interface ReservationStore {
   recoverExpiredReservations(uid: string, nowMs: number): Promise<number>;
 }
 
-function buildQuotaSnapshot(
+export function buildQuotaSnapshot(
   quota: UserQuotaDoc,
   entitlement: UserEntitlementDoc,
   aiControl: SystemAiControlDoc,
@@ -175,6 +175,19 @@ function buildQuotaSnapshot(
   knownDocuments?: readonly DocumentFingerprintDoc[]
 ): QuotaSnapshotResponse {
   const normalized = normalizeQuotaWindows(quota, nowMs);
+  const effectivePlan = resolveEffectivePlan(entitlement, normalized.uid, nowMs);
+  const isExpiredPaid =
+    entitlement.tier !== "FREE" && effectivePlan === "FREE";
+  const effectiveStatus = isExpiredPaid
+    ? (entitlement.status === "REVOKED" ||
+        entitlement.status === "ON_HOLD" ||
+        entitlement.status === "PAUSED"
+        ? entitlement.status
+        : "EXPIRED")
+    : effectivePlan === "FREE"
+      ? "NONE"
+      : entitlement.status;
+
   const aiAvailableForUser =
     aiControl.aiEnabled &&
     !aiControl.maintenanceMode &&
@@ -191,10 +204,17 @@ function buildQuotaSnapshot(
       )
     : undefined;
 
+  const plusLimit = normalized.plusMonthlyDocumentLimit ?? config.plusMonthlyDocumentLimit;
+  const samePlusCycle =
+    effectivePlan === "PLUS" &&
+    Boolean(entitlement.currentCycleId) &&
+    normalized.plusCycleId === entitlement.currentCycleId;
+  const plusUsed = samePlusCycle ? (normalized.plusCycleUsedDocuments ?? 0) : 0;
+
   return {
     uid: normalized.uid,
-    planTier: entitlement.tier,
-    subscriptionStatus: entitlement.status,
+    planTier: effectivePlan,
+    subscriptionStatus: effectiveStatus,
     entitlementSource: entitlement.source,
     freeUniqueDocumentLimit: normalized.freeUniqueDocumentLimit,
     consumedUniqueDocuments: normalized.consumedUniqueDocuments,
@@ -206,12 +226,21 @@ function buildQuotaSnapshot(
     dailyRequestLimit:
       aiControl.internalTestOnly === true
         ? Math.min(aiControl.maxTestDailyRequests ?? 1, config.maxDailyRequestsPerUser)
-        : config.maxDailyRequestsPerUser,
+        : effectivePlan === "PRO"
+          ? Math.max(config.maxDailyRequestsPerUser, 150)
+          : config.maxDailyRequestsPerUser,
     dailyTokenCount: normalized.dailyTokenCount,
     dailyTokenLimit: config.maxDailyInputTokensPerUser,
     aiEnabled: aiAvailableForUser,
     verifiedAtMs: nowMs,
     policyVersion: 2,
+    validUntilMs: entitlement.validUntilMs ?? null,
+    autoRenewing: effectivePlan !== "FREE" && entitlement.autoRenewing === true,
+    productId: effectivePlan !== "FREE" ? (entitlement.productId ?? null) : null,
+    plusMonthlyDocumentLimit: plusLimit,
+    plusCycleUsedDocuments: plusUsed,
+    currentCycleId: effectivePlan === "PLUS" ? (entitlement.currentCycleId ?? normalized.plusCycleId ?? null) : null,
+    entitlementRevision: entitlement.revision ?? 1,
     ...(knownDocumentFingerprints ? { knownDocumentFingerprints } : {}),
     ...(documentFeatureRights ? { documentFeatureRights } : {})
   };
@@ -445,6 +474,23 @@ export class InMemoryReservationStore implements ReservationStore {
       });
     }
 
+    const plusLimit =
+      normalizedQuota.plusMonthlyDocumentLimit ?? this.config.plusMonthlyDocumentLimit;
+    const activeCycleId = entitlement.currentCycleId ?? normalizedQuota.plusCycleId ?? normalizedQuota.monthKeyUtc;
+    const currentPlusUsed =
+      normalizedQuota.plusCycleId === activeCycleId
+        ? (normalizedQuota.plusCycleUsedDocuments ?? 0)
+        : 0;
+
+    if (effectivePlan === "PLUS" && currentPlusUsed >= plusLimit) {
+      throw new GatewayError({
+        code: "QUOTA_EXHAUSTED",
+        userMessage:
+          `ANLA Plus aylık ${plusLimit} benzersiz belge tarama hakkınız doldu. ` +
+          "Mevcut belgelerinizin kullanılmamış özelliklerini kullanmaya devam edebilirsiniz."
+      });
+    }
+
     const nextConsumed =
       effectivePlan === "FREE"
         ? Math.min(
@@ -452,6 +498,8 @@ export class InMemoryReservationStore implements ReservationStore {
             normalizedQuota.consumedUniqueDocuments + 1
           )
         : normalizedQuota.consumedUniqueDocuments;
+    const nextPlusUsed =
+      effectivePlan === "PLUS" ? Math.min(plusLimit, currentPlusUsed + 1) : (normalizedQuota.plusCycleUsedDocuments ?? 0);
     const updatedQuota: UserQuotaDoc = {
       ...normalizedQuota,
       planTier: effectivePlan,
@@ -461,6 +509,9 @@ export class InMemoryReservationStore implements ReservationStore {
         0,
         normalizedQuota.freeUniqueDocumentLimit - nextConsumed
       ),
+      plusMonthlyDocumentLimit: plusLimit,
+      plusCycleId: effectivePlan === "PLUS" ? activeCycleId : (normalizedQuota.plusCycleId ?? null),
+      plusCycleUsedDocuments: nextPlusUsed,
       lastUpdatedAtMs: nowMs
     };
 
@@ -1207,6 +1258,24 @@ export class FirestoreReservationStore implements ReservationStore {
         });
       }
 
+      const plusLimit =
+        normalizedQuota.plusMonthlyDocumentLimit ?? this.config.plusMonthlyDocumentLimit;
+      const activeCycleId =
+        entitlement.currentCycleId ?? normalizedQuota.plusCycleId ?? normalizedQuota.monthKeyUtc;
+      const currentPlusUsed =
+        normalizedQuota.plusCycleId === activeCycleId
+          ? (normalizedQuota.plusCycleUsedDocuments ?? 0)
+          : 0;
+
+      if (effectivePlan === "PLUS" && currentPlusUsed >= plusLimit) {
+        throw new GatewayError({
+          code: "QUOTA_EXHAUSTED",
+          userMessage:
+            `ANLA Plus aylık ${plusLimit} benzersiz belge tarama hakkınız doldu. ` +
+            "Mevcut belgelerinizin kullanılmamış özelliklerini kullanmaya devam edebilirsiniz."
+        });
+      }
+
       const nextConsumed =
         effectivePlan === "FREE"
           ? Math.min(
@@ -1214,6 +1283,10 @@ export class FirestoreReservationStore implements ReservationStore {
               normalizedQuota.consumedUniqueDocuments + 1
             )
           : normalizedQuota.consumedUniqueDocuments;
+      const nextPlusUsed =
+        effectivePlan === "PLUS"
+          ? Math.min(plusLimit, currentPlusUsed + 1)
+          : (normalizedQuota.plusCycleUsedDocuments ?? 0);
       const updatedQuota: UserQuotaDoc = {
         ...normalizedQuota,
         planTier: effectivePlan,
@@ -1223,6 +1296,9 @@ export class FirestoreReservationStore implements ReservationStore {
           0,
           normalizedQuota.freeUniqueDocumentLimit - nextConsumed
         ),
+        plusMonthlyDocumentLimit: plusLimit,
+        plusCycleId: effectivePlan === "PLUS" ? activeCycleId : (normalizedQuota.plusCycleId ?? null),
+        plusCycleUsedDocuments: nextPlusUsed,
         lastUpdatedAtMs: nowMs
       };
       const initialFeatures = withFeatureConsumed(

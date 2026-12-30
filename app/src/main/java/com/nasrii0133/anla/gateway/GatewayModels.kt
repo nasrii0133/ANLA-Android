@@ -72,6 +72,9 @@ enum class GatewayErrorCategory {
     KILL_SWITCH_ACTIVE,
     IDEMPOTENCY_CONFLICT,
     OPERATION_IN_PROGRESS,
+    PURCHASE_TOKEN_OWNERSHIP_CONFLICT,
+    BILLING_VERIFICATION_FAILED,
+    BILLING_PROVIDER_UNCONFIGURED,
     PROVIDER_UNAVAILABLE,
     TIMEOUT,
     NETWORK_OFFLINE,
@@ -102,6 +105,9 @@ data class RemoteEntitlementSnapshot(
     val source: EntitlementSource = EntitlementSource.UNKNOWN,
     val verifiedAtMillis: Long? = null,
     val validUntilMillis: Long? = null,
+    val autoRenewing: Boolean = false,
+    val productId: String? = null,
+    val plusMonthlyDocumentLimit: Int = SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT,
     val plusCycleUsedDocuments: Int = 0,
     val currentCycleId: String? = null,
     val revision: Long = 0L
@@ -221,6 +227,52 @@ sealed interface ConsumeDocumentFeatureResult {
     ) : ConsumeDocumentFeatureResult
 }
 
+/**
+ * FAZ 6 — Google Play satın alma belirtecini sunucu tarafında (Google Play Developer API)
+ * doğrulamak için istek sözleşmesi.
+ *
+ * Güvenlik kuralı: [purchaseToken] asla toString() çıktısında veya loglarda açığa çıkarılmaz.
+ */
+data class VerifyGooglePlayPurchaseRequest(
+    val operationId: OperationId,
+    val packageName: String,
+    val productId: String,
+    val purchaseToken: String,
+    val basePlanId: String? = null,
+    val orderId: String? = null
+) {
+    override fun toString(): String {
+        return "VerifyGooglePlayPurchaseRequest(operationId=${operationId.value}, packageName=$packageName, productId=$productId, purchaseToken=<REDACTED>, basePlanId=$basePlanId)"
+    }
+}
+
+sealed interface VerifyGooglePlayPurchaseResult {
+    data class Verified(
+        val operationId: OperationId,
+        val effectivePlan: PlanTier,
+        val subscriptionStatus: SubscriptionStatus,
+        val productId: String?,
+        val validUntilMillis: Long?,
+        val autoRenewing: Boolean,
+        val acknowledgedByServer: Boolean,
+        val reusedExistingVerification: Boolean,
+        val userMessage: String,
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : VerifyGooglePlayPurchaseResult
+
+    data class Pending(
+        val operationId: OperationId,
+        val productId: String?,
+        val userMessage: String,
+        val quotaSnapshot: RemoteQuotaSnapshot
+    ) : VerifyGooglePlayPurchaseResult
+
+    data class Failure(
+        val operationId: OperationId,
+        val error: GatewayError
+    ) : VerifyGooglePlayPurchaseResult
+}
+
 sealed interface GatewayCallUiState<out T> {
     data object Idle : GatewayCallUiState<Nothing>
     data object Loading : GatewayCallUiState<Nothing>
@@ -275,6 +327,9 @@ object GatewayRetryPolicy {
             GatewayErrorCategory.KILL_SWITCH_ACTIVE,
             GatewayErrorCategory.IDEMPOTENCY_CONFLICT,
             GatewayErrorCategory.OPERATION_IN_PROGRESS,
+            GatewayErrorCategory.PURCHASE_TOKEN_OWNERSHIP_CONFLICT,
+            GatewayErrorCategory.BILLING_VERIFICATION_FAILED,
+            GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED,
             GatewayErrorCategory.UNAUTHENTICATED,
             GatewayErrorCategory.APP_CHECK_FAILED,
             GatewayErrorCategory.INVALID_REQUEST,

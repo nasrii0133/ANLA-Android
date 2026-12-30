@@ -1,7 +1,7 @@
 rules_version = '2';
 
-// ANLA Firestore Security Rules (Faz 5.3 Taslak - Yalnızca Yerel Emülatör Doğrulaması İçin)
-// UYARI: Kullanıcı onayı olmadan production ortamına deploy edilmemelidir.
+// ANLA Firestore Security Rules (Production & Local Emulator)
+// Tüm kota, üyelik, satın alma belirteci ve sistem yapılandırması yazmaları YALNIZCA sunucu (Admin SDK) üzerindendir.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -68,6 +68,18 @@ service cloud.firestore {
     // Günlük global kullanım sayaçları:
     // İstemci erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
     match /systemUsage/{dateKey} {
+      allow read, write: if false;
+    }
+
+    // FAZ 6: Google Play satın alma belirteci sahiplik kayıtları (SHA-256 hash; ham token içermez):
+    // Çapraz hesap replay koruması ve gizlilik gereği istemci erişimine tamamen kapalıdır.
+    match /purchaseTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // FAZ 6: RTDN ve abonelik olay denetim / idempotency kayıtları:
+    // İstemci erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
+    match /subscriptionEvents/{eventId} {
       allow read, write: if false;
     }
 

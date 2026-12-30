@@ -56,7 +56,7 @@ class EntitlementQuotaUiInstrumentedTest {
         }
 
         composeRule.onNodeWithText("Kota bilgisi yükleniyor…").assertIsDisplayed()
-        composeRule.onNodeWithText("Kalan: 5 / 5 belge").assertDoesNotExist()
+        composeRule.onNodeWithText("5 / 5 belge").assertDoesNotExist()
     }
 
     @Test
@@ -80,7 +80,7 @@ class EntitlementQuotaUiInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("Kalan: 4 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("4 / 5 belge").assertIsDisplayed()
         composeRule.onNodeWithText("Tekrar Dene").performClick()
         assertTrue(retried)
     }
@@ -120,7 +120,7 @@ class EntitlementQuotaUiInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("Kalan: 0 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("0 / 5 belge").assertIsDisplayed()
         composeRule.onNodeWithText("Ücretsiz Belge Kotası Doldu").assertIsDisplayed()
     }
 
@@ -149,8 +149,10 @@ class EntitlementQuotaUiInstrumentedTest {
         composeRule.onNodeWithText("Mevcut Plan: Ücretsiz").assertIsDisplayed()
         composeRule.onNodeWithText("2 / 5 belge").assertIsDisplayed()
         composeRule.onNodeWithText("24,99", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithText("Plus / Pro Yakında Aktif Olacak").performScrollTo().performClick()
-        composeRule.onNodeWithText("Ödeme Sistemi Henüz Aktif Değil").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("ANLA Plus").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("ANLA Pro").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Satın Alımları Geri Yükle").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Google Play Aboneliğini Yönet / İptal Et").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -230,9 +232,9 @@ class EntitlementQuotaUiInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("Kalan: 4 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("4 / 5 belge").assertIsDisplayed()
         restorationTester.emulateSavedInstanceStateRestore()
-        composeRule.onNodeWithText("Kalan: 4 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("4 / 5 belge").assertIsDisplayed()
     }
 
     @Test
@@ -264,7 +266,7 @@ class EntitlementQuotaUiInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("Kalan: 3 / 5 belge").assertIsDisplayed()
+        composeRule.onNodeWithText("3 / 5 belge").assertIsDisplayed()
     }
 
     @Test
