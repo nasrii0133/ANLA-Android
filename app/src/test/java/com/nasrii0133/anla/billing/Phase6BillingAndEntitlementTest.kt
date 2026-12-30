@@ -605,4 +605,132 @@ class Phase6BillingAndEntitlementTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun upgradeAndDowngrade_enforceAcknowledgedGuardAndUseOfficialReplacementModes() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val fakeGateway = FakeBillingClientGateway()
+            val authFlow = MutableStateFlow<String?>("uid_upgrade_guard")
+            var serverFailAuth = true
+            var verifyCalls = 0
+            val coordinator = SubscriptionPurchaseCoordinator(
+                billingGateway = fakeGateway,
+                verifyPurchaseOnServer = { req ->
+                    verifyCalls += 1
+                    if (serverFailAuth) {
+                        VerifyGooglePlayPurchaseResult.Failure(
+                            operationId = req.operationId,
+                            error = GatewayError(
+                                category = GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED,
+                                userMessage = "Google Play sunucu erişim yetkisi eksik.",
+                                retryable = false
+                            )
+                        )
+                    } else {
+                        val tier = SubscriptionCatalog.tierForProductId(req.productId) ?: PlanTier.PLUS
+                        VerifyGooglePlayPurchaseResult.Verified(
+                            operationId = req.operationId,
+                            effectivePlan = tier,
+                            subscriptionStatus = SubscriptionStatus.ACTIVE,
+                            productId = req.productId,
+                            validUntilMillis = 1_702_600_000_000L,
+                            autoRenewing = true,
+                            acknowledgedByServer = true,
+                            reusedExistingVerification = false,
+                            userMessage = "Doğrulandı.",
+                            quotaSnapshot = serverVerifiedSnapshot("uid_upgrade_guard", tier, SubscriptionStatus.ACTIVE)
+                        )
+                    }
+                },
+                refreshEntitlementFromServer = {},
+                currentEntitlementProvider = { UserEntitlement.signedInFree("uid_upgrade_guard") },
+                authUserIdFlow = authFlow,
+                packageName = "com.nasrii0133.anla",
+                scope = scope
+            )
+            coordinator.loadSubscriptionCatalog()
+            val dummyActivity = Activity()
+
+            // 1. Onaylanmamış (isAcknowledged=false) PLUS varken PRO yükseltmesi denendiğinde:
+            // Önce sunucu doğrulaması denenir; 401/403 olursa Play'e doomed upgrade gönderilmez!
+            fakeGateway.purchasesResult = BillingPurchasesQueryResult.Success(
+                listOf(
+                    BillingPurchaseRecord(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                        purchaseToken = "tok_unack_plus_1234567890",
+                        purchaseState = BillingPurchaseState.PURCHASED,
+                        isAcknowledged = false,
+                        isAutoRenewing = true
+                    )
+                )
+            )
+            val blocked = coordinator.startSubscriptionPurchase(dummyActivity, PlanTier.PRO)
+            assertTrue(blocked is BillingPurchaseFlowState.Error)
+            assertTrue((blocked as BillingPurchaseFlowState.Error).offerRestoreAction)
+            assertNull("Onaylanmamış PLUS ile Play upgrade ekranı açılmamalı", fakeGateway.lastLaunchRequest)
+            assertEquals(1, verifyCalls)
+
+            // 2. Onaylanmış (isAcknowledged=true) PLUS -> PRO yükseltmesi WITH_TIME_PRORATION kullanır
+            serverFailAuth = false
+            fakeGateway.purchasesResult = BillingPurchasesQueryResult.Success(
+                listOf(
+                    BillingPurchaseRecord(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                        purchaseToken = "tok_ack_plus_1234567890",
+                        purchaseState = BillingPurchaseState.PURCHASED,
+                        isAcknowledged = true,
+                        isAutoRenewing = true
+                    )
+                )
+            )
+            val launchedUpgrade = coordinator.startSubscriptionPurchase(dummyActivity, PlanTier.PRO)
+            assertTrue(launchedUpgrade is BillingPurchaseFlowState.Launching)
+            assertEquals("tok_ack_plus_1234567890", fakeGateway.lastLaunchRequest?.oldPurchaseToken)
+            assertEquals(SubscriptionUpgradeMode.WITH_TIME_PRORATION, fakeGateway.lastLaunchRequest?.replacementMode)
+
+            // 3. Onaylanmış, otomatik yenilenen PRO -> PLUS düşürmesi DEFERRED kullanır
+            fakeGateway.lastLaunchRequest = null
+            fakeGateway.purchasesResult = BillingPurchasesQueryResult.Success(
+                listOf(
+                    BillingPurchaseRecord(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PRO,
+                        purchaseToken = "tok_ack_pro_9876543210",
+                        purchaseState = BillingPurchaseState.PURCHASED,
+                        isAcknowledged = true,
+                        isAutoRenewing = true
+                    )
+                )
+            )
+            val launchedDowngrade = coordinator.startSubscriptionPurchase(dummyActivity, PlanTier.PLUS)
+            assertTrue(launchedDowngrade is BillingPurchaseFlowState.Launching)
+            assertEquals("tok_ack_pro_9876543210", fakeGateway.lastLaunchRequest?.oldPurchaseToken)
+            assertEquals(SubscriptionUpgradeMode.DEFERRED, fakeGateway.lastLaunchRequest?.replacementMode)
+
+            // 4. Hem PLUS hem PRO aktifken Restore çağrıldığında PRO en son doğrulanıp aktif kalır
+            fakeGateway.purchasesResult = BillingPurchasesQueryResult.Success(
+                listOf(
+                    BillingPurchaseRecord(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PRO,
+                        purchaseToken = "tok_both_pro_1234567890",
+                        purchaseState = BillingPurchaseState.PURCHASED,
+                        isAcknowledged = false,
+                        isAutoRenewing = true
+                    ),
+                    BillingPurchaseRecord(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                        purchaseToken = "tok_both_plus_1234567890",
+                        purchaseState = BillingPurchaseState.PURCHASED,
+                        isAcknowledged = false,
+                        isAutoRenewing = true
+                    )
+                )
+            )
+            coordinator.restorePurchases(userInitiated = true)
+            val finalState = coordinator.uiState.value.purchaseFlowState as BillingPurchaseFlowState.Verified
+            assertEquals(PlanTier.PRO, finalState.plan)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

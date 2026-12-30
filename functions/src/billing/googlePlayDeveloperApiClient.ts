@@ -142,6 +142,7 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
       `/purchases/subscriptionsv2/tokens/${encodedToken}`;
 
     const raw = await this.executeJsonRequest({
+      operation: "GET_SUBSCRIPTION_V2",
       url,
       method: "GET",
       accessToken,
@@ -167,6 +168,7 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
       `/purchases/subscriptions/${encodedSub}/tokens/${encodedToken}:acknowledge`;
 
     await this.executeJsonRequest({
+      operation: "ACKNOWLEDGE_SUBSCRIPTION",
       url,
       method: "POST",
       accessToken,
@@ -179,6 +181,7 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
   }
 
   private async executeJsonRequest(params: {
+    operation: "GET_SUBSCRIPTION_V2" | "ACKNOWLEDGE_SUBSCRIPTION";
     url: string;
     method: "GET" | "POST";
     accessToken: string;
@@ -188,6 +191,7 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
   }): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1000, params.timeoutMs));
+    const startedAtMs = Date.now();
 
     try {
       const response = await this.fetchImpl(params.url, {
@@ -202,26 +206,58 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
       });
 
       if (!response.ok) {
+        const upstreamDiag = await extractSafeGoogleApiErrorDiagnostics(response);
         logger.warn("GooglePlayDeveloperApi upstream error", {
+          operation: params.operation,
           httpStatus: response.status,
-          method: params.method
+          method: params.method,
+          upstreamStatus: upstreamDiag.status,
+          upstreamReason: upstreamDiag.reason,
+          upstreamDomain: upstreamDiag.domain,
+          durationMs: Math.max(0, Date.now() - startedAtMs)
         });
 
         if (response.status === 400 || response.status === 404 || response.status === 410) {
           throw new GatewayError({
             code: "BILLING_VERIFICATION_FAILED",
-            userMessage: "Google Play satın alma kaydı geçersiz veya süresi dolmuş görünüyor."
+            userMessage:
+              "Google Play hesabı veya abonelik kaydı uyuşmuyor ya da süresi dolmuş görünüyor."
           });
         }
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
           throw new GatewayError({
             code: "BILLING_PROVIDER_UNCONFIGURED",
-            userMessage: "Google Play sunucu doğrulama yetkisi doğrulanamadı."
+            userMessage:
+              "Google Play sunucu erişim yetkisi eksik veya henüz etkinleşmedi. Yetki aktif olduğunda 'Satın Alımları Geri Yükle' ile aboneliğinizi etkinleştirebilirsiniz."
+          });
+        }
+        if (response.status === 403) {
+          throw new GatewayError({
+            code: "BILLING_PROVIDER_UNCONFIGURED",
+            userMessage:
+              "Google Play sunucu abonelik doğrulama izni eksik. Yetki tamamlandığında 'Satın Alımları Geri Yükle' ile aboneliğinizi etkinleştirebilirsiniz."
+          });
+        }
+        if (response.status === 409) {
+          throw new GatewayError({
+            code: "OPERATION_IN_PROGRESS",
+            userMessage:
+              "Abonelik etkinleştirme işlemi sürüyor. Lütfen birkaç saniye sonra tekrar kontrol edin.",
+            retryable: true
+          });
+        }
+        if (response.status === 429) {
+          throw new GatewayError({
+            code: "RATE_LIMITED",
+            userMessage:
+              "Google Play doğrulama servisi şu anda yoğun. Lütfen kısa bir süre sonra tekrar deneyin.",
+            retryable: true
           });
         }
         throw new GatewayError({
           code: "PROVIDER_UNAVAILABLE",
-          userMessage: "Google Play doğrulama servisine geçici olarak ulaşılamıyor. Lütfen tekrar deneyin.",
+          userMessage:
+            "Satın alma doğrulaması geçici olarak yapılamadı. Lütfen biraz sonra 'Satın Alımları Geri Yükle' ile tekrar deneyin.",
           retryable: true
         });
       }
@@ -245,18 +281,63 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
       if (err instanceof Error && err.name === "AbortError") {
         throw new GatewayError({
           code: "PROVIDER_TIMEOUT",
-          userMessage: "Google Play doğrulama isteği zaman aşımına uğradı. Lütfen tekrar deneyin.",
-          retryable: false
+          userMessage:
+            "Satın alma doğrulama isteği zaman aşımına uğradı. Aboneliğiniz güvende; lütfen tekrar deneyin.",
+          retryable: true
         });
       }
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
-        userMessage: "Google Play doğrulama bağlantısı kurulamadı. Lütfen tekrar deneyin.",
+        userMessage:
+          "İnternet bağlantısı veya Google Play doğrulama servisi geçici hatası oluştu. Lütfen tekrar deneyin.",
         retryable: true
       });
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/**
+ * Google Play Developer API non-2xx JSON gövdesinden yalnızca güvenli, kişisel veri ve
+ * token içermeyen kısa durum/neden kodlarını çıkarır (ham mesaj/token ASLA loglanmaz).
+ */
+async function extractSafeGoogleApiErrorDiagnostics(response: Response): Promise<{
+  readonly status: string;
+  readonly reason: string;
+  readonly domain: string;
+}> {
+  const safeToken = (val: unknown): string => {
+    if (typeof val !== "string") return "UNKNOWN";
+    const clean = val.trim().replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64);
+    return clean || "UNKNOWN";
+  };
+
+  try {
+    const rawText = await response.text();
+    if (!rawText || !rawText.trim()) {
+      return { status: "UNKNOWN", reason: "UNKNOWN", domain: "UNKNOWN" };
+    }
+    const parsed = JSON.parse(rawText) as {
+      error?: {
+        status?: unknown;
+        errors?: Array<{ reason?: unknown; domain?: unknown }>;
+        details?: Array<{ reason?: unknown; domain?: unknown }>;
+      };
+    };
+    const errObj = parsed?.error;
+    const firstErr = Array.isArray(errObj?.errors) ? errObj.errors[0] : undefined;
+    const firstDetail = Array.isArray(errObj?.details)
+      ? errObj.details.find((d) => typeof d?.reason === "string")
+      : undefined;
+
+    return {
+      status: safeToken(errObj?.status),
+      reason: safeToken(firstErr?.reason ?? firstDetail?.reason),
+      domain: safeToken(firstErr?.domain ?? firstDetail?.domain)
+    };
+  } catch {
+    return { status: "UNPARSEABLE", reason: "UNKNOWN", domain: "UNKNOWN" };
   }
 }
 

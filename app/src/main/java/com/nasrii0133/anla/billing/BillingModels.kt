@@ -91,9 +91,11 @@ enum class BillingErrorCategory {
 }
 
 enum class SubscriptionUpgradeMode {
-    CHARGE_PRORATED_PRICE,
     WITH_TIME_PRORATION,
-    WITHOUT_PRORATION
+    CHARGE_PRORATED_PRICE,
+    WITHOUT_PRORATION,
+    CHARGE_FULL_PRICE,
+    DEFERRED
 }
 
 data class LaunchSubscriptionPurchaseRequest(
@@ -166,7 +168,8 @@ sealed interface BillingPurchaseFlowState {
     data class Error(
         val category: BillingErrorCategory,
         val message: String,
-        val retryable: Boolean = false
+        val retryable: Boolean = false,
+        val offerRestoreAction: Boolean = false
     ) : BillingPurchaseFlowState
 }
 

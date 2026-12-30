@@ -52,7 +52,7 @@ class SubscriptionPurchaseCoordinator(
     private val verificationMutex = Mutex()
     private val inFlightTokenHashes = mutableSetOf<String>()
     private val verifiedTokenHashesByUid = mutableMapOf<String, MutableSet<String>>()
-    private val activePlayPurchaseTokensByProduct = mutableMapOf<String, String>()
+    private val activePlayPurchasesByProduct = mutableMapOf<String, BillingPurchaseRecord>()
 
     private var currentUid: String? = null
     private var hasInitializedUser: Boolean = false
@@ -204,12 +204,101 @@ class SubscriptionPurchaseCoordinator(
             return err
         }
 
-        // Aktif başka bir ANLA aboneliği varsa yükseltme/düşürme (SubscriptionUpdateParams) hazırla
-        val existingOtherEntry = activePlayPurchaseTokensByProduct.entries
-            .firstOrNull { it.key != product.productId && it.value.isNotBlank() }
-        val replacementMode = if (existingOtherEntry != null) {
+        // 1. Satın alma veya plan değişikliği başlatmadan ÖNCE Google Play'deki güncel aktif
+        // abonelikleri tazele (bayat önbellek veya çift abonelik riskini ortadan kaldırır).
+        when (val liveQuery = billingGateway.queryActiveSubscriptionPurchases()) {
+            is BillingPurchasesQueryResult.Success -> {
+                cacheActivePlayPurchases(liveQuery.purchases)
+            }
+            is BillingPurchasesQueryResult.Failure -> Unit
+        }
+
+        // 2. Hedef paket Google Play hesabında zaten mevcutsa yeni ödeme ekranı açmadan kurtar/doğrula
+        val existingSameProduct = activePlayPurchasesByProduct[product.productId]
+        if (existingSameProduct != null) {
+            if (existingSameProduct.purchaseState == BillingPurchaseState.PENDING) {
+                val pending = BillingPurchaseFlowState.PendingPayment(
+                    productId = existingSameProduct.productId,
+                    message = "Bu abonelik için ödeme onayı Google Play tarafından bekleniyor. Ödeme tamamlandığında otomatik etkinleşecektir."
+                )
+                _uiState.update { it.copy(purchaseFlowState = pending) }
+                return pending
+            }
+            if (existingSameProduct.purchaseState == BillingPurchaseState.PURCHASED) {
+                val verified = processSinglePurchase(
+                    purchase = existingSameProduct,
+                    expectedUid = uid,
+                    allowReverifyKnown = true
+                )
+                if (verified) {
+                    refreshEntitlementFromServer()
+                }
+                return _uiState.value.purchaseFlowState
+            }
+        }
+
+        // 3. Aktif başka bir ANLA aboneliği (PLUS <-> PRO geçişi) varsa durumunu ve onayını denetle
+        var existingOtherPurchase = activePlayPurchasesByProduct.values
+            .firstOrNull { it.productId != product.productId && it.purchaseToken.isNotBlank() }
+
+        if (existingOtherPurchase != null) {
+            if (existingOtherPurchase.purchaseState == BillingPurchaseState.PENDING) {
+                val err = BillingPurchaseFlowState.Error(
+                    category = BillingErrorCategory.VERIFICATION_FAILED,
+                    message = "Mevcut aboneliğinizin ödeme onayı bekleniyor. Ödeme tamamlandığında plan değişikliği yapabilirsiniz.",
+                    retryable = false,
+                    offerRestoreAction = true
+                )
+                _uiState.update { it.copy(purchaseFlowState = err) }
+                return err
+            }
+
+            // KRİTİK GOOGLE PLAY KURALI: Mevcut abonelik henüz onaylanmamışsa (isAcknowledged=false)
+            // Google Play yükseltme/düşürmeyi "Aboneliğiniz değiştirilemez." hatasıyla reddeder.
+            // Önce sunucuda doğrulayıp onaylamayı (acknowledge) dene; onaylanmazsa plan değişimini durdur.
+            if (existingOtherPurchase.purchaseState == BillingPurchaseState.PURCHASED &&
+                !existingOtherPurchase.isAcknowledged
+            ) {
+                val acknowledgedNow = processSinglePurchase(
+                    purchase = existingOtherPurchase,
+                    expectedUid = uid,
+                    allowReverifyKnown = true
+                )
+                if (!acknowledgedNow) {
+                    return _uiState.value.purchaseFlowState
+                }
+                refreshEntitlementFromServer()
+                when (val refreshed = billingGateway.queryActiveSubscriptionPurchases()) {
+                    is BillingPurchasesQueryResult.Success -> {
+                        cacheActivePlayPurchases(refreshed.purchases)
+                        existingOtherPurchase = activePlayPurchasesByProduct.values
+                            .firstOrNull { it.productId != product.productId && it.purchaseToken.isNotBlank() }
+                    }
+                    is BillingPurchasesQueryResult.Failure -> Unit
+                }
+                if (existingOtherPurchase != null && !existingOtherPurchase.isAcknowledged) {
+                    val err = BillingPurchaseFlowState.Error(
+                        category = BillingErrorCategory.VERIFICATION_FAILED,
+                        message = "Mevcut aboneliğinizin Google Play onayı henüz tamamlanmadı. Birkaç saniye sonra 'Satın Alımları Geri Yükle' ile kontrol edip plan değişimini tekrar deneyin.",
+                        retryable = true,
+                        offerRestoreAction = true
+                    )
+                    _uiState.update { it.copy(purchaseFlowState = err) }
+                    return err
+                }
+            }
+        }
+
+        // Google Play Billing Library 8.0.0 resmi plan geçiş modları:
+        // - PLUS -> PRO yükseltme: WITH_TIME_PRORATION (anında PRO aktif + kalan PLUS süresi mahsup,
+        //   ayrı abonelik ürünlerinde evrensel uyumlu)
+        // - PRO -> PLUS düşürme: DEFERRED (aktif yenilenen abonelikte dönem sonuna kadar PRO korunur,
+        //   sonraki yenilemede PLUS'a geçilir; iptal edilmişse WITH_TIME_PRORATION)
+        val replacementMode = if (existingOtherPurchase != null) {
             if (targetTier == PlanTier.PRO) {
-                SubscriptionUpgradeMode.CHARGE_PRORATED_PRICE
+                SubscriptionUpgradeMode.WITH_TIME_PRORATION
+            } else if (existingOtherPurchase.isAutoRenewing) {
+                SubscriptionUpgradeMode.DEFERRED
             } else {
                 SubscriptionUpgradeMode.WITH_TIME_PRORATION
             }
@@ -227,7 +316,7 @@ class SubscriptionPurchaseCoordinator(
                 productId = product.productId,
                 offerToken = offer.offerToken,
                 obfuscatedAccountId = BillingAccountHashHelper.obfuscatedAccountIdForUid(uid),
-                oldPurchaseToken = existingOtherEntry?.value,
+                oldPurchaseToken = existingOtherPurchase?.purchaseToken,
                 replacementMode = replacementMode
             )
         )
@@ -243,7 +332,9 @@ class SubscriptionPurchaseCoordinator(
                 message = launchResult.userMessage,
                 retryable = launchResult.category == BillingErrorCategory.SERVICE_DISCONNECTED ||
                     launchResult.category == BillingErrorCategory.SERVICE_UNAVAILABLE ||
-                    launchResult.category == BillingErrorCategory.NETWORK_OFFLINE
+                    launchResult.category == BillingErrorCategory.NETWORK_OFFLINE,
+                offerRestoreAction = launchResult.category == BillingErrorCategory.DEVELOPER_ERROR ||
+                    launchResult.category == BillingErrorCategory.ITEM_ALREADY_OWNED
             )
         }
         _uiState.update { it.copy(purchaseFlowState = nextState) }
@@ -284,10 +375,11 @@ class SubscriptionPurchaseCoordinator(
         try {
             when (val query = billingGateway.queryActiveSubscriptionPurchases()) {
                 is BillingPurchasesQueryResult.Success -> {
-                    val supportedPurchases = query.purchases.filter {
-                        SubscriptionCatalog.tierForProductId(it.productId) != null
-                    }
-                    cacheActivePlayTokens(supportedPurchases)
+                    val supportedPurchases = query.purchases
+                        .filter { SubscriptionCatalog.tierForProductId(it.productId) != null }
+                        // Birden fazla aktif abonelik varsa PRO en son doğrulanır ki en yüksek hak aktif kalsın
+                        .sortedBy { if (it.productId == SubscriptionCatalog.PRODUCT_ID_PRO) 1 else 0 }
+                    cacheActivePlayPurchases(supportedPurchases)
 
                     if (supportedPurchases.isEmpty()) {
                         refreshEntitlementFromServer()
@@ -308,6 +400,9 @@ class SubscriptionPurchaseCoordinator(
                                 allowReverifyKnown = userInitiated
                             )
                             if (ok) verifiedAny = true
+                        }
+                        if (verifiedAny) {
+                            refreshEntitlementFromServer()
                         }
                         if (userInitiated && verifiedAny) {
                             _uiState.update {
@@ -426,13 +521,18 @@ class SubscriptionPurchaseCoordinator(
                     }
                     return
                 }
-                cacheActivePlayTokens(event.purchases)
+                cacheActivePlayPurchases(event.purchases)
+                var verifiedAny = false
                 for (purchase in event.purchases) {
-                    processSinglePurchase(
+                    val ok = processSinglePurchase(
                         purchase = purchase,
                         expectedUid = uid,
                         allowReverifyKnown = false
                     )
+                    if (ok) verifiedAny = true
+                }
+                if (verifiedAny) {
+                    refreshEntitlementFromServer()
                 }
             }
         }
@@ -570,19 +670,25 @@ class SubscriptionPurchaseCoordinator(
                             BillingErrorCategory.OWNERSHIP_CONFLICT
                         GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED ->
                             BillingErrorCategory.PROVIDER_UNCONFIGURED
-                        GatewayErrorCategory.NETWORK_OFFLINE ->
+                        GatewayErrorCategory.NETWORK_OFFLINE,
+                        GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                        GatewayErrorCategory.TIMEOUT ->
                             BillingErrorCategory.NETWORK_OFFLINE
                         GatewayErrorCategory.UNAUTHENTICATED ->
                             BillingErrorCategory.ACCOUNT_REQUIRED
                         else -> BillingErrorCategory.VERIFICATION_FAILED
                     }
+                    val offerRestore = mappedCategory == BillingErrorCategory.PROVIDER_UNCONFIGURED ||
+                        mappedCategory == BillingErrorCategory.NETWORK_OFFLINE ||
+                        mappedCategory == BillingErrorCategory.VERIFICATION_FAILED
                     _uiState.update {
                         it.copy(
                             purchaseFlowState = BillingPurchaseFlowState.Error(
                                 category = mappedCategory,
                                 message = result.error.userMessage,
                                 retryable = result.error.retryable ||
-                                    mappedCategory == BillingErrorCategory.NETWORK_OFFLINE
+                                    mappedCategory == BillingErrorCategory.NETWORK_OFFLINE,
+                                offerRestoreAction = offerRestore
                             )
                         )
                     }
@@ -615,7 +721,7 @@ class SubscriptionPurchaseCoordinator(
             if (!previousUid.isNullOrBlank()) {
                 verifiedTokenHashesByUid.remove(previousUid)
             }
-            activePlayPurchaseTokensByProduct.clear()
+            activePlayPurchasesByProduct.clear()
         }
         lastSilentSyncAtMillis = 0L
         _uiState.update {
@@ -628,13 +734,14 @@ class SubscriptionPurchaseCoordinator(
         }
     }
 
-    private fun cacheActivePlayTokens(purchases: List<BillingPurchaseRecord>) {
-        activePlayPurchaseTokensByProduct.clear()
+    private fun cacheActivePlayPurchases(purchases: List<BillingPurchaseRecord>) {
+        activePlayPurchasesByProduct.clear()
         purchases.filter {
-            it.purchaseState == BillingPurchaseState.PURCHASED &&
+            (it.purchaseState == BillingPurchaseState.PURCHASED ||
+                it.purchaseState == BillingPurchaseState.PENDING) &&
                 SubscriptionCatalog.tierForProductId(it.productId) != null
         }.forEach { purchase ->
-            activePlayPurchaseTokensByProduct[purchase.productId] = purchase.purchaseToken
+            activePlayPurchasesByProduct[purchase.productId] = purchase
         }
     }
 

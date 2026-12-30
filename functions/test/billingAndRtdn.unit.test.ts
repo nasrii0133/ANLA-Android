@@ -735,4 +735,93 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
     assert.equal(staleOldRtdn.outcome, "SUPERSEDED_TOKEN_IGNORED");
     assert.equal(store.entitlements.get("user_up")?.tier, "PRO");
   });
+
+  it("9. Google Play API 401/403/409/429/503 hatalarını ayrıştırır ve ham token/sır sızdırmaz", async () => {
+    const makeClient = (status: number, body: Record<string, unknown>) =>
+      new GooglePlayDeveloperApiClient({
+        accessTokenProvider: async () => "mock_access_token",
+        fetchImpl: (async () =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: { "Content-Type": "application/json" }
+          })) as unknown as typeof fetch
+      });
+
+    // 401 UNAUTHENTICATED / Play Console permission missing
+    await assert.rejects(
+      () =>
+        makeClient(401, {
+          error: {
+            code: 401,
+            status: "UNAUTHENTICATED",
+            errors: [{ domain: "androidpublisher", reason: "permissionDenied" }]
+          }
+        }).getSubscriptionV2({
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          purchaseToken: VALID_TOKEN,
+          timeoutMs: 2000
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.code === "BILLING_PROVIDER_UNCONFIGURED" &&
+        err.userMessage.includes("erişim yetkisi") &&
+        !err.userMessage.includes(VALID_TOKEN)
+    );
+
+    // 403 PERMISSION_DENIED
+    await assert.rejects(
+      () =>
+        makeClient(403, {
+          error: {
+            code: 403,
+            status: "PERMISSION_DENIED",
+            errors: [{ domain: "androidpublisher", reason: "insufficientPermissions" }]
+          }
+        }).getSubscriptionV2({
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          purchaseToken: VALID_TOKEN,
+          timeoutMs: 2000
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.code === "BILLING_PROVIDER_UNCONFIGURED" &&
+        err.userMessage.includes("doğrulama izni")
+    );
+
+    // 409 CONFLICT -> OPERATION_IN_PROGRESS
+    await assert.rejects(
+      () =>
+        makeClient(409, { error: { code: 409, status: "ABORTED" } }).getSubscriptionV2({
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          purchaseToken: VALID_TOKEN,
+          timeoutMs: 2000
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError && err.code === "OPERATION_IN_PROGRESS" && err.retryable
+    );
+
+    // 429 RATE_LIMITED
+    await assert.rejects(
+      () =>
+        makeClient(429, { error: { code: 429, status: "RESOURCE_EXHAUSTED" } }).getSubscriptionV2({
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          purchaseToken: VALID_TOKEN,
+          timeoutMs: 2000
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError && err.code === "RATE_LIMITED" && err.retryable
+    );
+
+    // 503 PROVIDER_UNAVAILABLE
+    await assert.rejects(
+      () =>
+        makeClient(503, { error: { code: 503, status: "UNAVAILABLE" } }).getSubscriptionV2({
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          purchaseToken: VALID_TOKEN,
+          timeoutMs: 2000
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE" && err.retryable
+    );
+  });
 });

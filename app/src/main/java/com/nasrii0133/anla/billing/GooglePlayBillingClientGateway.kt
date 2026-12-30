@@ -284,6 +284,10 @@ class GooglePlayBillingClientGateway(
                     BillingFlowParams.SubscriptionUpdateParams.ReplacementMode.CHARGE_PRORATED_PRICE
                 SubscriptionUpgradeMode.WITHOUT_PRORATION ->
                     BillingFlowParams.SubscriptionUpdateParams.ReplacementMode.WITHOUT_PRORATION
+                SubscriptionUpgradeMode.CHARGE_FULL_PRICE ->
+                    BillingFlowParams.SubscriptionUpdateParams.ReplacementMode.CHARGE_FULL_PRICE
+                SubscriptionUpgradeMode.DEFERRED ->
+                    BillingFlowParams.SubscriptionUpdateParams.ReplacementMode.DEFERRED
                 SubscriptionUpgradeMode.WITH_TIME_PRORATION, null ->
                     BillingFlowParams.SubscriptionUpdateParams.ReplacementMode.WITH_TIME_PRORATION
             }
@@ -359,7 +363,7 @@ class GooglePlayBillingClientGateway(
                 BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED ->
                     BillingErrorCategory.ITEM_ALREADY_OWNED to "Bu abonelik hesabınızda zaten aktif görünüyor."
                 BillingClient.BillingResponseCode.DEVELOPER_ERROR ->
-                    BillingErrorCategory.DEVELOPER_ERROR to "Abonelik isteği yapılandırması doğrulanamadı."
+                    BillingErrorCategory.DEVELOPER_ERROR to "Abonelik geçişi şu anda yapılamıyor. Mevcut aboneliğinizin onaylandığından emin olup 'Satın Alımları Geri Yükle' ile tekrar deneyin."
                 else ->
                     BillingErrorCategory.UNKNOWN to "Google Play satın alma işlemi tamamlanamadı. Lütfen daha sonra tekrar deneyin."
             }

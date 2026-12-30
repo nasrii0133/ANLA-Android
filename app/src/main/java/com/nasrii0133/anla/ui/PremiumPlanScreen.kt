@@ -312,6 +312,8 @@ fun PremiumPlanScreen(
                 BillingFlowStatusBanner(
                     purchaseFlowState = billingState.purchaseFlowState,
                     lastRestoreMessage = billingState.lastRestoreMessage,
+                    isBusy = billingState.isBusy,
+                    onRestorePurchases = onRestorePurchases,
                     onDismiss = onClearBillingFeedback
                 )
 
@@ -431,6 +433,29 @@ fun PremiumPlanScreen(
                 }
 
                 Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+                // Aktif ücretli plandan geçişte net zamanlama açıklaması
+                val planSwitchNote = when {
+                    entitlementState.activePlan == PlanTier.PLUS && selectedTier == PlanTier.PRO ->
+                        "Pro'ya yükseltme anında aktif olur; mevcut Plus dönemindeki kalan süren Google Play tarafından otomatik mahsup edilir."
+                    entitlementState.activePlan == PlanTier.PRO && selectedTier == PlanTier.PLUS ->
+                        "Plus'a geçiş mevcut Pro fatura döneminin sonunda otomatik uygulanır; dönem sonuna kadar Pro hakların korunur."
+                    else -> null
+                }
+                if (planSwitchNote != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(AnlaRadius.Md),
+                        color = colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = planSwitchNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(AnlaSpacing.Md)
+                        )
+                    }
+                }
 
                 // 5. Güçlü Birincil Pill CTA + "Ücretsiz devam et"
                 AnlaPrimaryButton(
@@ -642,6 +667,8 @@ private fun IncludedFeatureCell(
 private fun BillingFlowStatusBanner(
     purchaseFlowState: BillingPurchaseFlowState,
     lastRestoreMessage: String?,
+    isBusy: Boolean,
+    onRestorePurchases: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -771,22 +798,38 @@ private fun BillingFlowStatusBanner(
                 shape = RoundedCornerShape(AnlaRadius.Md),
                 color = colorScheme.errorContainer
             ) {
-                Row(
-                    modifier = Modifier.padding(AnlaSpacing.Md),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = purchaseFlowState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onDismiss) {
+                Column(modifier = Modifier.padding(AnlaSpacing.Md)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "Kapat",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colorScheme.error
+                            text = purchaseFlowState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = onDismiss) {
+                            Text(
+                                text = "Kapat",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.error
+                            )
+                        }
+                    }
+                    if (purchaseFlowState.offerRestoreAction || purchaseFlowState.retryable) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextButton(
+                            onClick = onRestorePurchases,
+                            enabled = !isBusy,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = "Satın Alımları Geri Yükle / Tekrar Kontrol Et",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.error
+                            )
+                        }
                     }
                 }
             }
