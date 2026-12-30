@@ -1,5 +1,5 @@
 import type { Auth } from "firebase-admin/auth";
-import type { Firestore } from "firebase-admin/firestore";
+import { Timestamp, type Firestore } from "firebase-admin/firestore";
 import { CostGuardConfig } from "../config/costGuardConfig";
 import { utcDayKey } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
@@ -180,6 +180,7 @@ export class InMemoryAccountDeletionStore implements AccountDeletionStore {
         nowMs,
         config: this.config,
         earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+        mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
         markDeleted: isFirstFence
       });
       this.state.ledgers.set(entry.id, {
@@ -341,23 +342,27 @@ export class FirestoreAccountDeletionStore implements AccountDeletionStore {
           nowMs,
           config: this.config,
           earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+          mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
           markDeleted: isFirstFence
         });
         tx.set(this.db.collection("quotaIdentityLedger").doc(entry.id), {
           ...updated,
           currentBoundUid: null,
           activeFreeSlotReservations: 0,
-          lastDeletedAtMs: existing?.lastDeletedAtMs ?? nowMs
+          lastDeletedAtMs: existing?.lastDeletedAtMs ?? nowMs,
+          expireAt: Timestamp.fromMillis(updated.retentionExpiresAtMs)
         } satisfies QuotaIdentityLedgerDoc);
       }
 
+      const tombstoneRetentionMs = computeTombstoneRetentionExpiryMs(nowMs, this.config);
       const nextTombstone: DeletedAccountTombstoneDoc = {
         uid,
         status: existingTombstone?.status === "DELETED" ? "DELETED" : "DELETING",
         startedAtMs: existingTombstone?.startedAtMs ?? nowMs,
         completedAtMs: existingTombstone?.completedAtMs ?? null,
         hadActiveGooglePlaySubscription: hadActive,
-        retentionExpiresAtMs: computeTombstoneRetentionExpiryMs(nowMs, this.config)
+        retentionExpiresAtMs: tombstoneRetentionMs,
+        expireAt: Timestamp.fromMillis(tombstoneRetentionMs)
       };
       tx.set(tombstoneRef, nextTombstone);
 
@@ -367,20 +372,30 @@ export class FirestoreAccountDeletionStore implements AccountDeletionStore {
 
   async purgeUserPersonalData(params: { uid: string; nowMs: number }): Promise<void> {
     const { uid, nowMs } = params;
+    const BATCH_LIMIT = 400;
+    const MAX_PAGINATION_ROUNDS = 50;
 
-    // 1. Kullanıcının tüm operasyonlarını sorgula; aktif rezervasyonların global kilidini çöz ve sil
-    const opsSnap = await this.db
-      .collection("userOperations")
-      .where("uid", "==", uid)
-      .get();
-
+    // 1. Kullanıcının tüm operasyonlarını sayfalı olarak sil; aktif rezervasyon kilitlerini çöz
     const reservedDayDecrements = new Map<string, number>();
-    for (const docSnap of opsSnap.docs) {
-      const op = docSnap.data() as UserOperationDoc;
-      if (op.status === "RESERVED" || op.status === "PROCESSING") {
-        const dk = utcDayKey(op.reservedAtMs);
-        reservedDayDecrements.set(dk, (reservedDayDecrements.get(dk) ?? 0) + 1);
+    for (let round = 0; round < MAX_PAGINATION_ROUNDS; round++) {
+      const opsSnap = await this.db
+        .collection("userOperations")
+        .where("uid", "==", uid)
+        .limit(BATCH_LIMIT)
+        .get();
+      if (opsSnap.empty) break;
+
+      const batch = this.db.batch();
+      for (const docSnap of opsSnap.docs) {
+        const op = docSnap.data() as UserOperationDoc;
+        if (op.status === "RESERVED" || op.status === "PROCESSING") {
+          const dk = utcDayKey(op.reservedAtMs);
+          reservedDayDecrements.set(dk, (reservedDayDecrements.get(dk) ?? 0) + 1);
+        }
+        batch.delete(docSnap.ref);
       }
+      await batch.commit();
+      if (opsSnap.size < BATCH_LIMIT) break;
     }
 
     for (const [dayKey, count] of reservedDayDecrements.entries()) {
@@ -396,44 +411,46 @@ export class FirestoreAccountDeletionStore implements AccountDeletionStore {
       });
     }
 
-    // 2. Alt koleksiyonları (parmak izleri, karşılaştırmalar) ve operasyonları batch ile sil
-    const fpItemsSnap = await this.db
-      .collection("userDocumentFingerprints")
-      .doc(uid)
-      .collection("items")
-      .get();
-    const pairItemsSnap = await this.db
-      .collection("userDocumentComparisons")
-      .doc(uid)
-      .collection("pairs")
-      .get();
-
-    const refsToDelete = [
-      ...opsSnap.docs.map((d) => d.ref),
-      ...fpItemsSnap.docs.map((d) => d.ref),
-      ...pairItemsSnap.docs.map((d) => d.ref),
-      this.db.collection("userDocumentFingerprints").doc(uid),
-      this.db.collection("userDocumentComparisons").doc(uid),
-      this.db.collection("users").doc(uid),
-      this.db.collection("userQuotas").doc(uid),
-      this.db.collection("userEntitlements").doc(uid)
-    ];
-
-    const BATCH_LIMIT = 400;
-    for (let i = 0; i < refsToDelete.length; i += BATCH_LIMIT) {
-      const slice = refsToDelete.slice(i, i + BATCH_LIMIT);
-      const batch = this.db.batch();
-      for (const ref of slice) {
-        batch.delete(ref);
+    // 2. Alt koleksiyonları (parmak izleri, karşılaştırmalar) sayfalı batch ile sil
+    const purgeSubcollection = async (
+      parentCollection: "userDocumentFingerprints" | "userDocumentComparisons",
+      subcollection: "items" | "pairs"
+    ) => {
+      for (let round = 0; round < MAX_PAGINATION_ROUNDS; round++) {
+        const snap = await this.db
+          .collection(parentCollection)
+          .doc(uid)
+          .collection(subcollection)
+          .limit(BATCH_LIMIT)
+          .get();
+        if (snap.empty) break;
+        const batch = this.db.batch();
+        for (const docSnap of snap.docs) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+        if (snap.size < BATCH_LIMIT) break;
       }
-      await batch.commit();
-    }
+    };
 
-    // 3. Satın alma belirteci sahiplik kayıtlarını SİLMEDEN hesap silinme zamanını işaretle
-    // (Cross-account replay koruması kalıcı olarak korunur).
+    await purgeSubcollection("userDocumentFingerprints", "items");
+    await purgeSubcollection("userDocumentComparisons", "pairs");
+
+    // 3. Kök kişisel belgeleri tek batch ile temizle
+    const rootBatch = this.db.batch();
+    rootBatch.delete(this.db.collection("userDocumentFingerprints").doc(uid));
+    rootBatch.delete(this.db.collection("userDocumentComparisons").doc(uid));
+    rootBatch.delete(this.db.collection("users").doc(uid));
+    rootBatch.delete(this.db.collection("userQuotas").doc(uid));
+    rootBatch.delete(this.db.collection("userEntitlements").doc(uid));
+    await rootBatch.commit();
+
+    // 4. Satın alma belirteci sahiplik kayıtlarını SİLMEDEN hesap silinme zamanını işaretle
+    // (Cross-account replay koruması kalıcı olarak korunur; aynı kimlikli güvenli restore için işaretlenir).
     const tokensSnap = await this.db
       .collection("purchaseTokens")
       .where("uid", "==", uid)
+      .limit(BATCH_LIMIT)
       .get();
     if (!tokensSnap.empty) {
       const batch = this.db.batch();
@@ -451,13 +468,15 @@ export class FirestoreAccountDeletionStore implements AccountDeletionStore {
     await this.db.runTransaction(async (tx) => {
       const snap = await tx.get(tombstoneRef);
       const prev = snap.exists ? (snap.data() as DeletedAccountTombstoneDoc) : undefined;
+      const retentionMs = computeTombstoneRetentionExpiryMs(params.nowMs, this.config);
       tx.set(tombstoneRef, {
         uid: params.uid,
         status: "DELETED",
         startedAtMs: prev?.startedAtMs ?? params.nowMs,
         completedAtMs: params.nowMs,
         hadActiveGooglePlaySubscription: prev?.hadActiveGooglePlaySubscription ?? false,
-        retentionExpiresAtMs: computeTombstoneRetentionExpiryMs(params.nowMs, this.config)
+        retentionExpiresAtMs: retentionMs,
+        expireAt: Timestamp.fromMillis(retentionMs)
       } satisfies DeletedAccountTombstoneDoc);
     });
   }
@@ -548,6 +567,53 @@ export class AccountDeletionService {
       status: "DELETED",
       deletedPersonalData: true,
       quotaHistoryPreservedForAntiAbuse: Boolean(auth.identityKeys?.canAccessPersistentLedger),
+      hadActiveGooglePlaySubscription,
+      deletedAtMs: completedAtMs
+    };
+  }
+
+  /**
+   * V11 Eski İstemci Doğrudan `firebaseUser.delete()` Bypass Koruması:
+   * - Eski V11 istemcisi `deleteAccountGateway` çağırmadan doğrudan Firebase Auth SDK'sı ile
+   *   hesabı silerse `onAuthUserDeletedCleanup` (Auth onDelete tetikleyicisi) bu metodu çalıştırır.
+   * - `deleteAccountGateway` ile zaten silinmiş hesaplarda tam idempotent çalışır
+   *   (`deletionCount` iki kez artmaz, mühürlenen kota defteri bozulmaz).
+   */
+  async handleDirectAuthUserDeleted(params: {
+    readonly uid: string;
+    readonly identityKeys?: ResolvedIdentityKeys;
+  }): Promise<DeleteAccountResponse> {
+    const cleanUid = params.uid?.trim() ?? "";
+    if (!cleanUid) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "Geçersiz silinen kullanıcı kimliği."
+      });
+    }
+
+    const nowMs = this.clock();
+    const { hadActiveGooglePlaySubscription } =
+      await this.store.fenceAccountAndPreserveLedger({
+        uid: cleanUid,
+        identityKeys: params.identityKeys,
+        nowMs
+      });
+
+    await this.store.purgeUserPersonalData({
+      uid: cleanUid,
+      nowMs
+    });
+
+    const completedAtMs = this.clock();
+    await this.store.markDeletionCompleted({
+      uid: cleanUid,
+      nowMs: completedAtMs
+    });
+
+    return {
+      status: "DELETED",
+      deletedPersonalData: true,
+      quotaHistoryPreservedForAntiAbuse: Boolean(params.identityKeys?.canAccessPersistentLedger),
       hadActiveGooglePlaySubscription,
       deletedAtMs: completedAtMs
     };

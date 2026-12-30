@@ -76,13 +76,60 @@ export interface ReconciledQuotaCounters {
   readonly effectiveRemaining: number;
   readonly maxActiveFreeReservations: number;
   readonly earliestGrantIssuedAtMs: number | null;
+  /** Eşleşen tüm defterlerin birleşiminden (set union) gelen gizlilik-minimal belge belirteçleri */
+  readonly mergedDocKeyedHashes: string[];
+}
+
+export function mergeBoundedDocKeyedHashes(
+  lists: ReadonlyArray<readonly string[] | undefined>,
+  maxEntries: number,
+  additionalToken?: string | null
+): string[] {
+  const limit = Math.max(1, maxEntries);
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const push = (token: string | null | undefined) => {
+    if (!token || typeof token !== "string") return;
+    const clean = token.trim();
+    if (!clean || seen.has(clean) || merged.length >= limit) return;
+    seen.add(clean);
+    merged.push(clean);
+  };
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) push(item);
+  }
+  push(additionalToken);
+  return merged;
+}
+
+export function isDocumentAlreadyInLedgers(params: {
+  readonly ledgers: readonly QuotaIdentityLedgerDoc[];
+  readonly identityKeys?: ResolvedIdentityKeys;
+  readonly documentFingerprint: string;
+}): boolean {
+  const { ledgers, identityKeys, documentFingerprint } = params;
+  if (!identityKeys?.deriveDocumentTokens || !documentFingerprint.trim()) {
+    return false;
+  }
+  const { activeToken, previousToken } = identityKeys.deriveDocumentTokens(documentFingerprint);
+  for (const ledger of ledgers) {
+    const hashes = ledger.consumedDocKeyedHashes;
+    if (!Array.isArray(hashes) || hashes.length === 0) continue;
+    if (hashes.includes(activeToken) || (previousToken && hashes.includes(previousToken))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Mevcut `userQuotas/{uid}` ile tüm eşleşen `quotaIdentityLedger/{fp}` kayıtlarını
- * monotonik maksimum kuralıyla birleştirir:
+ * monotonik maksimum + benzersiz anahtarlı belge küme birleşimi kuralıyla birleştirir:
  * - Mevcut kullanıcıların haklarını asla sıfırlamaz (`3/5` -> `3/5`, `0/5` -> `0/5`).
  * - Yeniden kayıt olan hesapların eski harcanmış kredilerini eksiksiz devralır.
+ * - E-posta + Google SUB kimlik birleştirmelerinde ayrı belgelerin toplamı eksik sayılmaz
+ *   ve aynı belge iki kez sayılmaz.
  * - Kota hiçbir koşulda negatif olmaz ve üst sınırı aşmaz.
  */
 export function reconcileQuotaWithLedgers(params: {
@@ -113,14 +160,20 @@ export function reconcileQuotaWithLedgers(params: {
     }
   }
 
-  const effectiveConsumed = Math.min(freeLimit, Math.max(0, maxConsumed));
+  const mergedDocKeyedHashes = mergeBoundedDocKeyedHashes(
+    params.ledgers.map((l) => l.consumedDocKeyedHashes),
+    freeLimit
+  );
+  const combinedConsumed = Math.max(maxConsumed, mergedDocKeyedHashes.length);
+  const effectiveConsumed = Math.min(freeLimit, Math.max(0, combinedConsumed));
   const effectiveRemaining = Math.max(0, freeLimit - effectiveConsumed);
 
   return {
     effectiveConsumed,
     effectiveRemaining,
     maxActiveFreeReservations,
-    earliestGrantIssuedAtMs
+    earliestGrantIssuedAtMs,
+    mergedDocKeyedHashes
   };
 }
 
@@ -140,6 +193,8 @@ export function buildUpdatedLedgerDoc(params: {
   readonly config: CostGuardConfig;
   readonly earliestGrantIssuedAtMs?: number | null;
   readonly markDeleted?: boolean;
+  readonly mergedDocKeyedHashes?: readonly string[];
+  readonly addedDocKeyedHash?: string | null;
 }): QuotaIdentityLedgerDoc {
   const {
     existing,
@@ -151,11 +206,17 @@ export function buildUpdatedLedgerDoc(params: {
   } = params;
 
   const clampedLimit = Math.max(1, freeUniqueDocumentLimit);
+  const nextDocHashes = mergeBoundedDocKeyedHashes(
+    [existing?.consumedDocKeyedHashes, params.mergedDocKeyedHashes],
+    clampedLimit,
+    params.addedDocKeyedHash
+  );
   const monotonicConsumed = Math.min(
     clampedLimit,
     Math.max(
       existing?.consumedUniqueDocuments ?? 0,
-      Math.max(0, params.consumedUniqueDocuments)
+      Math.max(0, params.consumedUniqueDocuments),
+      nextDocHashes.length
     )
   );
   const clampedActiveReservations = Math.max(0, params.activeFreeSlotReservations);
@@ -185,6 +246,7 @@ export function buildUpdatedLedgerDoc(params: {
     identityType,
     freeUniqueDocumentLimit: clampedLimit,
     consumedUniqueDocuments: monotonicConsumed,
+    consumedDocKeyedHashes: nextDocHashes,
     activeFreeSlotReservations: clampedActiveReservations,
     initialGrantIssuedAtMs,
     currentBoundUid: nextBoundUid,

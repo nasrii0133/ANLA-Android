@@ -107,6 +107,8 @@ class UiModernizationScreenshotTest {
         DOCUMENTS,
         PROFILE,
         MEMBERSHIP,
+        MEMBERSHIP_PRO,
+        GUEST_HOME,
         SETTINGS,
         QUOTA_EXHAUSTED
     }
@@ -541,6 +543,53 @@ class UiModernizationScreenshotTest {
                             onBack = {}
                         )
 
+                        DemoScreen.MEMBERSHIP_PRO -> PremiumPlanScreen(
+                            quotaState = demoQuota,
+                            entitlementState = EntitlementQuotaUiState(
+                                isLoading = false,
+                                activePlan = PlanTier.PLUS,
+                                entitlementSource = EntitlementSource.SERVER_VERIFIED,
+                                isGuest = false,
+                                totalDocuments = 100,
+                                usedDocuments = 12,
+                                remainingDocuments = 88,
+                                hasVerifiedQuota = true
+                            ),
+                            billingState = demoBillingState,
+                            isSignedIn = true,
+                            onBack = {}
+                        )
+
+                        DemoScreen.GUEST_HOME -> Scaffold(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            bottomBar = { AnlaBottomBar(currentRoute = AnlaRoutes.HOME, onSelectTab = {}) }
+                        ) { pad ->
+                            Box(modifier = Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
+                                HomeScreen(
+                                    currentUser = null,
+                                    quotaState = DocumentQuotaState(isLoaded = true),
+                                    entitlementState = EntitlementQuotaUiState(
+                                        isLoading = false,
+                                        activePlan = PlanTier.FREE,
+                                        isGuest = true,
+                                        totalDocuments = 5,
+                                        usedDocuments = 0,
+                                        remainingDocuments = 5,
+                                        hasVerifiedQuota = true
+                                    ),
+                                    analysisState = AnalysisUiState(),
+                                    onScanWithCamera = {},
+                                    onPickFromGallery = {},
+                                    onPickFromFiles = {},
+                                    onOpenComparison = {},
+                                    onOpenAnalysisResult = {},
+                                    onOpenPremium = {},
+                                    onOpenSettings = {},
+                                    onOpenSignIn = {}
+                                )
+                            }
+                        }
+
                         DemoScreen.SETTINGS -> SettingsScreen(
                             themeMode = if (darkMode.value) AppThemeMode.DARK else AppThemeMode.LIGHT,
                             historyCount = sampleHistory.size,
@@ -635,6 +684,9 @@ class UiModernizationScreenshotTest {
         capture(DemoScreen.PROFILE, true, "profile_dark")
         capture(DemoScreen.MEMBERSHIP, false, "membership_light")
         capture(DemoScreen.MEMBERSHIP, true, "membership_dark")
+        capture(DemoScreen.MEMBERSHIP_PRO, false, "membership_pro_light")
+        capture(DemoScreen.MEMBERSHIP_PRO, true, "membership_pro_dark")
+        capture(DemoScreen.GUEST_HOME, false, "guest_home_light")
         capture(DemoScreen.MEMBERSHIP, false, "membership_font15_light", scale = 1.5f)
         capture(DemoScreen.SETTINGS, false, "settings_light")
         capture(DemoScreen.SETTINGS, true, "settings_dark")

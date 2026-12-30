@@ -828,6 +828,11 @@ describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (G
       (m) => m[1]
     ).sort();
     assert.deepEqual(pubSubExports, ["handlePlayRtdnPubSub"]);
+    const authDeleteExports = Array.from(
+      indexSource.matchAll(/export\s+const\s+([A-Za-z0-9_]+)\s*=\s*functionsV1[\s\S]*?\.auth\.user\(\)\s*\.onDelete/g),
+      (m) => m[1]
+    ).sort();
+    assert.deepEqual(authDeleteExports, ["onAuthUserDeletedCleanup"]);
     assert.equal(indexSource.includes("firebase-ai"), false);
     assert.equal(indexSource.includes("LEGACY_CLIENT"), false);
   });

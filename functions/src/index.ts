@@ -2,6 +2,7 @@ import { getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { defineSecret } from "firebase-functions/params";
+import * as functionsV1 from "firebase-functions/v1";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onMessagePublished } from "firebase-functions/v2/pubsub";
 import * as logger from "firebase-functions/logger";
@@ -21,6 +22,7 @@ import { FirestoreReservationStore } from "./operations/reservationService";
 import { createSafeServerProvider } from "./providers/providerFactory";
 import {
   extractVerifiedAuthIdentity,
+  extractVerifiedIdentityFromUserRecord,
   HmacKeyRing,
   resolveIdentityKeys
 } from "./security/identityFingerprint";
@@ -390,33 +392,80 @@ export const deleteAccountGateway = onCall(IDENTITY_LEDGER_CALLABLE_OPTIONS, asy
   }
 });
 
-// FAZ 6: Sunucu yetkili Google Play satın alma doğrulama geçidi.
-// En az yetki ilkesi: GEMINI_API_KEY veya QUOTA_IDENTITY_HMAC_KEY sırrına erişmez;
-// ham purchaseToken loglanmaz; üretimde ANLA_ENABLE_PLAY_BILLING_API=true olmadan fail-closed davranır.
-export const verifyGooglePlayPurchaseGateway = onCall(CALLABLE_OPTIONS, async (request) => {
-  const uid = request.auth?.uid ?? "";
-  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
-  const service = createBillingVerificationService();
-  const payload = (request.data ?? {}) as VerifyGooglePlayPurchasePayload;
+// V11 Eski İstemci Doğrudan Auth Silme (Bypass) Koruması:
+// Eski bir istemci `deleteAccountGateway` yerine doğrudan Firebase Auth `user.delete()` çağırırsa
+// bu sunucu tetikleyicisi otomatik çalışır, `quotaIdentityLedger` defterini mühürler,
+// `deletedAccounts/{uid}` kaydını yazar ve kişisel Firestore verilerini temizler.
+// V12 istemcisinde zaten `deleteAccountGateway` çağrıldığı için tam idempotent çalışır.
+// En az yetki ilkesi: GEMINI_API_KEY sırrına ASLA erişmez.
+export const onAuthUserDeletedCleanup = functionsV1
+  .region(CLOSED_TEST_PRODUCTION_CONFIG.region)
+  .runWith({
+    ...(IS_SAFE_LOCAL_DEMO_EMULATOR ? {} : { secrets: [QUOTA_IDENTITY_HMAC_KEY_SECRET] }),
+    maxInstances: CLOSED_TEST_PRODUCTION_CONFIG.maxInstances,
+    memory: "256MB",
+    timeoutSeconds: CLOSED_TEST_PRODUCTION_CONFIG.timeoutSeconds
+  })
+  .auth.user()
+  .onDelete(async (user) => {
+    const uid = user.uid?.trim() ?? "";
+    if (!uid) return;
 
-  try {
-    logger.info("verifyGooglePlayPurchaseGateway invoked", {
-      productId: typeof payload.productId === "string" ? payload.productId : "UNKNOWN",
-      hasOperationId: Boolean(payload.operationId)
+    const verifiedIdentity = extractVerifiedIdentityFromUserRecord({
+      uid,
+      email: user.email,
+      emailVerified: user.emailVerified,
+      providerData: user.providerData
     });
-    return await service.verifyGooglePlayPurchase({ uid, appCheckVerified }, payload);
-  } catch (err) {
-    if (err instanceof GatewayError) {
-      logger.warn("verifyGooglePlayPurchaseGateway rejected", { code: err.code });
-      throw new HttpsError(toHttpsErrorCode(err.code), err.userMessage, {
-        gatewayCode: err.code,
-        retryable: err.retryable
+
+    const identityKeys = resolveIdentityKeys({
+      identity: verifiedIdentity,
+      keyRing: readBoundQuotaHmacKeyRing(),
+      requireVerifiedEmailForFreeQuota:
+        ACTIVE_RUNTIME_CONFIG.requireVerifiedEmailForFreeQuota
+    });
+
+    const service = createAccountDeletionService();
+    const res = await service.handleDirectAuthUserDeleted({
+      uid,
+      identityKeys
+    });
+    logger.info("onAuthUserDeletedCleanup completed", {
+      quotaHistoryPreserved: res.quotaHistoryPreservedForAntiAbuse,
+      hadActiveGooglePlaySubscription: res.hadActiveGooglePlaySubscription
+    });
+  });
+
+// FAZ 6 + V12: Sunucu yetkili Google Play satın alma doğrulama geçidi.
+// En az yetki ilkesi: GEMINI_API_KEY sırrına ASLA erişmez; QUOTA_IDENTITY_HMAC_KEY yalnızca
+// silinip aynı doğrulanmış kimlikle yeniden oluşturulan hesapların ücretli aboneliğini güvenle
+// geri yüklemek (Identity-Bound Safe Restore) için kullanılır. Ham purchaseToken/e-posta loglanmaz.
+export const verifyGooglePlayPurchaseGateway = onCall(
+  IDENTITY_LEDGER_CALLABLE_OPTIONS,
+  async (request) => {
+    const service = createBillingVerificationService();
+    const payload = (request.data ?? {}) as VerifyGooglePlayPurchasePayload;
+
+    try {
+      const authCtx = buildGatewayAuthContext(request);
+      logger.info("verifyGooglePlayPurchaseGateway invoked", {
+        productId: typeof payload.productId === "string" ? payload.productId : "UNKNOWN",
+        hasOperationId: Boolean(payload.operationId)
       });
+      return await service.verifyGooglePlayPurchase(authCtx, payload);
+    } catch (err) {
+      if (err instanceof GatewayError) {
+        logger.warn("verifyGooglePlayPurchaseGateway rejected", { code: err.code });
+        throw new HttpsError(toHttpsErrorCode(err.code), err.userMessage, {
+          gatewayCode: err.code,
+          retryable: err.retryable
+        });
+      }
+      logger.error("verifyGooglePlayPurchaseGateway unexpected error");
+      throw new HttpsError("internal", "Satın alma doğrulaması şu anda tamamlanamadı.");
     }
-    logger.error("verifyGooglePlayPurchaseGateway unexpected error");
-    throw new HttpsError("internal", "Satın alma doğrulaması şu anda tamamlanamadı.");
   }
-});
+);
 
 // FAZ 6: Google Play Real-Time Developer Notifications (RTDN) Cloud Pub/Sub dinleyicisi.
 // En az yetki ilkesi: GEMINI_API_KEY veya QUOTA_IDENTITY_HMAC_KEY sırrına erişmez; ham purchaseToken loglamaz.

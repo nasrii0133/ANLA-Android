@@ -269,7 +269,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         scope = viewModelScope,
         policyEvaluator = quotaPolicyEvaluator,
         documentRightsRepository = documentRightsRepository,
-        documentScanRegistrar = { request -> secureAnalysisGateway.registerDocumentScan(request) }
+        documentScanRegistrar = { request -> secureAnalysisGateway.registerDocumentScan(request) },
+        requireAuthenticatedAccountForRealScans = true
     )
 
     private val billingClientGateway = GooglePlayBillingClientGateway(appContext)
@@ -780,7 +781,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is QuotaDecision.AccountRequired -> {
-                        _analysisState.update { it.copy(quotaNotice = "Bu plan için ANLA hesabınızla giriş yapmanız gerekir.") }
+                        val msg = QuotaEntitlementCoordinator.GUEST_SIGN_IN_REQUIRED_MESSAGE
+                        _analysisState.update { it.copy(quotaNotice = msg) }
+                        emitFeedback(msg)
                         onFinished?.invoke()
                         return@launch
                     }
@@ -1650,7 +1653,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is QuotaDecision.AccountRequired -> {
-                        _analysisState.update { it.copy(quotaNotice = "Bu plan için ANLA hesabınızla giriş yapmanız gerekir.") }
+                        val msg = QuotaEntitlementCoordinator.GUEST_SIGN_IN_REQUIRED_MESSAGE
+                        _analysisState.update { it.copy(quotaNotice = msg) }
+                        emitFeedback(msg)
                         onFinished?.invoke()
                         return@launch
                     }
@@ -2308,6 +2313,17 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     documentRightsRepository.clearOwnerData(deletedScope)
                     entitlementRepository.clearCachedEntitlementForUserSwitch(deletedUid)
                 }
+                // V12 A7: Cihaz içi geçici belge/kamera/PDF önbellekleri ve bellek içi belge durumları temizlenir
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    com.nasrii0133.anla.security.LocalAccountCleanupHelper.purgeTemporaryDocumentCaches(
+                        appContext.cacheDir
+                    )
+                }
+                ttsController.stop()
+                pendingPdfExport = null
+                _analysisState.value = AnalysisUiState()
+                _chatState.value = ChatUiState()
+                _comparisonState.value = ComparisonUiState()
                 try {
                     authRepository.signOut()
                 } catch (_: Exception) {

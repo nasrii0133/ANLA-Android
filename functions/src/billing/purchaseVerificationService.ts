@@ -9,6 +9,7 @@ import {
   createInitialUserQuotaDoc
 } from "../quota/quotaPolicyEngine";
 import { computeCanonicalRequestFingerprint } from "../security/fingerprintPolicy";
+import { ResolvedIdentityKeys } from "../security/identityFingerprint";
 import {
   DeletedAccountTombstoneDoc,
   DocumentFingerprintDoc,
@@ -168,6 +169,7 @@ export function validateVerifyGooglePlayPurchaseRequest(
 
 export interface ApplyVerifiedSubscriptionInput {
   readonly uid: string;
+  readonly identityKeys?: ResolvedIdentityKeys;
   readonly operationId: string | null;
   readonly requestFingerprint: string | null;
   readonly packageName: string;
@@ -180,6 +182,44 @@ export interface ApplyVerifiedSubscriptionInput {
   readonly eventTimeMs: number | null;
   readonly nowMs: number;
   readonly source: "CALLABLE" | "RTDN";
+}
+
+/**
+ * Ücretli PLUS/PRO müşterisinin ANLA hesabını silip AYNI doğrulanmış kimlikle
+ * yeniden oluşturması durumunda aboneliğini güvenle geri yükleyebilmesini sağlar;
+ * farklı kullanıcıların başkasının satın alma tokenını ele geçirmesini kesin engeller.
+ */
+export function isEligibleForSameIdentityDeletedOwnerRestore(params: {
+  readonly existingOwner: PurchaseTokenOwnershipDoc;
+  readonly previousOwnerTombstone?: DeletedAccountTombstoneDoc | null;
+  readonly callerIdentityKeys?: ResolvedIdentityKeys;
+}): boolean {
+  const { existingOwner, previousOwnerTombstone, callerIdentityKeys } = params;
+  const previousOwnerDeleted =
+    typeof existingOwner.ownerAccountDeletedAtMs === "number" ||
+    previousOwnerTombstone?.status === "DELETED" ||
+    previousOwnerTombstone?.status === "DELETING";
+
+  if (!previousOwnerDeleted) {
+    return false;
+  }
+  if (!callerIdentityKeys || !callerIdentityKeys.canAccessPersistentLedger) {
+    return false;
+  }
+
+  const emailMatches =
+    Boolean(existingOwner.ownerEmailFingerprint) &&
+    (existingOwner.ownerEmailFingerprint === callerIdentityKeys.primaryEmailFingerprint ||
+      (Boolean(callerIdentityKeys.previousEmailFingerprint) &&
+        existingOwner.ownerEmailFingerprint === callerIdentityKeys.previousEmailFingerprint));
+
+  const googleMatches =
+    Boolean(existingOwner.ownerGoogleSubFingerprint) &&
+    (existingOwner.ownerGoogleSubFingerprint === callerIdentityKeys.googleSubFingerprint ||
+      (Boolean(callerIdentityKeys.previousGoogleSubFingerprint) &&
+        existingOwner.ownerGoogleSubFingerprint === callerIdentityKeys.previousGoogleSubFingerprint));
+
+  return emailMatches || googleMatches;
 }
 
 export interface ApplyVerifiedSubscriptionResult {
@@ -344,14 +384,30 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
     const existingEnt =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
 
-    // 1. Çapraz hesap token sahipliği koruması (ASLA başka hesaba devredilmez)
+    // 1. Çapraz hesap token sahipliği koruması
+    // Yalnızca eski hesap silinmiş VE çağıranın sunucu doğrulamalı HMAC kimliği eski sahiple
+    // birebir eşleşiyorsa güvenli geri yüklemeye (Identity-Bound Safe Restore) izin verilir.
     const existingOwner = this.purchaseTokens.get(tokenHash);
+    let restoredFromDeletedUid: string | null = existingOwner?.restoredFromDeletedUid ?? null;
+    let restoredAtMs: number | null = existingOwner?.restoredAtMs ?? null;
     if (existingOwner && existingOwner.uid !== uid) {
-      throw new GatewayError({
-        code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
-        userMessage:
-          "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
-      });
+      const prevOwnerTombstone = this.deletedAccounts.get(existingOwner.uid) ?? null;
+      const canSafeRestore =
+        input.source === "CALLABLE" &&
+        isEligibleForSameIdentityDeletedOwnerRestore({
+          existingOwner,
+          previousOwnerTombstone: prevOwnerTombstone,
+          callerIdentityKeys: input.identityKeys
+        });
+      if (!canSafeRestore) {
+        throw new GatewayError({
+          code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+          userMessage:
+            "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
+        });
+      }
+      restoredFromDeletedUid = existingOwner.uid;
+      restoredAtMs = nowMs;
     }
 
     // 1b. Yükseltme/düşürme (linkedPurchaseToken) çapraz hesap koruması ve eski token işaretleme
@@ -359,11 +415,21 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
       ? this.purchaseTokens.get(input.linkedTokenHash)
       : undefined;
     if (linkedOwner && linkedOwner.uid !== uid) {
-      throw new GatewayError({
-        code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
-        userMessage:
-          "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
-      });
+      const prevLinkedTombstone = this.deletedAccounts.get(linkedOwner.uid) ?? null;
+      const canSafeRestoreLinked =
+        input.source === "CALLABLE" &&
+        isEligibleForSameIdentityDeletedOwnerRestore({
+          existingOwner: linkedOwner,
+          previousOwnerTombstone: prevLinkedTombstone,
+          callerIdentityKeys: input.identityKeys
+        });
+      if (!canSafeRestoreLinked) {
+        throw new GatewayError({
+          code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+          userMessage:
+            "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
+        });
+      }
     }
 
     // 2. OperationId idempotency kontrolü
@@ -398,6 +464,7 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
     // 3. Aynı token + aynı durum + aynı son geçerlilik tarihi için çift grant önleme
     const isDuplicateUnchangedState =
       Boolean(existingOwner) &&
+      existingOwner?.uid === uid &&
       existingOwner?.status === mapped.persistedStatus &&
       existingOwner?.tier === mapped.effectivePlan &&
       existingOwner?.validUntilMs === mapped.validUntilMs &&
@@ -463,7 +530,14 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
       acknowledgedByServer: alreadyAcked,
       latestOrderIdHash: input.latestOrderIdHash ?? existingOwner?.latestOrderIdHash ?? null,
       lastEventTimeMs: input.eventTimeMs ?? existingOwner?.lastEventTimeMs ?? null,
-      currentCycleId: mapped.currentCycleId
+      currentCycleId: mapped.currentCycleId,
+      ownerAccountDeletedAtMs: null,
+      ownerEmailFingerprint:
+        input.identityKeys?.primaryEmailFingerprint ?? existingOwner?.ownerEmailFingerprint ?? null,
+      ownerGoogleSubFingerprint:
+        input.identityKeys?.googleSubFingerprint ?? existingOwner?.ownerGoogleSubFingerprint ?? null,
+      restoredFromDeletedUid,
+      restoredAtMs
     };
 
     this.purchaseTokens.set(tokenHash, ownershipDoc);
@@ -607,12 +681,31 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
         ? (tokenSnap.data() as PurchaseTokenOwnershipDoc)
         : null;
 
+      let restoredFromDeletedUid: string | null = existingOwner?.restoredFromDeletedUid ?? null;
+      let restoredAtMs: number | null = existingOwner?.restoredAtMs ?? null;
       if (existingOwner && existingOwner.uid !== uid) {
-        throw new GatewayError({
-          code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
-          userMessage:
-            "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
-        });
+        const prevOwnerTombSnap = await tx.get(
+          this.db.collection("deletedAccounts").doc(existingOwner.uid)
+        );
+        const prevOwnerTomb = prevOwnerTombSnap.exists
+          ? (prevOwnerTombSnap.data() as DeletedAccountTombstoneDoc)
+          : null;
+        const canSafeRestore =
+          input.source === "CALLABLE" &&
+          isEligibleForSameIdentityDeletedOwnerRestore({
+            existingOwner,
+            previousOwnerTombstone: prevOwnerTomb,
+            callerIdentityKeys: input.identityKeys
+          });
+        if (!canSafeRestore) {
+          throw new GatewayError({
+            code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+            userMessage:
+              "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
+          });
+        }
+        restoredFromDeletedUid = existingOwner.uid;
+        restoredAtMs = nowMs;
       }
 
       const linkedOwner =
@@ -620,11 +713,26 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
           ? (linkedTokenSnap.data() as PurchaseTokenOwnershipDoc)
           : null;
       if (linkedOwner && linkedOwner.uid !== uid) {
-        throw new GatewayError({
-          code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
-          userMessage:
-            "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
-        });
+        const prevLinkedTombSnap = await tx.get(
+          this.db.collection("deletedAccounts").doc(linkedOwner.uid)
+        );
+        const prevLinkedTomb = prevLinkedTombSnap.exists
+          ? (prevLinkedTombSnap.data() as DeletedAccountTombstoneDoc)
+          : null;
+        const canSafeRestoreLinked =
+          input.source === "CALLABLE" &&
+          isEligibleForSameIdentityDeletedOwnerRestore({
+            existingOwner: linkedOwner,
+            previousOwnerTombstone: prevLinkedTomb,
+            callerIdentityKeys: input.identityKeys
+          });
+        if (!canSafeRestoreLinked) {
+          throw new GatewayError({
+            code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+            userMessage:
+              "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
+          });
+        }
       }
 
       if (opSnap && opSnap.exists) {
@@ -659,6 +767,7 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
 
       const isDuplicateUnchangedState =
         Boolean(existingOwner) &&
+        existingOwner?.uid === uid &&
         existingOwner?.status === mapped.persistedStatus &&
         existingOwner?.tier === mapped.effectivePlan &&
         existingOwner?.validUntilMs === mapped.validUntilMs &&
@@ -707,7 +816,14 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
         acknowledgedByServer: alreadyAcked,
         latestOrderIdHash: input.latestOrderIdHash ?? existingOwner?.latestOrderIdHash ?? null,
         lastEventTimeMs: input.eventTimeMs ?? existingOwner?.lastEventTimeMs ?? null,
-        currentCycleId: mapped.currentCycleId
+        currentCycleId: mapped.currentCycleId,
+        ownerAccountDeletedAtMs: null,
+        ownerEmailFingerprint:
+          input.identityKeys?.primaryEmailFingerprint ?? existingOwner?.ownerEmailFingerprint ?? null,
+        ownerGoogleSubFingerprint:
+          input.identityKeys?.googleSubFingerprint ?? existingOwner?.ownerGoogleSubFingerprint ?? null,
+        restoredFromDeletedUid,
+        restoredAtMs
       };
 
       tx.set(tokenRef, ownershipDoc);
@@ -822,7 +938,11 @@ export class PurchaseVerificationService {
   }
 
   async verifyGooglePlayPurchase(
-    auth: { readonly uid: string; readonly appCheckVerified: boolean },
+    auth: {
+      readonly uid: string;
+      readonly appCheckVerified: boolean;
+      readonly identityKeys?: ResolvedIdentityKeys;
+    },
     payload: VerifyGooglePlayPurchasePayload
   ): Promise<VerifyGooglePlayPurchaseResponse> {
     if (!auth.uid || !auth.uid.trim()) {
@@ -841,18 +961,26 @@ export class PurchaseVerificationService {
     const validated = validateVerifyGooglePlayPurchaseRequest(auth.uid, payload);
     const nowMs = this.clock();
 
-    // Erken çapraz-hesap sahiplik kontrolü: Google Play API çağrısından önce başka kullanıcıya ait tokenı reddet.
+    // Erken çapraz-hesap sahiplik kontrolü:
+    // Başka aktif kullanıcıya ait tokenı Google Play API çağrısından önce reddet.
+    // Eski hesap silinmişse ve aynı doğrulanmış HMAC kimliği eşleşiyorsa atomik güvenli restore'a izin ver.
     const existingOwner = await this.store.getPurchaseTokenOwnership(validated.tokenHash);
     if (existingOwner && existingOwner.uid !== validated.uid) {
-      logger.warn("Purchase token ownership conflict blocked", {
-        tokenHashPrefix: validated.tokenHash.slice(0, 12),
-        productId: validated.productId
+      const canProceedToSafeRestore = isEligibleForSameIdentityDeletedOwnerRestore({
+        existingOwner,
+        callerIdentityKeys: auth.identityKeys
       });
-      throw new GatewayError({
-        code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
-        userMessage:
-          "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
-      });
+      if (!canProceedToSafeRestore) {
+        logger.warn("Purchase token ownership conflict blocked", {
+          tokenHashPrefix: validated.tokenHash.slice(0, 12),
+          productId: validated.productId
+        });
+        throw new GatewayError({
+          code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+          userMessage:
+            "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
+        });
+      }
     }
 
     // 1. Transaction DIŞINDA Google Play Developer API v3 doğrulaması
@@ -896,9 +1024,10 @@ export class PurchaseVerificationService {
       ? sha256BillingHash(playResult.linkedPurchaseToken)
       : null;
 
-    // 3. Atomik Firestore güncellemesi (çapraz hesap kontrolü + linkedPurchaseToken + idempotency + FREE kota koruması)
+    // 3. Atomik Firestore güncellemesi (çapraz hesap kontrolü + aynı kimlikli güvenli restore + linkedPurchaseToken + idempotency + FREE kota koruması)
     const applied = await this.store.applyVerifiedSubscriptionAtomically({
       uid: validated.uid,
+      identityKeys: auth.identityKeys,
       operationId: validated.operationId,
       requestFingerprint: validated.requestFingerprint,
       packageName: validated.packageName,

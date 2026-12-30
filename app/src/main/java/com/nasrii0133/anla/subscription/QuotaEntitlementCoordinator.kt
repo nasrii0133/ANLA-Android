@@ -46,8 +46,14 @@ class QuotaEntitlementCoordinator(
     private val clock: () -> Long = { System.currentTimeMillis() },
     sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(5_000L),
     private val documentRightsRepository: DocumentRightsRepository? = null,
-    private val documentScanRegistrar: (suspend (RegisterDocumentScanRequest) -> RegisterDocumentScanResult)? = null
+    private val documentScanRegistrar: (suspend (RegisterDocumentScanRequest) -> RegisterDocumentScanResult)? = null,
+    private val requireAuthenticatedAccountForRealScans: Boolean = false
 ) {
+
+    companion object {
+        const val GUEST_SIGN_IN_REQUIRED_MESSAGE =
+            "5 ücretsiz belge tarama hakkını güvenle kullanmak için Google veya doğrulanmış e-posta hesabınla giriş yap. Misafir olarak uygulamayı incelemeye devam edebilirsin."
+    }
 
     private val refreshTrigger = MutableStateFlow(0)
     private val operationInProgress = MutableStateFlow(false)
@@ -174,6 +180,10 @@ class QuotaEntitlementCoordinator(
      * açılmaya ve kullanılmamış özellikleri kullanmaya devam eder.
      */
     suspend fun canStartCameraCapture(): Boolean {
+        if (requireAuthenticatedAccountForRealScans && resolveCurrentUserId() == null) {
+            lastDecisionMessage.value = GUEST_SIGN_IN_REQUIRED_MESSAGE
+            return false
+        }
         val currentQuota = quotaManager.getCurrentState()
         val entitlement = fetchSafeEntitlement()
         if (entitlement == null || entitlement.source == EntitlementSource.UNKNOWN) {
@@ -243,6 +253,10 @@ class QuotaEntitlementCoordinator(
         operationId: String? = null,
         fileHash: String? = null
     ): QuotaDecision {
+        if (requireAuthenticatedAccountForRealScans && resolveCurrentUserId() == null) {
+            lastDecisionMessage.value = GUEST_SIGN_IN_REQUIRED_MESSAGE
+            return QuotaDecision.AccountRequired(requestedPlan = PlanTier.FREE)
+        }
         val currentQuota = quotaManager.getCurrentState()
         val entitlement = fetchSafeEntitlement()
 
@@ -321,6 +335,10 @@ class QuotaEntitlementCoordinator(
         }
 
         val currentUid = resolveCurrentUserId()
+        if (requireAuthenticatedAccountForRealScans && currentUid == null) {
+            lastDecisionMessage.value = GUEST_SIGN_IN_REQUIRED_MESSAGE
+            return QuotaCommitResult.NotConsumed(reason = GUEST_SIGN_IN_REQUIRED_MESSAGE)
+        }
         val ownerScope = HistoryOwnerScope.fromUid(currentUid)
 
         if (currentUid != null && documentScanRegistrar != null) {

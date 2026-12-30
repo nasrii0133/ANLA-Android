@@ -1,5 +1,7 @@
 package com.nasrii0133.anla.ui.screens.analysis
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -214,7 +216,9 @@ fun AnalysisResultScreen(
 
             if (analysisState.recognizedText.isNotBlank()) {
                 // GRUP 1 — Belgeyi Oku (OCR / Çıkarılan İçerik)
-                AnlaSurfaceCard {
+                AnlaSurfaceCard(
+                    modifier = Modifier.animateContentSize(animationSpec = tween(durationMillis = 200))
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

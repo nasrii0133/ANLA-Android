@@ -167,6 +167,15 @@ export interface PurchaseTokenOwnershipDoc {
   replacedByTokenHash?: string | null;
   /** Hesap silinmişse sahiplik kilidini koruyarak (replay engeli) silinme zamanını kaydeder */
   ownerAccountDeletedAtMs?: number | null;
+  /**
+   * Aynı doğrulanmış kimlik ile hesabı yeniden oluşturan gerçek ücretli müşterinin
+   * aktif Google Play aboneliğini güvenle geri yükleyebilmesi için HMAC-SHA256 parmak izleri.
+   * Ham e-posta ASLA saklanmaz; farklı kullanıcıların token ele geçirmesi engellenir.
+   */
+  ownerEmailFingerprint?: string | null;
+  ownerGoogleSubFingerprint?: string | null;
+  restoredFromDeletedUid?: string | null;
+  restoredAtMs?: number | null;
 }
 
 /**
@@ -175,7 +184,10 @@ export interface PurchaseTokenOwnershipDoc {
  * - İstemci erişimine tamamen kapalıdır (Firestore Rules: allow read, write: if false).
  * - Ham e-posta, ad-soyad, belge metni, OCR metni, token, IP veya donanım kimliği ASLA içermez.
  * - Yalnızca sunucu anahtarlı HMAC-SHA256 parmak iziyle indekslenir.
- * - Belirli saklama süresi (`retentionExpiresAtMs`) taşır; süresiz saklama varsaymaz.
+ * - Belirli saklama süresi (`retentionExpiresAtMs` + native Firestore Timestamp `expireAt`) taşır.
+ * - `consumedDocKeyedHashes`: En fazla `freeUniqueDocumentLimit` (5) adet anahtarlı HMAC belge
+ *   belirteci tutar; hesap silme + yeniden kayıt sonrası aynı belgede haksız çift kredi düşmesini
+ *   önler ve kimlik birleştirmede (Email + Google SUB) eksiksiz küme birleşimi sağlar.
  */
 export interface QuotaIdentityLedgerDoc {
   fingerprintVersion: number;
@@ -183,6 +195,8 @@ export interface QuotaIdentityLedgerDoc {
   identityType: "VERIFIED_EMAIL" | "GOOGLE_SUB";
   freeUniqueDocumentLimit: number;
   consumedUniqueDocuments: number;
+  /** En fazla 5 adet anahtarlı HMAC-SHA256 belge belirteci (sıfır belge metni / sıfır dosya adı) */
+  consumedDocKeyedHashes?: string[];
   /** Aynı doğrulanmış kimlik için eşzamanlı rezervasyonların son krediyi aşmasını önler */
   activeFreeSlotReservations: number;
   initialGrantIssuedAtMs: number;
@@ -192,6 +206,8 @@ export interface QuotaIdentityLedgerDoc {
   lastDeletedAtMs: number | null;
   lastActivityAtMs: number;
   retentionExpiresAtMs: number;
+  /** Firestore Native TTL politikası için gerçek Timestamp alanı (Firestore yazımlarında otomatik eklenir) */
+  expireAt?: unknown;
   updatedAtMs: number;
 }
 
@@ -208,6 +224,8 @@ export interface DeletedAccountTombstoneDoc {
   completedAtMs: number | null;
   hadActiveGooglePlaySubscription: boolean;
   retentionExpiresAtMs: number;
+  /** Firestore Native TTL politikası için gerçek Timestamp alanı (Firestore yazımlarında otomatik eklenir) */
+  expireAt?: unknown;
 }
 
 export interface DeleteAccountResponse {

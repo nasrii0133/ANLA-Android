@@ -971,14 +971,115 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
     assert.equal(qAfterSecondDelete.consumedUniqueDocuments, 5);
     assert.equal(qAfterSecondDelete.remainingUniqueDocuments, 0);
 
-    // 7) Gizlilik kontrolü: quotaIdentityLedger belgelerinde ham e-posta ASLA bulunmamalı
+    // 7) Gizlilik ve Firestore Native TTL (Timestamp) kontrolü
     const ledgerSnap = await db.collection("quotaIdentityLedger").get();
     assert.ok(ledgerSnap.size >= 1);
     for (const d of ledgerSnap.docs) {
-      const json = JSON.stringify({ id: d.id, data: d.data() });
+      const data = d.data();
+      const json = JSON.stringify({ id: d.id, data });
       assert.equal(json.includes(sharedEmail), false);
       assert.equal(json.includes(dotAliasEmail), false);
       assert.equal(json.includes("abuse.check"), false);
+      assert.ok(
+        data.expireAt && typeof data.expireAt.toMillis === "function",
+        "quotaIdentityLedger.expireAt Firestore Native Timestamp olmalı (A3 TTL uyumluluğu)"
+      );
     }
+
+    const tombSnap = await db.collection("deletedAccounts").doc(user1.localId).get();
+    assert.equal(tombSnap.exists, true);
+    const tombData = tombSnap.data();
+    assert.ok(
+      tombData?.expireAt && typeof tombData.expireAt.toMillis === "function",
+      "deletedAccounts.expireAt Firestore Native Timestamp olmalı (A3 TTL uyumluluğu)"
+    );
+  });
+
+  it("V12 Emulator: V11 eski istemci doğrudan Auth silme (bypass) onAuthUserDeletedCleanup ile yakalanır ve aynı belge tekrarında çift düşüm olmaz", async () => {
+    const ts = Date.now();
+    const legacyEmail = `v11.legacy.${ts}@gmail.com`;
+    const fp = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+    // 1) Eski V11 kullanıcısı 2 belge tarar -> 3/5 kalır
+    const v11User = await createAuthEmulatorUser(legacyEmail, "TestPass123!", { emailVerified: true });
+    const doc1 = fp(`v11-emu-doc-1-${ts}`);
+    const doc2 = fp(`v11-emu-doc-2-${ts}`);
+    for (const [idx, docFp] of [doc1, doc2].entries()) {
+      const res = await callFunctionsEmulator(
+        "registerDocumentScanGateway",
+        {
+          operationId: `scan_v11emu_${ts}_${idx}`,
+          documentFingerprint: docFp,
+          extractionFeature: "ocrExtraction"
+        },
+        v11User.idToken
+      );
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+    }
+
+    // 2) Eski V11 deleteAccountGateway'i ATLAYARAK doğrudan Auth hesabını siler!
+    const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    assert.ok(authHost, "FIREBASE_AUTH_EMULATOR_HOST tanımlı olmalı");
+    const authDeleteRes = await fetch(
+      `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:delete?key=demo-api-key`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: v11User.idToken })
+      }
+    );
+    assert.equal(authDeleteRes.status, 200, "Auth Emulator doğrudan hesap silmeyi kabul etmeli");
+
+    // 3) onAuthUserDeletedCleanup tetikleyicisinin Firestore'da tombstoning & temizliği bitirmesini bekle
+    let tombstoneDone = false;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const snap = await db.collection("deletedAccounts").doc(v11User.localId).get();
+      if (snap.exists && snap.data()?.status === "DELETED") {
+        tombstoneDone = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.equal(tombstoneDone, true, "onAuthUserDeletedCleanup V11 bypass silmesini yakalayıp DELETED mühürlemeli");
+
+    const purgedQuota = await db.collection("userQuotas").doc(v11User.localId).get();
+    assert.equal(purgedQuota.exists, false, "V11 doğrudan silmede kişisel userQuotas verisi temizlenmeli");
+
+    // 4) Aynı e-posta ile yeniden kayıt -> 3/5 kalmalı (5/5'e sıfırlanmaz!)
+    const recreated = await createAuthEmulatorUser(legacyEmail, "TestPass123!", { emailVerified: true });
+    const qRecreated = (await callFunctionsEmulator("getQuotaStatusGateway", {}, recreated.idToken))
+      .body.result as Record<string, unknown>;
+    assert.equal(qRecreated.consumedUniqueDocuments, 2);
+    assert.equal(qRecreated.remainingUniqueDocuments, 3);
+
+    // 5) Hesap silme öncesi taranan AYNI doc1 tekrar taranırsa çift hak düşmez (ALREADY_COUNTED, 3/5 kalır)
+    const dupRes = await callFunctionsEmulator(
+      "registerDocumentScanGateway",
+      {
+        operationId: `scan_v11emu_dup_${ts}`,
+        documentFingerprint: doc1,
+        extractionFeature: "ocrExtraction"
+      },
+      recreated.idToken
+    );
+    assert.equal(dupRes.status, 200, JSON.stringify(dupRes.body));
+    const dupBody = dupRes.body.result as Record<string, unknown>;
+    assert.equal(dupBody.status, "ALREADY_COUNTED");
+    assert.equal((dupBody.quotaSnapshot as Record<string, unknown>).remainingUniqueDocuments, 3);
+
+    // 6) YENİ doc3 taranırsa 1 hak düşer (3/5 -> 2/5)
+    const newRes = await callFunctionsEmulator(
+      "registerDocumentScanGateway",
+      {
+        operationId: `scan_v11emu_new_${ts}`,
+        documentFingerprint: fp(`v11-emu-doc-3-${ts}`),
+        extractionFeature: "pdfProcessing"
+      },
+      recreated.idToken
+    );
+    assert.equal(newRes.status, 200, JSON.stringify(newRes.body));
+    const newBody = newRes.body.result as Record<string, unknown>;
+    assert.equal(newBody.status, "CONSUMED");
+    assert.equal((newBody.quotaSnapshot as Record<string, unknown>).remainingUniqueDocuments, 2);
   });
 });

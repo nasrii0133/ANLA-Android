@@ -48,6 +48,57 @@ export interface ResolvedIdentityKeys {
   readonly emailVerificationRequired: boolean;
   readonly signInProvider: string | null;
   readonly authTimeSeconds: number | null;
+  /**
+   * Gizlilik-minimal anahtarlı belge belirteci türetici (yalnızca bellek içi fonksiyon;
+   * JSON serileştirmesinde veya Firestore yazımlarında asla ham anahtar sızdırmaz).
+   */
+  readonly deriveDocumentTokens?: (documentFingerprint: string) => {
+    readonly activeToken: string;
+    readonly previousToken: string | null;
+  };
+}
+
+/**
+ * Firebase Auth `UserRecord` (ör. V11 eski istemcinin doğrudan `firebaseUser.delete()`
+ * çağrısını yakalayan `auth.user().onDelete` sunucu tetikleyicisi) üzerinden doğrulanmış
+ * kimlik bilgisini çıkarır.
+ */
+export function extractVerifiedIdentityFromUserRecord(user: {
+  uid?: string;
+  email?: string | null;
+  emailVerified?: boolean;
+  providerData?: ReadonlyArray<{
+    providerId?: string;
+    uid?: string;
+    email?: string | null;
+  }>;
+}): VerifiedAuthIdentity {
+  const uid = typeof user.uid === "string" ? user.uid.trim() : "";
+  const providers = Array.isArray(user.providerData) ? user.providerData : [];
+  const googleProvider = providers.find((p) => p?.providerId === "google.com");
+  const googleSub =
+    typeof googleProvider?.uid === "string" && googleProvider.uid.trim().length > 0
+      ? googleProvider.uid.trim().slice(0, 128)
+      : null;
+
+  const rawEmail =
+    (typeof user.email === "string" && user.email.trim()) ||
+    (typeof googleProvider?.email === "string" && googleProvider.email.trim()) ||
+    "";
+  const email = rawEmail.length > 0 ? rawEmail : null;
+  const emailVerified = user.emailVerified === true || Boolean(googleProvider);
+  const signInProvider = googleProvider
+    ? "google.com"
+    : providers[0]?.providerId?.trim() || null;
+
+  return {
+    uid,
+    email,
+    emailVerified,
+    signInProvider,
+    googleSub,
+    authTimeSeconds: null
+  };
 }
 
 /**
@@ -170,6 +221,32 @@ export function computeKeyedIdentityFingerprint(params: {
 }
 
 /**
+ * Hesap silme + yeniden kayıt sonrası aynı belgenin haksız çift kredi düşmesini önlemek
+ * için gizlilik-minimal, sunucu anahtarlı belge belirteci üretir.
+ * Ham belge içeriği, dosya adı veya ham belge SHA-256 değeri defterde ASLA saklanmaz.
+ */
+export function computeKeyedDocumentToken(params: {
+  readonly secretKey: string;
+  readonly keyVersion: string;
+  readonly documentFingerprint: string;
+}): string {
+  const key = params.secretKey;
+  if (!key || key.length < MIN_HMAC_KEY_LENGTH) {
+    throw new GatewayError({
+      code: "INTERNAL_ERROR",
+      userMessage: "Sunucu kimlik güvenlik anahtarı yapılandırılmamış."
+    });
+  }
+  const cleanDoc = params.documentFingerprint.trim().toLowerCase();
+  const cleanVersion = params.keyVersion.trim().replace(/[^A-Za-z0-9_-]/g, "") || "v1";
+  const payload = `anla:quota-doc:${cleanVersion}:${cleanDoc}`;
+  const digest = createHmac("sha256", Buffer.from(key, "utf8"))
+    .update(payload, "utf8")
+    .digest("hex");
+  return `${cleanVersion}_doc_${digest.slice(0, 32)}`;
+}
+
+/**
  * Sunucu tarafı doğrulanmış kimlik bağlamından kalıcı kota defteri anahtarlarını çözer.
  * - Üretim ortamında gizli anahtar eksik veya kısaysa fail-closed hata fırlatır.
  * - Doğrulanmamış normal e-posta hesaplarında parmak izi hesaplamaz ve defter erişimi vermez.
@@ -269,6 +346,23 @@ export function resolveIdentityKeys(params: {
       : null;
 
   const canAccessPersistentLedger = Boolean(primaryEmailFingerprint || googleSubFingerprint);
+  const deriveDocumentTokens = canAccessPersistentLedger
+    ? (documentFingerprint: string) => ({
+        activeToken: computeKeyedDocumentToken({
+          secretKey: keyRing.activeKey,
+          keyVersion: keyRing.activeKeyVersion,
+          documentFingerprint
+        }),
+        previousToken:
+          hasRotationPrevKey && keyRing.previousKey && keyRing.previousKeyVersion
+            ? computeKeyedDocumentToken({
+                secretKey: keyRing.previousKey,
+                keyVersion: keyRing.previousKeyVersion,
+                documentFingerprint
+              })
+            : null
+      })
+    : undefined;
 
   return {
     uid: cleanUid,
@@ -280,6 +374,7 @@ export function resolveIdentityKeys(params: {
     canAccessPersistentLedger,
     emailVerificationRequired: false,
     signInProvider: identity.signInProvider,
-    authTimeSeconds: identity.authTimeSeconds
+    authTimeSeconds: identity.authTimeSeconds,
+    deriveDocumentTokens
   };
 }

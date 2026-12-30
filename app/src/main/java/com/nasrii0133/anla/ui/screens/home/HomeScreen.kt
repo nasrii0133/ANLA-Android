@@ -1,5 +1,7 @@
 package com.nasrii0133.anla.ui.screens.home
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +65,7 @@ import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaCompactFeatureTile
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
+import com.nasrii0133.anla.ui.components.AnlaGuestSignInBanner
 import com.nasrii0133.anla.ui.components.AnlaHeroDocumentIllustration
 import com.nasrii0133.anla.ui.components.AnlaInfoBanner
 import com.nasrii0133.anla.ui.components.AnlaPermissionRationaleCard
@@ -92,6 +95,7 @@ fun HomeScreen(
     onOpenAllDocuments: () -> Unit = {},
     onOpenPremium: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSignIn: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -185,9 +189,12 @@ fun HomeScreen(
 
         // 2. Zümrüt Ana Tarama Hero Kartı (Birincil Kamera + Dosya aksiyonu)
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = tween(durationMillis = 200)),
             shape = RoundedCornerShape(AnlaRadius.Xl),
-            color = ext.heroBackground
+            color = ext.heroBackground,
+            border = BorderStroke(1.dp, ext.heroHalo)
         ) {
             Column(
                 modifier = Modifier
@@ -204,6 +211,19 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Surface(
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            color = ext.heroHalo
+                        ) {
+                            Text(
+                                text = stringResource(R.string.home_hero_ocr_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.heroMuted,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
                             text = stringResource(R.string.app_tagline),
                             style = MaterialTheme.typography.headlineSmall,
@@ -407,7 +427,16 @@ fun HomeScreen(
             }
         }
 
-        // 3. Reaktif Kota Göstergesi
+        // 3. Misafir Güvenli Başlangıç veya Reaktif Kota Göstergesi
+        if (currentUser == null && onOpenSignIn != null) {
+            AnlaGuestSignInBanner(
+                title = stringResource(R.string.guest_scan_banner_title),
+                description = stringResource(R.string.guest_scan_banner_desc),
+                ctaLabel = stringResource(R.string.guest_scan_banner_cta),
+                onSignIn = onOpenSignIn
+            )
+        }
+
         AnlaQuotaCard(
             quotaState = quotaState,
             entitlementState = entitlementState,
@@ -415,13 +444,14 @@ fun HomeScreen(
             onInspectPremium = onOpenPremium
         )
 
-        // Kota veya kamera bildirimi
+        // Kota veya hesap girişi bildirimi
         analysisState.quotaNotice?.let { notice ->
+            val isGuestPrompt = currentUser == null && onOpenSignIn != null && !entitlementState.isQuotaExhausted
             AnlaErrorState(
-                title = "Ücretsiz Belge Kotası Doldu",
+                title = if (isGuestPrompt) "Hesap Girişi Gerekli" else "Ücretsiz Belge Kotası Doldu",
                 message = notice,
-                actionLabel = "Premium Planı İncele",
-                onAction = onOpenPremium
+                actionLabel = if (isGuestPrompt) stringResource(R.string.guest_scan_banner_cta) else "Premium Planı İncele",
+                onAction = if (isGuestPrompt) onOpenSignIn else onOpenPremium
             )
         }
 

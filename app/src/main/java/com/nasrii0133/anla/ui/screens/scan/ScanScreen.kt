@@ -1,9 +1,12 @@
 package com.nasrii0133.anla.ui.screens.scan
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,17 +45,21 @@ import com.nasrii0133.anla.R
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.ui.components.AnlaActionCard
+import com.nasrii0133.anla.ui.components.AnlaBadgeTone
 import com.nasrii0133.anla.ui.components.AnlaErrorState
+import com.nasrii0133.anla.ui.components.AnlaGuestSignInBanner
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaPermissionRationaleCard
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
 import com.nasrii0133.anla.ui.components.AnlaQuotaCard
 import com.nasrii0133.anla.ui.components.AnlaSpacing
+import com.nasrii0133.anla.ui.components.AnlaStatusBadge
 import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
 import com.nasrii0133.anla.ui.theme.AnlaRadius
 import com.nasrii0133.anla.ui.theme.AnlaThemeTokens
 import com.nasrii0133.anla.viewmodel.AnalysisUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScanScreen(
     quotaState: DocumentQuotaState,
@@ -64,7 +71,8 @@ fun ScanScreen(
     onOpenPremium: () -> Unit,
     modifier: Modifier = Modifier,
     entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
-    onRetryQuota: (() -> Unit)? = null
+    onRetryQuota: (() -> Unit)? = null,
+    onOpenSignIn: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
@@ -91,6 +99,15 @@ fun ScanScreen(
             )
         }
 
+        if (entitlementState.isGuest && onOpenSignIn != null) {
+            AnlaGuestSignInBanner(
+                title = stringResource(R.string.guest_scan_banner_title),
+                description = stringResource(R.string.guest_scan_banner_desc),
+                ctaLabel = stringResource(R.string.guest_scan_banner_cta),
+                onSignIn = onOpenSignIn
+            )
+        }
+
         AnlaQuotaCard(
             quotaState = quotaState,
             entitlementState = entitlementState,
@@ -106,11 +123,12 @@ fun ScanScreen(
         }
 
         analysisState.quotaNotice?.let { notice ->
+            val isGuestPrompt = entitlementState.isGuest && onOpenSignIn != null && !entitlementState.isQuotaExhausted
             AnlaErrorState(
-                title = "Ücretsiz Belge Kotası Doldu",
+                title = if (isGuestPrompt) "Hesap Girişi Gerekli" else "Ücretsiz Belge Kotası Doldu",
                 message = notice,
-                actionLabel = "Premium Planı İncele",
-                onAction = onOpenPremium
+                actionLabel = if (isGuestPrompt) stringResource(R.string.guest_scan_banner_cta) else "Premium Planı İncele",
+                onAction = if (isGuestPrompt) onOpenSignIn else onOpenPremium
             )
         }
 
@@ -136,7 +154,8 @@ fun ScanScreen(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(AnlaRadius.Xl),
-            color = ext.heroBackground
+            color = ext.heroBackground,
+            border = BorderStroke(1.dp, ext.heroHalo)
         ) {
             Column(
                 modifier = Modifier
@@ -236,7 +255,7 @@ fun ScanScreen(
             )
         }
 
-        // Desteklenen belge biçimleri (dürüst kapsam beyanı)
+        // Desteklenen belge biçimleri (dürüst kapsam beyanı + çoklu dil rozetleri)
         AnlaSurfaceCard {
             Text(
                 text = stringResource(R.string.scan_formats_title),
@@ -245,6 +264,20 @@ fun ScanScreen(
                 modifier = Modifier.semantics { heading() }
             )
             Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("JPG / PNG", "PDF", "DOCX", "TXT", "TR • EN • 日本語").forEach { label ->
+                    AnlaStatusBadge(
+                        text = label,
+                        tone = AnlaBadgeTone.BRAND
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm),

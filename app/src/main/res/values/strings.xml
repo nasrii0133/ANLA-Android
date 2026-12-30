@@ -141,7 +141,7 @@
     <string name="auth_no_account_register">Hesabın yok mu? Kayıt Ol</string>
     <string name="auth_have_account_login">Zaten hesabın var mı? Giriş Yap</string>
     <string name="auth_continue_guest">Misafir olarak devam et</string>
-    <string name="auth_guest_quota_note">Hesap oluşturmadan da 5 ücretsiz belge işleme hakkınızı kullanmaya devam edebilirsiniz.</string>
+    <string name="auth_guest_quota_note">Misafir olarak uygulamayı inceleyebilirsiniz. 5 ücretsiz belge tarama hakkını güvenle kullanmak için Google veya doğrulanmış e-posta hesabınızla giriş yapın.</string>
     <string name="auth_register_quota_note">Kayıt sonrası e-posta adresinizi doğrulamanız için doğrulama bağlantısı gönderilir. Mevcut ücretsiz belge kotanız sıfırlanmaz.</string>
     <string name="auth_send_reset_link">Sıfırlama Bağlantısı Gönder</string>
     <string name="auth_sending">Gönderiliyor…</string>
@@ -160,7 +160,7 @@
     <string name="auth_deleting_account">Hesap siliniyor…</string>
     <string name="auth_delete_dialog_title">Hesabını silmek istiyor musun?</string>
     <string name="auth_delete_dialog_message">Hesabınızı sildiğinizde belgeleriniz ve hesap verileriniz silinir.\n\nÜcretsiz kullanım hakları hesabı yeniden oluşturarak sıfırlanmaz.</string>
-    <string name="auth_delete_dialog_active_subscription_note">Hesabınızı silmeniz Google Play aboneliğinizi otomatik olarak iptal etmez. Aboneliğinizi Google Play üzerinden yönetebilirsiniz.</string>
+    <string name="auth_delete_dialog_active_subscription_note">Hesabınızı silmeniz Google Play aboneliğinizi otomatik olarak iptal etmez. Aboneliğinizi Google Play üzerinden yönetebilir veya aynı hesapla yeniden giriş yaptığınızda \"Satın Alımları Geri Yükle\" ile geri alabilirsiniz.</string>
     <string name="auth_delete_confirm">Hesabımı Sil</string>
     <string name="auth_cancel">Vazgeç</string>
     <string name="auth_reauth_title">Yeniden Kimlik Doğrulama Gerekli</string>
@@ -205,4 +205,8 @@
     <string name="premium_continue_free">Ücretsiz devam et</string>
     <string name="premium_auto_renew_note">Her ay yenilenir, istediğin zaman Google Play üzerinden iptal edebilirsin.\n*Pro planında teknik adil kullanım koşulları geçerlidir.</string>
     <string name="premium_period_monthly">aylık</string>
+    <string name="guest_scan_banner_title">5 ücretsiz belge tarama hakkın seni bekliyor</string>
+    <string name="guest_scan_banner_desc">Ücretsiz tarama haklarını güvenle kullanmak ve belge geçmişini korumak için Google veya doğrulanmış e-posta hesabınla giriş yap.</string>
+    <string name="guest_scan_banner_cta">Giriş Yap</string>
+    <string name="home_hero_ocr_badge">TR • EN • 日本語 OCR</string>
 </resources>

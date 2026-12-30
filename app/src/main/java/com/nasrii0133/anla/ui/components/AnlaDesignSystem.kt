@@ -1,6 +1,7 @@
 package com.nasrii0133.anla.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.outlined.BuildCircle
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -574,6 +577,7 @@ fun AnlaPermissionRationaleCard(
 
 /**
  * Seçilebilir abonelik veya tercih kartı (renk + radyo/onay göstergesi ile çift erişilebilirlik).
+ * [isProTier] true olduğunda ANLA Pro için ayırt edici premium vurgu tonu uygular.
  */
 @Composable
 fun AnlaSelectionCard(
@@ -581,17 +585,32 @@ fun AnlaSelectionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     badgeText: String? = null,
+    isProTier: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
+    val targetContainer = when {
+        selected && isProTier -> ext.proContainer
+        selected -> ext.selectedCardContainer
+        else -> colorScheme.surface
+    }
+    val targetBorder = when {
+        selected && isProTier -> ext.proAccent
+        selected -> colorScheme.primary
+        isProTier -> ext.proAccent.copy(alpha = 0.35f)
+        else -> ext.subtleBorder
+    }
+    val indicatorColor = if (isProTier) ext.proAccent else colorScheme.primary
+    val indicatorContentColor = if (isProTier) colorScheme.onPrimary else colorScheme.onPrimary
+
     val containerColor by animateColorAsState(
-        targetValue = if (selected) ext.selectedCardContainer else colorScheme.surface,
+        targetValue = targetContainer,
         animationSpec = tween(durationMillis = 180),
         label = "selectionCardBg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) colorScheme.primary else ext.subtleBorder,
+        targetValue = targetBorder,
         animationSpec = tween(durationMillis = 180),
         label = "selectionCardBorder"
     )
@@ -599,6 +618,7 @@ fun AnlaSelectionCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(durationMillis = 200))
             .clip(RoundedCornerShape(AnlaRadius.Lg))
             .clickable(role = Role.RadioButton, onClick = onClick)
             .semantics { this.selected = selected },
@@ -618,14 +638,14 @@ fun AnlaSelectionCard(
                 modifier = Modifier
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(if (selected) colorScheme.primary else Color.Transparent),
+                    .background(if (selected) indicatorColor else Color.Transparent),
                 contentAlignment = Alignment.Center
             ) {
                 if (selected) {
                     Icon(
                         imageVector = Icons.Outlined.Check,
                         contentDescription = null,
-                        tint = colorScheme.onPrimary,
+                        tint = indicatorContentColor,
                         modifier = Modifier.size(15.dp)
                     )
                 } else {
@@ -642,13 +662,82 @@ fun AnlaSelectionCard(
                 if (!badgeText.isNullOrBlank()) {
                     AnlaStatusBadge(
                         text = badgeText,
-                        tone = if (selected) AnlaBadgeTone.BRAND else AnlaBadgeTone.NEUTRAL
+                        tone = when {
+                            isProTier -> AnlaBadgeTone.PRO
+                            selected -> AnlaBadgeTone.BRAND
+                            else -> AnlaBadgeTone.NEUTRAL
+                        },
+                        leadingIcon = if (isProTier) Icons.Outlined.WorkspacePremium else null
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
                 content()
             }
         }
+    }
+}
+
+/**
+ * V12 Misafir Güvenli Başlangıç Kartı:
+ * Suçlayıcı olmayan, sakin bir dille 5 ücretsiz belge tarama hakkını korumak için
+ * Google veya doğrulanmış e-posta girişine yönlendirir.
+ */
+@Composable
+fun AnlaGuestSignInBanner(
+    title: String,
+    description: String,
+    ctaLabel: String,
+    onSignIn: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    AnlaSurfaceCard(
+        modifier = modifier,
+        containerColor = colorScheme.secondaryContainer,
+        borderColor = colorScheme.primary.copy(alpha = 0.3f),
+        contentPadding = PaddingValues(AnlaSpacing.Lg)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(AnlaRadius.Sm))
+                    .background(colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.VerifiedUser,
+                    contentDescription = null,
+                    tint = colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(AnlaIconSize.Md)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+        AnlaPrimaryButton(
+            text = ctaLabel,
+            onClick = onSignIn,
+            pill = true
+        )
     }
 }
 

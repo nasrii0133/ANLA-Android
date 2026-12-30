@@ -689,4 +689,288 @@ describe("ANLA Hesap Silme & Ücretsiz Kota Suistimal Koruması — Birim ve Gü
       (err: unknown) => err instanceof GatewayError && err.code === "REQUIRES_RECENT_LOGIN"
     );
   });
+
+  it("11. V11 eski istemci doğrudan Auth silme (bypass) sunucu handleDirectAuthUserDeleted ile yakalanır ve idempotent çalışır", async () => {
+    const now = 1_770_000_080_000;
+    const cfg = makeTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+    const gateway = new AnalysisGatewayService(store, new MockGeminiProvider("SUCCESS"), cfg, () => now);
+    const delStore = new InMemoryAccountDeletionStore(store, cfg);
+    const deletionService = new AccountDeletionService(delStore, new FakeAuthDeleter(), cfg, () => now);
+
+    // Eski V11 kullanıcısı 2 belge tarıyor (userQuotas=2/5)
+    const v11Auth = makeVerifiedAuth({
+      uid: "uid_v11_legacy",
+      email: "legacy.v11@example.com",
+      emailVerified: true,
+      signInProvider: "password"
+    });
+    for (let i = 1; i <= 2; i++) {
+      await gateway.registerDocumentScan(v11Auth, {
+        operationId: `scan_v11_legacy_0${i}`,
+        documentFingerprint: docHash(`v11-doc-${i}`),
+        extractionFeature: "ocrExtraction"
+      });
+    }
+
+    // Eski V11 deleteAccountGateway çağırmadan doğrudan firebaseUser.delete() yaptı ->
+    // Sunucuda onAuthUserDeletedCleanup (handleDirectAuthUserDeleted) tetiklenir
+    const triggerRes = await deletionService.handleDirectAuthUserDeleted({
+      uid: "uid_v11_legacy",
+      identityKeys: v11Auth.identityKeys
+    });
+    assert.equal(triggerRes.status, "DELETED");
+    assert.equal(triggerRes.quotaHistoryPreservedForAntiAbuse, true);
+    assert.equal(store.quotas.has("uid_v11_legacy"), false);
+    assert.equal(store.deletedAccounts.get("uid_v11_legacy")?.status, "DELETED");
+
+    // İdempotent tekrar tetikleme deletionCount'u iki kez artırmaz
+    const ledgerKey = v11Auth.identityKeys!.primaryEmailFingerprint!;
+    const countAfterFirst = store.ledgers.get(ledgerKey)?.deletionCount;
+    await deletionService.handleDirectAuthUserDeleted({
+      uid: "uid_v11_legacy",
+      identityKeys: v11Auth.identityKeys
+    });
+    assert.equal(store.ledgers.get(ledgerKey)?.deletionCount, countAfterFirst);
+
+    // Aynı e-postayla yeniden kayıt olunca 3/5 hak devralınır (5/5'e sıfırlanmaz!)
+    const recreated = makeVerifiedAuth({
+      uid: "uid_v11_recreated",
+      email: "legacy.v11@example.com",
+      emailVerified: true,
+      signInProvider: "password"
+    });
+    const qAfter = await gateway.getQuotaStatus(recreated);
+    assert.equal(qAfter.consumedUniqueDocuments, 2);
+    assert.equal(qAfter.remainingUniqueDocuments, 3);
+  });
+
+  it("12. Hesap silme + yeniden kayıt sonrası aynı belge tekrar taranırsa çift kredi düşmez; yeni belge kredi düşer (A5/A6)", async () => {
+    const now = 1_770_000_090_000;
+    const cfg = makeTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+    const gateway = new AnalysisGatewayService(store, new MockGeminiProvider("SUCCESS"), cfg, () => now);
+    const delStore = new InMemoryAccountDeletionStore(store, cfg);
+    const deletionService = new AccountDeletionService(delStore, new FakeAuthDeleter(), cfg, () => now);
+
+    const auth1 = makeVerifiedAuth({
+      uid: "uid_dup_1",
+      email: "dup.continuity@example.com",
+      emailVerified: true,
+      signInProvider: "password",
+      authTimeSeconds: Math.floor(now / 1000)
+    });
+
+    const docA = docHash("same-document-across-recreation");
+    const docB = docHash("brand-new-document-after-recreation");
+
+    // 1. Belge A'yı tara (5 -> 4)
+    const r1 = await gateway.registerDocumentScan(auth1, {
+      operationId: "scan_dup_cont_001",
+      documentFingerprint: docA,
+      extractionFeature: "pdfProcessing"
+    });
+    assert.equal(r1.status, "CONSUMED");
+    assert.equal(r1.quotaSnapshot.remainingUniqueDocuments, 4);
+
+    // 2. Hesabı sil
+    await deletionService.deleteAccount(auth1);
+
+    // Gizlilik: Ledger'da ham docA SHA-256 değeri değil yalnızca anahtarlı HMAC belirteci tutulur
+    const ledger = store.ledgers.get(auth1.identityKeys!.primaryEmailFingerprint!);
+    assert.ok(ledger);
+    assert.equal(ledger.consumedDocKeyedHashes?.length, 1);
+    assert.equal(JSON.stringify(ledger).includes(docA), false, "Ham belge SHA-256 defterde saklanmamalı");
+
+    // 3. Aynı e-posta ile yeni hesap oluştur ve AYNI Belge A'yı tekrar tara -> ALREADY_COUNTED (4/5 kalır!)
+    const auth2 = makeVerifiedAuth({
+      uid: "uid_dup_2",
+      email: "dup.continuity@example.com",
+      emailVerified: true,
+      signInProvider: "password"
+    });
+    const rSame = await gateway.registerDocumentScan(auth2, {
+      operationId: "scan_dup_cont_002",
+      documentFingerprint: docA,
+      extractionFeature: "pdfProcessing"
+    });
+    assert.equal(rSame.status, "ALREADY_COUNTED");
+    assert.equal(rSame.consumedScanSlot, false);
+    assert.equal(rSame.quotaSnapshot.consumedUniqueDocuments, 1);
+    assert.equal(rSame.quotaSnapshot.remainingUniqueDocuments, 4);
+
+    // 4. YENİ Belge B'yi tara -> CONSUMED (4 -> 3)
+    const rNew = await gateway.registerDocumentScan(auth2, {
+      operationId: "scan_dup_cont_003",
+      documentFingerprint: docB,
+      extractionFeature: "ocrExtraction"
+    });
+    assert.equal(rNew.status, "CONSUMED");
+    assert.equal(rNew.quotaSnapshot.consumedUniqueDocuments, 2);
+    assert.equal(rNew.quotaSnapshot.remainingUniqueDocuments, 3);
+  });
+
+  it("13. E-posta + Google SUB kimlik birleştirmesinde farklı belgeler eksik sayılmaz ve çift kredi açılmaz (A5)", async () => {
+    const now = 1_770_000_095_000;
+    const cfg = makeTestConfig();
+    const store = new InMemoryReservationStore(cfg, now);
+    const gateway = new AnalysisGatewayService(store, new MockGeminiProvider("SUCCESS"), cfg, () => now);
+
+    // Hesap 1: Yalnızca doğrulanmış e-posta ile 2 belge (Doc1, Doc2)
+    const emailOnly = makeVerifiedAuth({
+      uid: "uid_merge_e1",
+      email: "merge.user@gmail.com",
+      emailVerified: true,
+      signInProvider: "password"
+    });
+    await gateway.registerDocumentScan(emailOnly, {
+      operationId: "scan_merge_00001",
+      documentFingerprint: docHash("merge-doc-1"),
+      extractionFeature: "ocrExtraction"
+    });
+    await gateway.registerDocumentScan(emailOnly, {
+      operationId: "scan_merge_00002",
+      documentFingerprint: docHash("merge-doc-2"),
+      extractionFeature: "ocrExtraction"
+    });
+
+    // Hesap 2: Yalnızca Google SUB (ör. farklı alias veya doğrudan SUB defteri) üzerinde ayrı 1 belge (Doc3)
+    const googleCombined = makeVerifiedAuth({
+      uid: "uid_merge_g2",
+      email: "m.e.r.g.e.user+test@googlemail.com",
+      emailVerified: true,
+      signInProvider: "google.com",
+      googleSub: "google-sub-merge-77"
+    });
+    const doc3Token = googleCombined.identityKeys!.deriveDocumentTokens!(docHash("merge-doc-3")).activeToken;
+    store.ledgers.set(googleCombined.identityKeys!.googleSubFingerprint!, {
+      fingerprintVersion: 1,
+      keyVersion: "v1",
+      identityType: "GOOGLE_SUB",
+      freeUniqueDocumentLimit: 5,
+      consumedUniqueDocuments: 1,
+      consumedDocKeyedHashes: [doc3Token],
+      activeFreeSlotReservations: 0,
+      initialGrantIssuedAtMs: now - 5_000,
+      currentBoundUid: null,
+      boundUidCount: 1,
+      deletionCount: 1,
+      lastDeletedAtMs: now - 1_000,
+      lastActivityAtMs: now - 1_000,
+      retentionExpiresAtMs: now + 365 * 86_400_000,
+      updatedAtMs: now - 1_000
+    });
+
+    // Birleştirilmiş kimlik (Email + Google SUB) okunduğunda küme birleşimi: {Doc1, Doc2} U {Doc3} = 3/5!
+    const mergedSnap = await gateway.getQuotaStatus(googleCombined);
+    assert.equal(mergedSnap.consumedUniqueDocuments, 3);
+    assert.equal(mergedSnap.remainingUniqueDocuments, 2);
+  });
+
+  it("14. Ücretli PLUS/PRO müşteri hesabı silip AYNI doğrulanmış kimlikle yeniden oluşturunca aboneliğini güvenle geri yükler; farklı kullanıcı yine reddedilir (A8)", async () => {
+    const now = 1_770_000_100_000;
+    const cfg = makeTestConfig();
+    const resStore = new InMemoryReservationStore(cfg, now);
+    const billingStore = new InMemoryBillingVerificationStore(cfg);
+
+    const token = "play_token_same_identity_safe_restore_12345";
+    const mockPlayApi: PlaySubscriptionsApiClient = {
+      providerName: "MOCK_PLAY_UNIT",
+      isConfigured: true,
+      async getSubscriptionV2(): Promise<GooglePlaySubscriptionV2Result> {
+        return {
+          subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+          acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+          latestOrderId: "GPA.7777-8888-9999-00001",
+          linkedPurchaseToken: null,
+          obfuscatedExternalAccountId: null,
+          isRevokedOrRefunded: false,
+          startTimeMs: now - 10_000,
+          lineItems: [
+            {
+              productId: ANLA_PRODUCT_ID_PLUS,
+              expiryTimeMs: now + 30 * 86_400_000,
+              autoRenewing: true,
+              basePlanId: "anla-plus-monthly"
+            }
+          ]
+        };
+      },
+      async acknowledgeSubscription() {
+        return { acknowledged: true };
+      }
+    };
+
+    const billingService = new PurchaseVerificationService(billingStore, mockPlayApi, cfg, () => now);
+    const ownerAuth1 = makeVerifiedAuth({
+      uid: "uid_paid_owner_1",
+      email: "paying.customer@gmail.com",
+      emailVerified: true,
+      signInProvider: "google.com",
+      googleSub: "paying-google-sub-42",
+      authTimeSeconds: Math.floor(now / 1000)
+    });
+
+    // 1. Gerçek müşteri PLUS satın alımını doğrular (HMAC kimlik parmak izleri tokena bağlanır)
+    const firstVerify = await billingService.verifyGooglePlayPurchase(ownerAuth1, {
+      operationId: "op_safe_restore_1",
+      packageName: ANLA_ANDROID_PACKAGE_NAME,
+      productId: ANLA_PRODUCT_ID_PLUS,
+      purchaseToken: token
+    });
+    assert.equal(firstVerify.effectivePlan, "PLUS");
+
+    // 2. Müşteri ANLA hesabını siler -> ownerAccountDeletedAtMs işaretlenir
+    resStore.entitlements.set("uid_paid_owner_1", billingStore.entitlements.get("uid_paid_owner_1")!);
+    resStore.quotas.set("uid_paid_owner_1", billingStore.quotas.get("uid_paid_owner_1")!);
+    const delStore = new InMemoryAccountDeletionStore(
+      {
+        ...resStore,
+        purchaseTokens: billingStore.purchaseTokens,
+        deletedAccounts: billingStore.deletedAccounts
+      },
+      cfg
+    );
+    await new AccountDeletionService(delStore, new FakeAuthDeleter(), cfg, () => now).deleteAccount(ownerAuth1);
+
+    // 3. FARKLI kullanıcı (hijacker) aynı tokenı ele geçirmeyi dener -> KESİN REDDEDİLİR!
+    const hijackerAuth = makeVerifiedAuth({
+      uid: "uid_attacker_999",
+      email: "attacker@example.com",
+      emailVerified: true,
+      signInProvider: "google.com",
+      googleSub: "attacker-google-sub-999"
+    });
+    await assert.rejects(
+      () =>
+        billingService.verifyGooglePlayPurchase(hijackerAuth, {
+          operationId: "op_safe_restore_hijack",
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          productId: ANLA_PRODUCT_ID_PLUS,
+          purchaseToken: token
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError && err.code === "PURCHASE_TOKEN_OWNERSHIP_CONFLICT"
+    );
+
+    // 4. AYNI müşteri (yeni UID ama aynı doğrulanmış kimlik) Satın Alımları Geri Yükle yapar -> BAŞARILI!
+    const ownerAuth2 = makeVerifiedAuth({
+      uid: "uid_paid_owner_2",
+      email: "paying.customer@gmail.com",
+      emailVerified: true,
+      signInProvider: "google.com",
+      googleSub: "paying-google-sub-42"
+    });
+    const restored = await billingService.verifyGooglePlayPurchase(ownerAuth2, {
+      operationId: "op_safe_restore_2",
+      packageName: ANLA_ANDROID_PACKAGE_NAME,
+      productId: ANLA_PRODUCT_ID_PLUS,
+      purchaseToken: token
+    });
+    assert.equal(restored.effectivePlan, "PLUS");
+    const updatedTokenDoc = billingStore.purchaseTokens.get(sha256BillingHash(token));
+    assert.equal(updatedTokenDoc?.uid, "uid_paid_owner_2");
+    assert.equal(updatedTokenDoc?.restoredFromDeletedUid, "uid_paid_owner_1");
+    assert.equal(updatedTokenDoc?.ownerAccountDeletedAtMs, null);
+  });
 });

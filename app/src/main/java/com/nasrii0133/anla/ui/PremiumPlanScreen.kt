@@ -348,10 +348,11 @@ fun PremiumPlanScreen(
                     }
                 }
 
-                // 3. Seçilebilir Karşılaştırmalı Plan Kartları (Plus & Pro)
+                // 3. Seçilebilir Karşılaştırmalı Plan Kartları (Plus & Pro — belirgin kademe ayrımı)
                 SelectablePlanRowCard(
                     title = "ANLA Plus",
                     subtitle = "Ayda ${SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT} benzersiz belge",
+                    highlightNote = "Düzenli belge tarama, özet ve karşılaştırma için",
                     priceText = plusRawPrice,
                     periodLabel = if (plusIsLive) {
                         stringResource(R.string.premium_period_monthly)
@@ -359,13 +360,18 @@ fun PremiumPlanScreen(
                         "${stringResource(R.string.premium_period_monthly)} • planlanan"
                     },
                     selected = selectedTier == PlanTier.PLUS,
-                    badgeText = if (entitlementState.activePlan == PlanTier.PLUS) "Mevcut Planınız" else null,
+                    isProTier = false,
+                    badgeText = when {
+                        entitlementState.activePlan == PlanTier.PLUS -> "Mevcut Planınız"
+                        else -> "Dengeli Seçim"
+                    },
                     onSelect = { selectedTierName = PlanTier.PLUS.name }
                 )
 
                 SelectablePlanRowCard(
                     title = "ANLA Pro",
                     subtitle = "Sınırsız belge*",
+                    highlightNote = "Yoğun kullanım ve kesintisiz belge akışı için",
                     priceText = proRawPrice,
                     periodLabel = if (proIsLive) {
                         stringResource(R.string.premium_period_monthly)
@@ -373,9 +379,10 @@ fun PremiumPlanScreen(
                         "${stringResource(R.string.premium_period_monthly)} • planlanan"
                     },
                     selected = selectedTier == PlanTier.PRO,
+                    isProTier = true,
                     badgeText = when {
                         entitlementState.activePlan == PlanTier.PRO -> "Mevcut Planınız"
-                        else -> "Yoğun kullanım"
+                        else -> "En Kapsamlı • Yoğun Kullanım"
                     },
                     onSelect = { selectedTierName = PlanTier.PRO.name }
                 )
@@ -516,17 +523,28 @@ fun PremiumPlanScreen(
 private fun SelectablePlanRowCard(
     title: String,
     subtitle: String,
+    highlightNote: String,
     priceText: String,
     periodLabel: String,
     selected: Boolean,
+    isProTier: Boolean,
     badgeText: String?,
     onSelect: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val ext = AnlaThemeTokens.colors
+    val primaryTextColor = if (selected && isProTier) ext.onProContainer else colorScheme.onBackground
+    val secondaryTextColor = if (selected && isProTier) {
+        ext.onProContainer.copy(alpha = 0.82f)
+    } else {
+        colorScheme.onSurfaceVariant
+    }
+
     AnlaSelectionCard(
         selected = selected,
         onClick = onSelect,
-        badgeText = badgeText
+        badgeText = badgeText,
+        isProTier = isProTier
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -540,14 +558,22 @@ private fun SelectablePlanRowCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
-                    color = colorScheme.onBackground,
+                    color = primaryTextColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primaryTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = highlightNote,
                     style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant,
+                    color = secondaryTextColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -560,13 +586,13 @@ private fun SelectablePlanRowCard(
                     text = priceText,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.ExtraBold,
-                    color = colorScheme.onBackground,
+                    color = primaryTextColor,
                     maxLines = 1
                 )
                 Text(
                     text = periodLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant,
+                    color = secondaryTextColor,
                     maxLines = 1
                 )
             }

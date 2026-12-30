@@ -1,4 +1,4 @@
-import type { Firestore } from "firebase-admin/firestore";
+import { Timestamp, type Firestore } from "firebase-admin/firestore";
 import {
   CostGuardConfig,
   createDefaultAiControlDoc,
@@ -12,6 +12,7 @@ import {
   collectActiveWriteLedgerEntries,
   collectLookupLedgerEntries,
   isAccountTombstoned,
+  isDocumentAlreadyInLedgers,
   reconcileQuotaWithLedgers
 } from "../quota/quotaLedgerHelper";
 import {
@@ -187,6 +188,13 @@ export interface ReservationStore {
     nowMs: number,
     identityKeys?: ResolvedIdentityKeys
   ): Promise<number>;
+}
+
+function withLedgerExpireAt(doc: QuotaIdentityLedgerDoc): QuotaIdentityLedgerDoc {
+  return {
+    ...doc,
+    expireAt: Timestamp.fromMillis(doc.retentionExpiresAtMs)
+  };
 }
 
 function assertAccountNotDeleted(tombstone: DeletedAccountTombstoneDoc | undefined | null): void {
@@ -398,6 +406,8 @@ export class InMemoryReservationStore implements ReservationStore {
     consumedUniqueDocuments: number;
     activeFreeSlotDelta: number;
     earliestGrantIssuedAtMs: number | null;
+    mergedDocKeyedHashes?: readonly string[];
+    addedDocKeyedHash?: string | null;
     nowMs: number;
   }): void {
     const writeEntries = collectActiveWriteLedgerEntries(params.identityKeys);
@@ -419,7 +429,9 @@ export class InMemoryReservationStore implements ReservationStore {
           uid: params.uid,
           nowMs: params.nowMs,
           config: this.config,
-          earliestGrantIssuedAtMs: params.earliestGrantIssuedAtMs
+          earliestGrantIssuedAtMs: params.earliestGrantIssuedAtMs,
+          mergedDocKeyedHashes: params.mergedDocKeyedHashes,
+          addedDocKeyedHash: params.addedDocKeyedHash
         })
       );
     }
@@ -545,23 +557,60 @@ export class InMemoryReservationStore implements ReservationStore {
     );
     const normalizedQuota = normalizeQuotaWindows(currentQuota, nowMs);
 
-    if (existingFp) {
+    const alreadyConsumedInLedger =
+      !existingFp &&
+      effectivePlan === "FREE" &&
+      isDocumentAlreadyInLedgers({
+        ledgers: matchingLedgers,
+        identityKeys,
+        documentFingerprint: input.documentFingerprint
+      });
+
+    if (existingFp || alreadyConsumedInLedger) {
+      const effectiveFpId = existingFp?.fingerprint ?? input.documentFingerprint;
       const mergedAliases = mergeSourceFileHashes(
-        existingFp.sourceFileHashes,
+        existingFp?.sourceFileHashes,
         input.sourceFileHash
       );
-      const updatedFp: DocumentFingerprintDoc = {
-        ...existingFp,
-        lastAnalyzedAtMs: nowMs,
-        scanConsumed: true,
-        sourceFileHashes: mergedAliases
-      };
-      this.fingerprints.set(this.fpKey(uid, existingFp.fingerprint), updatedFp);
+      const updatedFp: DocumentFingerprintDoc = existingFp
+        ? {
+            ...existingFp,
+            lastAnalyzedAtMs: nowMs,
+            scanConsumed: true,
+            sourceFileHashes: mergedAliases
+          }
+        : {
+            uid,
+            fingerprint: input.documentFingerprint,
+            clientReportedHash: input.sourceFileHash,
+            firstConsumedAtMs: nowMs,
+            lastAnalyzedAtMs: nowMs,
+            analysisCount: 0,
+            scanConsumed: true,
+            sourceFileHashes: mergedAliases,
+            features: withFeatureConsumed(undefined, input.extractionFeature, nowMs)
+          };
+      this.fingerprints.set(this.fpKey(uid, effectiveFpId), updatedFp);
+      if (alreadyConsumedInLedger && identityKeys?.canAccessPersistentLedger) {
+        const activeDocToken =
+          identityKeys.deriveDocumentTokens?.(input.documentFingerprint)?.activeToken ?? null;
+        this.writeActiveLedgers({
+          identityKeys,
+          uid,
+          freeLimit: normalizedQuota.freeUniqueDocumentLimit,
+          consumedUniqueDocuments: reconciled.effectiveConsumed,
+          activeFreeSlotDelta: 0,
+          earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+          mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+          addedDocKeyedHash: activeDocToken,
+          nowMs
+        });
+      }
       this.operations.set(operationId, {
         operationId,
         uid,
         requestFingerprint: input.requestFingerprint,
-        documentFingerprint: existingFp.fingerprint,
+        documentFingerprint: effectiveFpId,
         operationType: "DOCUMENT_SCAN",
         featureKey: input.extractionFeature,
         status: "COMPLETED",
@@ -581,7 +630,7 @@ export class InMemoryReservationStore implements ReservationStore {
         operationId,
         status: "ALREADY_COUNTED",
         consumedScanSlot: false,
-        documentFingerprint: existingFp.fingerprint,
+        documentFingerprint: effectiveFpId,
         featureRights: updatedFp.features ?? {},
         quotaSnapshot: buildQuotaSnapshot(
           normalizedQuota,
@@ -668,6 +717,10 @@ export class InMemoryReservationStore implements ReservationStore {
     this.quotas.set(uid, updatedQuota);
     this.entitlements.set(uid, entitlement);
     this.fingerprints.set(this.fpKey(uid, input.documentFingerprint), newFpDoc);
+    const addedDocToken =
+      effectivePlan === "FREE"
+        ? (identityKeys?.deriveDocumentTokens?.(input.documentFingerprint)?.activeToken ?? null)
+        : null;
     this.writeActiveLedgers({
       identityKeys,
       uid,
@@ -675,6 +728,8 @@ export class InMemoryReservationStore implements ReservationStore {
       consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
       activeFreeSlotDelta: 0,
       earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+      mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+      addedDocKeyedHash: addedDocToken,
       nowMs
     });
     this.operations.set(operationId, {
@@ -927,10 +982,17 @@ export class InMemoryReservationStore implements ReservationStore {
         ? this.fingerprints.get(this.fpKey(uid, input.secondaryClientReportedHash))
         : undefined);
 
+    const primaryKnownInLedger =
+      !resolvedPrimaryFp &&
+      isDocumentAlreadyInLedgers({
+        ledgers: matchingLedgers,
+        identityKeys,
+        documentFingerprint: input.documentFingerprint
+      });
     const isKnownDocument =
       input.operationType === "DOCUMENT_COMPARE"
-        ? Boolean(resolvedPrimaryFp && resolvedSecondaryFp)
-        : Boolean(resolvedPrimaryFp);
+        ? Boolean((resolvedPrimaryFp || primaryKnownInLedger) && resolvedSecondaryFp)
+        : Boolean(resolvedPrimaryFp || primaryKnownInLedger);
 
     // Önce güvenlik, bakım/kill-switch, global/rate limit ve FREE kota politikasını değerlendir
     const evaluation = evaluateServerQuotaPolicy({
@@ -1182,6 +1244,9 @@ export class InMemoryReservationStore implements ReservationStore {
 
     this.quotas.set(params.uid, updatedQuota);
     if (params.identityKeys?.canAccessPersistentLedger) {
+      const committedDocToken = op.consumesUniqueDocumentSlot
+        ? (params.identityKeys.deriveDocumentTokens?.(op.documentFingerprint)?.activeToken ?? null)
+        : null;
       this.writeActiveLedgers({
         identityKeys: params.identityKeys,
         uid: params.uid,
@@ -1189,6 +1254,8 @@ export class InMemoryReservationStore implements ReservationStore {
         consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
         activeFreeSlotDelta: op.consumesUniqueDocumentSlot ? -1 : 0,
         earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+        mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+        addedDocKeyedHash: committedDocToken,
         nowMs: params.nowMs
       });
     }
@@ -1353,6 +1420,7 @@ export class InMemoryReservationStore implements ReservationStore {
         consumedUniqueDocuments: reconciled.effectiveConsumed,
         activeFreeSlotDelta: 0,
         earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+        mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
         nowMs
       });
     }
@@ -1537,22 +1605,75 @@ export class FirestoreReservationStore implements ReservationStore {
           ? aliasSnap.docs[0]
           : null;
 
-      if (matchedSnap && matchedSnap.exists) {
-        const existingFp = matchedSnap.data() as DocumentFingerprintDoc;
+      const alreadyConsumedInLedger =
+        !(matchedSnap && matchedSnap.exists) &&
+        effectivePlan === "FREE" &&
+        isDocumentAlreadyInLedgers({
+          ledgers: allLedgers,
+          identityKeys,
+          documentFingerprint: input.documentFingerprint
+        });
+
+      if ((matchedSnap && matchedSnap.exists) || alreadyConsumedInLedger) {
+        const existingFp =
+          matchedSnap && matchedSnap.exists
+            ? (matchedSnap.data() as DocumentFingerprintDoc)
+            : null;
+        const effectiveFpId = existingFp?.fingerprint ?? input.documentFingerprint;
         const mergedAliases = mergeSourceFileHashes(
-          existingFp.sourceFileHashes,
+          existingFp?.sourceFileHashes,
           input.sourceFileHash
         );
-        tx.update(matchedSnap.ref, {
-          lastAnalyzedAtMs: nowMs,
-          scanConsumed: true,
-          sourceFileHashes: mergedAliases
-        });
+        let featureRights = existingFp?.features ?? {};
+        if (matchedSnap && matchedSnap.exists) {
+          tx.update(matchedSnap.ref, {
+            lastAnalyzedAtMs: nowMs,
+            scanConsumed: true,
+            sourceFileHashes: mergedAliases
+          });
+        } else {
+          featureRights = withFeatureConsumed(undefined, input.extractionFeature, nowMs);
+          tx.set(fpRef, {
+            uid,
+            fingerprint: input.documentFingerprint,
+            clientReportedHash: input.sourceFileHash,
+            firstConsumedAtMs: nowMs,
+            lastAnalyzedAtMs: nowMs,
+            analysisCount: 0,
+            scanConsumed: true,
+            sourceFileHashes: mergedAliases,
+            features: featureRights
+          } satisfies DocumentFingerprintDoc);
+          const activeDocToken =
+            identityKeys?.deriveDocumentTokens?.(input.documentFingerprint)?.activeToken ?? null;
+          for (const entry of writeEntries) {
+            const existing = existingLedgersById.get(entry.id);
+            tx.set(
+              this.db.collection("quotaIdentityLedger").doc(entry.id),
+              withLedgerExpireAt(
+                buildUpdatedLedgerDoc({
+                  existing,
+                  identityType: entry.identityType,
+                  keyVersion: identityKeys?.keyVersion ?? "v1",
+                  freeUniqueDocumentLimit: normalizedQuota.freeUniqueDocumentLimit,
+                  consumedUniqueDocuments: reconciled.effectiveConsumed,
+                  activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
+                  uid,
+                  nowMs,
+                  config: this.config,
+                  earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+                  mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+                  addedDocKeyedHash: activeDocToken
+                })
+              )
+            );
+          }
+        }
         tx.set(operationRef, {
           operationId,
           uid,
           requestFingerprint: input.requestFingerprint,
-          documentFingerprint: existingFp.fingerprint,
+          documentFingerprint: effectiveFpId,
           operationType: "DOCUMENT_SCAN",
           featureKey: input.extractionFeature,
           status: "COMPLETED",
@@ -1571,8 +1692,8 @@ export class FirestoreReservationStore implements ReservationStore {
         return {
           status: "ALREADY_COUNTED" as const,
           consumedScanSlot: false,
-          documentFingerprint: existingFp.fingerprint,
-          featureRights: existingFp.features ?? {},
+          documentFingerprint: effectiveFpId,
+          featureRights,
           quota: normalizedQuota,
           entitlement,
           aiControl
@@ -1656,22 +1777,30 @@ export class FirestoreReservationStore implements ReservationStore {
       if (!entitlementSnap.exists) {
         tx.set(entitlementRef, entitlement);
       }
+      const addedDocToken =
+        effectivePlan === "FREE"
+          ? (identityKeys?.deriveDocumentTokens?.(input.documentFingerprint)?.activeToken ?? null)
+          : null;
       for (const entry of writeEntries) {
         const existing = existingLedgersById.get(entry.id);
         tx.set(
           this.db.collection("quotaIdentityLedger").doc(entry.id),
-          buildUpdatedLedgerDoc({
-            existing,
-            identityType: entry.identityType,
-            keyVersion: identityKeys?.keyVersion ?? "v1",
-            freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
-            consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
-            activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
-            uid,
-            nowMs,
-            config: this.config,
-            earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
-          })
+          withLedgerExpireAt(
+            buildUpdatedLedgerDoc({
+              existing,
+              identityType: entry.identityType,
+              keyVersion: identityKeys?.keyVersion ?? "v1",
+              freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
+              consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+              activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
+              uid,
+              nowMs,
+              config: this.config,
+              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+              mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+              addedDocKeyedHash: addedDocToken
+            })
+          )
         );
       }
       tx.set(fpRef, newFpDoc);
@@ -2054,10 +2183,18 @@ export class FirestoreReservationStore implements ReservationStore {
           ? (secClientFpSnap.data() as DocumentFingerprintDoc)
           : undefined;
 
+      const primaryKnownInLedger =
+        !resolvedPrimaryFp &&
+        isDocumentAlreadyInLedgers({
+          ledgers: allLedgers,
+          identityKeys,
+          documentFingerprint: input.documentFingerprint
+        });
+
       const isKnownDocument =
         input.operationType === "DOCUMENT_COMPARE"
-          ? Boolean(resolvedPrimaryFp && resolvedSecondaryFp)
-          : Boolean(resolvedPrimaryFp);
+          ? Boolean((resolvedPrimaryFp || primaryKnownInLedger) && resolvedSecondaryFp)
+          : Boolean(resolvedPrimaryFp || primaryKnownInLedger);
 
       const aiFeatureKey = aiFeatureKeyForOperation(input.operationType);
       const normalizedQuota = normalizeQuotaWindows(quota, nowMs);
@@ -2156,18 +2293,21 @@ export class FirestoreReservationStore implements ReservationStore {
           const existing = existingLedgersById.get(entry.id);
           tx.set(
             this.db.collection("quotaIdentityLedger").doc(entry.id),
-            buildUpdatedLedgerDoc({
-              existing,
-              identityType: entry.identityType,
-              keyVersion: identityKeys?.keyVersion ?? "v1",
-              freeUniqueDocumentLimit: normalizedQuota.freeUniqueDocumentLimit,
-              consumedUniqueDocuments: reconciled.effectiveConsumed,
-              activeFreeSlotReservations: (existing?.activeFreeSlotReservations ?? 0) + 1,
-              uid,
-              nowMs,
-              config: this.config,
-              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
-            })
+            withLedgerExpireAt(
+              buildUpdatedLedgerDoc({
+                existing,
+                identityType: entry.identityType,
+                keyVersion: identityKeys?.keyVersion ?? "v1",
+                freeUniqueDocumentLimit: normalizedQuota.freeUniqueDocumentLimit,
+                consumedUniqueDocuments: reconciled.effectiveConsumed,
+                activeFreeSlotReservations: (existing?.activeFreeSlotReservations ?? 0) + 1,
+                uid,
+                nowMs,
+                config: this.config,
+                earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+                mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes
+              })
+            )
           );
         }
       }
@@ -2416,25 +2556,32 @@ export class FirestoreReservationStore implements ReservationStore {
           };
 
       tx.set(quotaRef, updatedQuota);
+      const committedDocToken = op.consumesUniqueDocumentSlot
+        ? (params.identityKeys?.deriveDocumentTokens?.(op.documentFingerprint)?.activeToken ?? null)
+        : null;
       for (const entry of writeEntries) {
         const existing = existingLedgersById.get(entry.id);
         tx.set(
           this.db.collection("quotaIdentityLedger").doc(entry.id),
-          buildUpdatedLedgerDoc({
-            existing,
-            identityType: entry.identityType,
-            keyVersion: params.identityKeys?.keyVersion ?? "v1",
-            freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
-            consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
-            activeFreeSlotReservations: Math.max(
-              0,
-              (existing?.activeFreeSlotReservations ?? 0) - (op.consumesUniqueDocumentSlot ? 1 : 0)
-            ),
-            uid: params.uid,
-            nowMs: params.nowMs,
-            config: this.config,
-            earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
-          })
+          withLedgerExpireAt(
+            buildUpdatedLedgerDoc({
+              existing,
+              identityType: entry.identityType,
+              keyVersion: params.identityKeys?.keyVersion ?? "v1",
+              freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
+              consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+              activeFreeSlotReservations: Math.max(
+                0,
+                (existing?.activeFreeSlotReservations ?? 0) - (op.consumesUniqueDocumentSlot ? 1 : 0)
+              ),
+              uid: params.uid,
+              nowMs: params.nowMs,
+              config: this.config,
+              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+              mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+              addedDocKeyedHash: committedDocToken
+            })
+          )
         );
       }
       tx.update(operationRef, {
@@ -2691,22 +2838,27 @@ export class FirestoreReservationStore implements ReservationStore {
         const needsLedgerWrite =
           !existing ||
           existing.consumedUniqueDocuments < reconciled.effectiveConsumed ||
-          existing.currentBoundUid !== uid;
+          existing.currentBoundUid !== uid ||
+          !existing.expireAt ||
+          (existing.consumedDocKeyedHashes?.length ?? 0) < reconciled.mergedDocKeyedHashes.length;
         if (needsLedgerWrite) {
           tx.set(
             this.db.collection("quotaIdentityLedger").doc(entry.id),
-            buildUpdatedLedgerDoc({
-              existing,
-              identityType: entry.identityType,
-              keyVersion: identityKeys?.keyVersion ?? "v1",
-              freeUniqueDocumentLimit: syncedQuota.freeUniqueDocumentLimit,
-              consumedUniqueDocuments: reconciled.effectiveConsumed,
-              activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
-              uid,
-              nowMs,
-              config: this.config,
-              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
-            })
+            withLedgerExpireAt(
+              buildUpdatedLedgerDoc({
+                existing,
+                identityType: entry.identityType,
+                keyVersion: identityKeys?.keyVersion ?? "v1",
+                freeUniqueDocumentLimit: syncedQuota.freeUniqueDocumentLimit,
+                consumedUniqueDocuments: reconciled.effectiveConsumed,
+                activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
+                uid,
+                nowMs,
+                config: this.config,
+                earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+                mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes
+              })
+            )
           );
         }
       }

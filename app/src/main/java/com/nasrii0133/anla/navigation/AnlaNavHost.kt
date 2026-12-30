@@ -244,7 +244,11 @@ fun AnlaAppNavRoot(
                         navController.navigateSingleTopTab(AnlaRoutes.DOCUMENTS)
                     },
                     onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
-                    onOpenSettings = { navigateToSingleTop(AnlaRoutes.SETTINGS) }
+                    onOpenSettings = { navigateToSingleTop(AnlaRoutes.SETTINGS) },
+                    onOpenSignIn = {
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.LOGIN)
+                    }
                 )
             }
 
@@ -258,7 +262,11 @@ fun AnlaAppNavRoot(
                     onPickFromGallery = { onStartGalleryPick(CaptureTarget.PRIMARY) },
                     onPickFromFiles = { onStartFilePick(CaptureTarget.PRIMARY) },
                     onOpenAnalysisResult = { navigateToSingleTop(AnlaRoutes.ANALYSIS) },
-                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) }
+                    onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
+                    onOpenSignIn = {
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.LOGIN)
+                    }
                 )
             }
 
