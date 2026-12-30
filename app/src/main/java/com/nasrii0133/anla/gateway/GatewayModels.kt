@@ -62,6 +62,9 @@ enum class CostLimitStatus {
 
 enum class GatewayErrorCategory {
     UNAUTHENTICATED,
+    ACCOUNT_DELETED,
+    REQUIRES_RECENT_LOGIN,
+    EMAIL_VERIFICATION_REQUIRED,
     APP_CHECK_FAILED,
     INVALID_REQUEST,
     QUOTA_EXHAUSTED,
@@ -131,6 +134,7 @@ data class RemoteQuotaSnapshot(
     val aiEnabled: Boolean = true,
     val verifiedAtMillis: Long? = null,
     val policyVersion: Int = 2,
+    val emailVerificationRequired: Boolean = false,
     val knownDocumentFingerprints: Set<String> = emptySet(),
     val documentFeatureRights: Map<String, Map<DocumentFeatureType, DocumentFeatureRight>> = emptyMap(),
     val entitlement: RemoteEntitlementSnapshot = RemoteEntitlementSnapshot(
@@ -196,6 +200,24 @@ sealed interface RegisterDocumentScanResult {
         val operationId: OperationId,
         val error: GatewayError
     ) : RegisterDocumentScanResult
+}
+
+/**
+ * Sunucu yetkili hesap silme (`deleteAccountGateway`) sonucu.
+ * Kişisel veriler ve Firebase Auth hesabı sunucuda silinirken, ücretsiz hak suistimalini
+ * önleyen gizlilik korumalı kota kimlik defteri korunur.
+ */
+sealed interface DeleteAccountGatewayResult {
+    data class Success(
+        val deletedPersonalData: Boolean,
+        val quotaHistoryPreservedForAntiAbuse: Boolean,
+        val hadActiveGooglePlaySubscription: Boolean,
+        val deletedAtMillis: Long?
+    ) : DeleteAccountGatewayResult
+
+    data class RequiresRecentLogin(val message: String) : DeleteAccountGatewayResult
+
+    data class Failure(val error: GatewayError) : DeleteAccountGatewayResult
 }
 
 data class ConsumeDocumentFeatureRequest(
@@ -331,6 +353,9 @@ object GatewayRetryPolicy {
             GatewayErrorCategory.BILLING_VERIFICATION_FAILED,
             GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED,
             GatewayErrorCategory.UNAUTHENTICATED,
+            GatewayErrorCategory.ACCOUNT_DELETED,
+            GatewayErrorCategory.REQUIRES_RECENT_LOGIN,
+            GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED,
             GatewayErrorCategory.APP_CHECK_FAILED,
             GatewayErrorCategory.INVALID_REQUEST,
             GatewayErrorCategory.NETWORK_OFFLINE,

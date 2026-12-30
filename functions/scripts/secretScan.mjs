@@ -28,6 +28,7 @@ const ANDROID_LEGACY_AI_PATTERNS = [
   { name: "ANDROID_GOOGLE_AI_CLIENT", regex: /com\.google\.ai\.client\.generativeai\b|\bGenerativeModel\b/ },
   { name: "ANDROID_DIRECT_GEMINI_ENDPOINT", regex: /generativelanguage\.googleapis\.com|firebaseai\.googleapis\.com|aiplatform\.googleapis\.com/i },
   { name: "ANDROID_GEMINI_KEY_LITERAL", regex: /\bGEMINI_API_KEY\b/ },
+  { name: "ANDROID_QUOTA_HMAC_KEY_LITERAL", regex: /\bQUOTA_IDENTITY_HMAC_KEY\b/ },
   { name: "ANDROID_LEGACY_CLIENT_MODE", regex: /\bLEGACY_CLIENT\b|\bFirebaseAiTextGenerator\b|\bFirebaseAiErrorMapper\b/ }
 ];
 

@@ -812,6 +812,7 @@ describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (G
     assert.deepEqual(exportedFunctions, [
       "analyzeDocumentGateway",
       "consumeDocumentFeatureGateway",
+      "deleteAccountGateway",
       "getQuotaStatusGateway",
       "registerDocumentScanGateway",
       "verifyGooglePlayPurchaseGateway"

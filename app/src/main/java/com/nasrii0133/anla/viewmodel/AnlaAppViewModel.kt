@@ -12,6 +12,7 @@ import com.nasrii0133.anla.analysis.GeminiDocumentAnalyzer
 import com.nasrii0133.anla.analysis.OfflineRuleBasedAnalyzer
 import com.nasrii0133.anla.gateway.AnlaGatewayProvider
 import com.nasrii0133.anla.gateway.ConsumeDocumentFeatureRequest
+import com.nasrii0133.anla.gateway.DeleteAccountGatewayResult
 import com.nasrii0133.anla.gateway.FutureServerEntitlementRepository
 import com.nasrii0133.anla.gateway.OperationId
 import com.nasrii0133.anla.gateway.QuotaSyncingSecureAnalysisGateway
@@ -2191,7 +2192,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             try {
-                handleDeleteAccountResult(authRepository.deleteCurrentAccount(), uidToDelete)
+                executeServerBackedAccountDeletion(uidToDelete)
             } finally {
                 _authUiState.update { it.copy(isDeletingAccount = false) }
             }
@@ -2212,7 +2213,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val reauth = authRepository.reauthenticateWithEmail(password)) {
                     AuthActionResult.Success -> {
-                        handleDeleteAccountResult(authRepository.deleteCurrentAccount(), uidToDelete)
+                        executeServerBackedAccountDeletion(uidToDelete)
                     }
 
                     is AuthActionResult.Failure -> {
@@ -2246,7 +2247,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     is GoogleSignInCredentialResult.Success -> {
                         when (val reauth = authRepository.reauthenticateWithGoogleIdToken(cred.idToken)) {
                             AuthActionResult.Success -> {
-                                handleDeleteAccountResult(authRepository.deleteCurrentAccount(), uidToDelete)
+                                executeServerBackedAccountDeletion(uidToDelete)
                             }
 
                             is AuthActionResult.Failure -> {
@@ -2284,39 +2285,70 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun handleDeleteAccountResult(result: AuthDeleteResult, deletedUid: String?) {
-        when (result) {
-            AuthDeleteResult.Success -> {
+    /**
+     * Güvenli, sunucu yetkili hesap silme akışı:
+     * 1. Devam eden yerel tarama/AI/karşılaştırma işlerini iptal ederek yarış durumunu önler.
+     * 2. Sunucudaki `deleteAccountGateway` çağrısıyla kişisel verileri + Auth hesabını siler ve
+     *    gizlilik korumalı kota kimlik defterini mühürler (yerel silmeye geri düşmez).
+     * 3. Yalnızca sunucu onayı sonrası yerel geçmiş, önbellek ve oturum durumunu temizler.
+     */
+    private suspend fun executeServerBackedAccountDeletion(deletedUid: String?) {
+        primaryOcrJob?.cancel()
+        aiJob?.cancel()
+        chatJob?.cancel()
+        compareDoc1Job?.cancel()
+        compareDoc2Job?.cancel()
+        compareJob?.cancel()
+
+        when (val gatewayResult = secureAnalysisGateway.deleteAccount()) {
+            is DeleteAccountGatewayResult.Success -> {
                 if (!deletedUid.isNullOrBlank()) {
                     val deletedScope = HistoryOwnerScope.fromUid(deletedUid)
                     historyRepository.clearAllForOwner(deletedScope)
                     documentRightsRepository.clearOwnerData(deletedScope)
+                    entitlementRepository.clearCachedEntitlementForUserSwitch(deletedUid)
+                }
+                try {
+                    authRepository.signOut()
+                } catch (_: Exception) {
+                    // Sunucu Auth silmesini tamamladığı için yerel oturum temizliği hatası akışı bozmaz.
                 }
                 GoogleSignInHelper.clearCredentialStateSafely(appContext)
                 refreshedAuthUser.value = null
+
+                val completionMsg = if (gatewayResult.hadActiveGooglePlaySubscription) {
+                    "Hesabınız ve belgeleriniz silindi. Google Play aboneliğiniz otomatik iptal edilmez; Google Play üzerinden yönetebilirsiniz."
+                } else {
+                    "Hesabınız ve belgeleriniz silindi. Ücretsiz kullanım hakları hesabı yeniden oluşturarak sıfırlanmaz."
+                }
                 _authUiState.update {
                     it.copy(
                         requiresReauthForDelete = false,
                         errorMessage = null,
-                        infoMessage = "Firebase hesabınız kalıcı olarak silindi. Misafir olarak devam edebilirsiniz."
+                        infoMessage = completionMsg
                     )
                 }
                 _events.send(AnlaUiEvent.NavigateAfterAccountDeleted)
-                emitFeedback("Hesabınız silindi. Misafir olarak devam edebilirsiniz.")
+                emitFeedback(completionMsg)
             }
 
-            is AuthDeleteResult.RequiresRecentLogin -> {
+            is DeleteAccountGatewayResult.RequiresRecentLogin -> {
                 _authUiState.update {
                     it.copy(
                         requiresReauthForDelete = true,
-                        errorMessage = result.message
+                        errorMessage = gatewayResult.message
                     )
                 }
             }
 
-            is AuthDeleteResult.Failure -> {
+            is DeleteAccountGatewayResult.Failure -> {
                 _authUiState.update {
-                    it.copy(errorMessage = result.message)
+                    it.copy(
+                        requiresReauthForDelete = false,
+                        errorMessage = gatewayResult.error.userMessage.ifBlank {
+                            "Hesap silme işlemi şu anda tamamlanamadı. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
+                        }
+                    )
                 }
             }
         }

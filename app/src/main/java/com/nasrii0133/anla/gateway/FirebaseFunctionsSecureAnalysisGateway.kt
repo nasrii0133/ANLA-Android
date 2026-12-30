@@ -285,4 +285,25 @@ class FirebaseFunctionsSecureAnalysisGateway(
             )
         }
     }
+
+    override suspend fun deleteAccount(): DeleteAccountGatewayResult {
+        coroutineContext.ensureActive()
+        return try {
+            val raw = transport.call(
+                functionName = GatewayCallableMapper.CALLABLE_DELETE_ACCOUNT,
+                payload = emptyMap(),
+                timeoutMillis = endpointConfig.callableTimeoutMillis
+            )
+            GatewayCallableMapper.parseDeleteAccountResult(raw)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val mapped = FirebaseFunctionsErrorMapper.map(t)
+            if (mapped.category == GatewayErrorCategory.REQUIRES_RECENT_LOGIN) {
+                DeleteAccountGatewayResult.RequiresRecentLogin(mapped.userMessage)
+            } else {
+                DeleteAccountGatewayResult.Failure(mapped)
+            }
+        }
+    }
 }

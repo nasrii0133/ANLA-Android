@@ -54,6 +54,16 @@ interface SecureAnalysisGateway {
             )
         )
     }
+
+    suspend fun deleteAccount(): DeleteAccountGatewayResult {
+        return DeleteAccountGatewayResult.Failure(
+            GatewayError(
+                category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessage = "Sunucu hesap silme servisi bu derlemede yapılandırılmamış.",
+                retryable = false
+            )
+        )
+    }
 }
 
 /**
@@ -150,5 +160,9 @@ class QuotaSyncingSecureAnalysisGateway(
             is VerifyGooglePlayPurchaseResult.Failure -> Unit
         }
         return result
+    }
+
+    override suspend fun deleteAccount(): DeleteAccountGatewayResult {
+        return delegate.deleteAccount()
     }
 }

@@ -83,6 +83,23 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Kalıcı ücretsiz kota suistimal önleme defteri (yalnızca sunucu HMAC-SHA256 parmak izi ve sayaçlar;
+    // ham e-posta, belge, token veya kişisel içerik barındırmaz):
+    // İstemci okuma/yazma erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
+    match /quotaIdentityLedger/{identityFingerprint} {
+      allow read, write: if false;
+
+      match /{subcollection=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Hesap silme yarış durumu koruması (kısa süreli silinmiş UID mezar taşı kayıtları):
+    // İstemci erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
+    match /deletedAccounts/{uid} {
+      allow read, write: if false;
+    }
+
     // Varsayılan reddetme kuralı: Açıkça izin verilmeyen her yol kapalıdır.
     match /{document=**} {
       allow read, write: if false;

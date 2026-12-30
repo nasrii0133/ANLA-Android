@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { deleteApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Firestore } from "firebase-admin/firestore";
 import {
   GooglePlaySubscriptionV2Result,
@@ -49,11 +51,15 @@ async function clearFirestoreEmulator(): Promise<void> {
   assert.equal(res.status, 200, "Firestore Emulator temizleme başarısız");
 }
 
-async function createAuthEmulatorUser(email: string, password: string): Promise<{ localId: string; idToken: string }> {
+async function createAuthEmulatorUser(
+  email: string,
+  password: string,
+  options: { emailVerified?: boolean; appName?: string } = {}
+): Promise<{ localId: string; idToken: string }> {
   const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
   assert.ok(authHost, "FIREBASE_AUTH_EMULATOR_HOST tanımlı olmalı");
-  const url = `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-emulator-api-key`;
-  const res = await fetch(url, {
+  const signUpUrl = `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-emulator-api-key`;
+  const res = await fetch(signUpUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password, returnSecureToken: true })
@@ -61,7 +67,27 @@ async function createAuthEmulatorUser(email: string, password: string): Promise<
   const body = (await res.json()) as { localId?: string; idToken?: string; error?: unknown };
   assert.equal(res.status, 200, `Auth Emulator kullanıcı oluşturma hatası: ${JSON.stringify(body)}`);
   assert.ok(body.localId && body.idToken);
-  return { localId: body.localId, idToken: body.idToken };
+
+  const shouldVerify = options.emailVerified !== false;
+  if (!shouldVerify) {
+    return { localId: body.localId, idToken: body.idToken };
+  }
+
+  const adminApp = getApps().find((a) => a.name === (options.appName ?? APP_NAME));
+  assert.ok(adminApp, "Admin app başlatılmış olmalı");
+  await getAuth(adminApp).updateUser(body.localId, { emailVerified: true });
+
+  // Doğrulanmış email_verified=true claim'li taze ID token al
+  const signInUrl = `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-emulator-api-key`;
+  const signInRes = await fetch(signInUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, returnSecureToken: true })
+  });
+  const signInBody = (await signInRes.json()) as { localId?: string; idToken?: string; error?: unknown };
+  assert.equal(signInRes.status, 200, `Auth Emulator giriş hatası: ${JSON.stringify(signInBody)}`);
+  assert.ok(signInBody.localId && signInBody.idToken);
+  return { localId: signInBody.localId, idToken: signInBody.idToken };
 }
 
 async function callFunctionsEmulator(
@@ -807,5 +833,152 @@ describe("ANLA Firebase Local Emulator Entegrasyon & Concurrency Testleri (demo-
       (errBody.details as Record<string, unknown>).gatewayCode,
       "BILLING_PROVIDER_UNCONFIGURED"
     );
+  });
+
+  it("Hesap silme ve yeniden kayıt uçtan uca (Auth + Firestore + Functions Emulator): ücretsiz kota sıfırlanamaz", async () => {
+    const ts = Date.now();
+    const sharedEmail = `abuse.check.${ts}@gmail.com`;
+    const dotAliasEmail = `a.b.u.s.e.check.${ts}+retry@gmail.com`;
+    const fp = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+    // 1) Doğrulanmamış e-posta ile kayıt -> ücretsiz tarama engellenir ve kota ifşa edilmez
+    const unverified = await createAuthEmulatorUser(`unver_${ts}@example.com`, "TestPass123!", {
+      emailVerified: false
+    });
+    const unvQuota = await callFunctionsEmulator("getQuotaStatusGateway", {}, unverified.idToken);
+    assert.equal(unvQuota.status, 200);
+    const unvRes = unvQuota.body.result as Record<string, unknown>;
+    assert.equal(unvRes.emailVerificationRequired, true);
+    assert.equal(unvRes.remainingUniqueDocuments, 0);
+
+    const unvScan = await callFunctionsEmulator(
+      "registerDocumentScanGateway",
+      {
+        operationId: `scan_unv_${ts}_01`,
+        documentFingerprint: fp(`unv-doc-${ts}`),
+        extractionFeature: "ocrExtraction"
+      },
+      unverified.idToken
+    );
+    assert.notEqual(unvScan.status, 200);
+    const unvErr = unvScan.body.error as Record<string, unknown>;
+    assert.equal(
+      (unvErr.details as Record<string, unknown>).gatewayCode,
+      "EMAIL_VERIFICATION_REQUIRED"
+    );
+
+    // 2) Doğrulanmış hesapla 2 belge tara -> 3/5 kalır
+    const user1 = await createAuthEmulatorUser(sharedEmail, "TestPass123!", { emailVerified: true });
+    for (let i = 1; i <= 2; i++) {
+      const scanRes = await callFunctionsEmulator(
+        "registerDocumentScanGateway",
+        {
+          operationId: `scan_del1_${ts}_0${i}`,
+          documentFingerprint: fp(`del-doc-${ts}-${i}`),
+          extractionFeature: "pdfProcessing"
+        },
+        user1.idToken
+      );
+      assert.equal(scanRes.status, 200, JSON.stringify(scanRes.body));
+    }
+    const qBeforeDel = (await callFunctionsEmulator("getQuotaStatusGateway", {}, user1.idToken))
+      .body.result as Record<string, unknown>;
+    assert.equal(qBeforeDel.consumedUniqueDocuments, 2);
+    assert.equal(qBeforeDel.remainingUniqueDocuments, 3);
+
+    // 3) deleteAccountGateway ile hesabı sil -> kişisel veriler + Auth hesabı silinir, ledger korunur
+    const delRes = await callFunctionsEmulator("deleteAccountGateway", {}, user1.idToken);
+    assert.equal(delRes.status, 200, JSON.stringify(delRes.body));
+    const delBody = delRes.body.result as Record<string, unknown>;
+    assert.equal(delBody.status, "DELETED");
+    assert.equal(delBody.deletedPersonalData, true);
+    assert.equal(delBody.quotaHistoryPreservedForAntiAbuse, true);
+
+    const oldQuotaDoc = await db.collection("userQuotas").doc(user1.localId).get();
+    assert.equal(oldQuotaDoc.exists, false, "Eski UID userQuotas kaydı silinmiş olmalı");
+
+    // Eski silinmiş UID'nin geç kalan ID tokenı reddedilir
+    const staleCall = await callFunctionsEmulator("getQuotaStatusGateway", {}, user1.idToken);
+    assert.notEqual(staleCall.status, 200);
+
+    // 4) Aynı e-postanın Gmail nokta/+alias varyasyonuyla YENİ UID ile yeniden kayıt -> 3/5 hak!
+    const user2 = await createAuthEmulatorUser(dotAliasEmail, "TestPass123!", { emailVerified: true });
+    assert.notEqual(user2.localId, user1.localId, "Firebase yeni UID üretmiş olmalı");
+
+    const qRecreated = (await callFunctionsEmulator("getQuotaStatusGateway", {}, user2.idToken))
+      .body.result as Record<string, unknown>;
+    assert.equal(qRecreated.consumedUniqueDocuments, 2);
+    assert.equal(qRecreated.remainingUniqueDocuments, 3);
+
+    // 5) Kalan 3 haktan 2'sini daha tara (kalan = 1), ardından 3 paralel tarama yarışı -> en fazla 1 başarılı!
+    for (let i = 3; i <= 4; i++) {
+      const r = await callFunctionsEmulator(
+        "registerDocumentScanGateway",
+        {
+          operationId: `scan_del2_${ts}_0${i}`,
+          documentFingerprint: fp(`del-doc-${ts}-${i}`),
+          extractionFeature: "ocrExtraction"
+        },
+        user2.idToken
+      );
+      assert.equal(r.status, 200);
+    }
+
+    const parallelLast = await Promise.all([
+      callFunctionsEmulator(
+        "registerDocumentScanGateway",
+        {
+          operationId: `scan_race_${ts}_A1`,
+          documentFingerprint: fp(`race-doc-${ts}-A`),
+          extractionFeature: "ocrExtraction"
+        },
+        user2.idToken
+      ),
+      callFunctionsEmulator(
+        "registerDocumentScanGateway",
+        {
+          operationId: `scan_race_${ts}_B2`,
+          documentFingerprint: fp(`race-doc-${ts}-B`),
+          extractionFeature: "ocrExtraction"
+        },
+        user2.idToken
+      ),
+      callFunctionsEmulator(
+        "registerDocumentScanGateway",
+        {
+          operationId: `scan_race_${ts}_C3`,
+          documentFingerprint: fp(`race-doc-${ts}-C`),
+          extractionFeature: "ocrExtraction"
+        },
+        user2.idToken
+      )
+    ]);
+    const okParallel = parallelLast.filter((r) => r.status === 200).length;
+    assert.equal(okParallel, 1, `Son kredi yarışında en fazla 1 istek başarılı olmalı, gelen=${okParallel}`);
+
+    const qExhausted = (await callFunctionsEmulator("getQuotaStatusGateway", {}, user2.idToken))
+      .body.result as Record<string, unknown>;
+    assert.equal(qExhausted.consumedUniqueDocuments, 5);
+    assert.equal(qExhausted.remainingUniqueDocuments, 0);
+
+    // 6) 0/5 iken hesabı tekrar sil ve yeniden kayıt ol -> 0/5 kalmalı!
+    const del2 = await callFunctionsEmulator("deleteAccountGateway", {}, user2.idToken);
+    assert.equal(del2.status, 200);
+
+    const user3 = await createAuthEmulatorUser(sharedEmail, "TestPass123!", { emailVerified: true });
+    const qAfterSecondDelete = (await callFunctionsEmulator("getQuotaStatusGateway", {}, user3.idToken))
+      .body.result as Record<string, unknown>;
+    assert.equal(qAfterSecondDelete.consumedUniqueDocuments, 5);
+    assert.equal(qAfterSecondDelete.remainingUniqueDocuments, 0);
+
+    // 7) Gizlilik kontrolü: quotaIdentityLedger belgelerinde ham e-posta ASLA bulunmamalı
+    const ledgerSnap = await db.collection("quotaIdentityLedger").get();
+    assert.ok(ledgerSnap.size >= 1);
+    for (const d of ledgerSnap.docs) {
+      const json = JSON.stringify({ id: d.id, data: d.data() });
+      assert.equal(json.includes(sharedEmail), false);
+      assert.equal(json.includes(dotAliasEmail), false);
+      assert.equal(json.includes("abuse.check"), false);
+    }
   });
 });

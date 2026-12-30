@@ -142,7 +142,10 @@ object GatewayMigrationAdapter {
     fun toAnalysisErrorType(error: GatewayError): AnalysisErrorType {
         return when (error.category) {
             GatewayErrorCategory.UNAUTHENTICATED,
+            GatewayErrorCategory.ACCOUNT_DELETED,
             GatewayErrorCategory.APP_CHECK_FAILED -> AnalysisErrorType.APP_CHECK_FAILED
+            GatewayErrorCategory.REQUIRES_RECENT_LOGIN,
+            GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED -> AnalysisErrorType.CONFIGURATION_ERROR
             GatewayErrorCategory.INVALID_REQUEST,
             GatewayErrorCategory.IDEMPOTENCY_CONFLICT -> AnalysisErrorType.UNKNOWN
             GatewayErrorCategory.QUOTA_EXHAUSTED,
@@ -254,6 +257,22 @@ class FutureServerEntitlementRepository(
 
         return try {
             val snapshot = gatewayProvider(cleanUid).getQuotaStatus()
+            if (snapshot.emailVerificationRequired && snapshot.plan == PlanTier.FREE) {
+                val pendingVerification = UserEntitlement.signedInFree(
+                    userId = cleanUid,
+                    freeUsedDocuments = 0,
+                    source = EntitlementSource.CACHED_DISPLAY_ONLY
+                ).copy(verifiedAtMillis = null)
+                val errState = EntitlementLoadState.Error(
+                    message = "Ücretsiz tarama hakkınızı kullanmak için önce e-posta adresinizi doğrulayın.",
+                    cachedEntitlement = pendingVerification
+                )
+                mutex.withLock {
+                    scopedCache.value = scopedCache.value + (key to errState)
+                    remoteSnapshots.value = remoteSnapshots.value + (key to snapshot)
+                }
+                return errState
+            }
             val mapped = GatewayMigrationAdapter.toUserEntitlement(
                 remoteQuota = snapshot,
                 isOfflineCacheOnly = false

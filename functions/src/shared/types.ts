@@ -75,6 +75,9 @@ export type OperationStatus =
 
 export type GatewayErrorCode =
   | "UNAUTHENTICATED"
+  | "ACCOUNT_DELETED"
+  | "REQUIRES_RECENT_LOGIN"
+  | "EMAIL_VERIFICATION_REQUIRED"
   | "APP_CHECK_FAILED"
   | "INVALID_REQUEST"
   | "QUOTA_EXHAUSTED"
@@ -162,6 +165,57 @@ export interface PurchaseTokenOwnershipDoc {
   currentCycleId: string | null;
   /** Yükseltme/düşürme (linkedPurchaseToken) sonrası eski tokenın yeni tokenla değiştirildiğini işaretler */
   replacedByTokenHash?: string | null;
+  /** Hesap silinmişse sahiplik kilidini koruyarak (replay engeli) silinme zamanını kaydeder */
+  ownerAccountDeletedAtMs?: number | null;
+}
+
+/**
+ * Kalıcı ve gizlilik odaklı ücretsiz kota suistimal önleme defteri (`quotaIdentityLedger/{identityFingerprint}`).
+ *
+ * - İstemci erişimine tamamen kapalıdır (Firestore Rules: allow read, write: if false).
+ * - Ham e-posta, ad-soyad, belge metni, OCR metni, token, IP veya donanım kimliği ASLA içermez.
+ * - Yalnızca sunucu anahtarlı HMAC-SHA256 parmak iziyle indekslenir.
+ * - Belirli saklama süresi (`retentionExpiresAtMs`) taşır; süresiz saklama varsaymaz.
+ */
+export interface QuotaIdentityLedgerDoc {
+  fingerprintVersion: number;
+  keyVersion: string;
+  identityType: "VERIFIED_EMAIL" | "GOOGLE_SUB";
+  freeUniqueDocumentLimit: number;
+  consumedUniqueDocuments: number;
+  /** Aynı doğrulanmış kimlik için eşzamanlı rezervasyonların son krediyi aşmasını önler */
+  activeFreeSlotReservations: number;
+  initialGrantIssuedAtMs: number;
+  currentBoundUid: string | null;
+  boundUidCount: number;
+  deletionCount: number;
+  lastDeletedAtMs: number | null;
+  lastActivityAtMs: number;
+  retentionExpiresAtMs: number;
+  updatedAtMs: number;
+}
+
+/**
+ * Hesap silme yarış durumu koruması (`deletedAccounts/{uid}`).
+ * - İstemci erişimine tamamen kapalıdır.
+ * - Kısa süreli mezar taşı (tombstone) kaydıyla silinmekte/silinmiş UID'den gelen geç kalmış
+ *   ID token veya paralel tarama isteklerini atomik olarak engeller.
+ */
+export interface DeletedAccountTombstoneDoc {
+  uid: string;
+  status: "DELETING" | "DELETED";
+  startedAtMs: number;
+  completedAtMs: number | null;
+  hadActiveGooglePlaySubscription: boolean;
+  retentionExpiresAtMs: number;
+}
+
+export interface DeleteAccountResponse {
+  status: "DELETED";
+  deletedPersonalData: boolean;
+  quotaHistoryPreservedForAntiAbuse: boolean;
+  hadActiveGooglePlaySubscription: boolean;
+  deletedAtMs: number;
 }
 
 /**
@@ -368,4 +422,6 @@ export interface QuotaSnapshotResponse {
   plusCycleUsedDocuments?: number;
   currentCycleId?: string | null;
   entitlementRevision?: number;
+  /** Normal e-posta hesabında ücretsiz kota erişimi için e-posta doğrulaması bekleniyorsa true */
+  emailVerificationRequired?: boolean;
 }

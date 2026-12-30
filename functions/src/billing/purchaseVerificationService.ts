@@ -10,6 +10,7 @@ import {
 } from "../quota/quotaPolicyEngine";
 import { computeCanonicalRequestFingerprint } from "../security/fingerprintPolicy";
 import {
+  DeletedAccountTombstoneDoc,
   DocumentFingerprintDoc,
   PlanTier,
   PurchaseTokenOwnershipDoc,
@@ -300,6 +301,7 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
   public readonly entitlements = new Map<string, UserEntitlementDoc>();
   public readonly quotas = new Map<string, UserQuotaDoc>();
   public readonly operations = new Map<string, UserOperationDoc>();
+  public readonly deletedAccounts = new Map<string, DeletedAccountTombstoneDoc>();
   public aiControl: unknown = null;
   public failNextTransaction = false;
 
@@ -321,6 +323,17 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
     }
 
     const { uid, operationId, tokenHash, mapped, nowMs } = input;
+    const tombstone = this.deletedAccounts.get(uid);
+    if (
+      input.source === "CALLABLE" &&
+      tombstone &&
+      (tombstone.status === "DELETING" || tombstone.status === "DELETED")
+    ) {
+      throw new GatewayError({
+        code: "ACCOUNT_DELETED",
+        userMessage: "Bu hesap silindiği için satın alma doğrulaması gerçekleştirilemez."
+      });
+    }
     const safeAiControl = parseSystemAiControlSafely(
       this.aiControl,
       nowMs,
@@ -555,17 +568,29 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
     const entitlementRef = this.db.collection("userEntitlements").doc(uid);
     const quotaRef = this.db.collection("userQuotas").doc(uid);
     const controlRef = this.db.collection("systemConfig").doc("aiControl");
+    const tombstoneRef = this.db.collection("deletedAccounts").doc(uid);
     const opRef = operationId ? this.db.collection("userOperations").doc(operationId) : null;
 
     const txResult = await this.db.runTransaction(async (tx) => {
-      const [tokenSnap, linkedTokenSnap, entSnap, quotaSnap, controlSnap, opSnap] = await Promise.all([
+      const [tokenSnap, linkedTokenSnap, entSnap, quotaSnap, controlSnap, tombstoneSnap, opSnap] = await Promise.all([
         tx.get(tokenRef),
         linkedTokenRef ? tx.get(linkedTokenRef) : Promise.resolve(null),
         tx.get(entitlementRef),
         tx.get(quotaRef),
         tx.get(controlRef),
+        tx.get(tombstoneRef),
         opRef ? tx.get(opRef) : Promise.resolve(null)
       ]);
+
+      if (input.source === "CALLABLE" && tombstoneSnap.exists) {
+        const tomb = tombstoneSnap.data() as DeletedAccountTombstoneDoc;
+        if (tomb.status === "DELETING" || tomb.status === "DELETED") {
+          throw new GatewayError({
+            code: "ACCOUNT_DELETED",
+            userMessage: "Bu hesap silindiği için satın alma doğrulaması gerçekleştirilemez."
+          });
+        }
+      }
 
       const aiControl = parseSystemAiControlSafely(
         controlSnap.exists ? controlSnap.data() : null,

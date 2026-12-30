@@ -159,14 +159,15 @@
     <string name="auth_delete_account">Hesabı Sil</string>
     <string name="auth_deleting_account">Hesap siliniyor…</string>
     <string name="auth_delete_dialog_title">Hesabını silmek istiyor musun?</string>
-    <string name="auth_delete_dialog_message">Bu işlem Firebase hesabını ve bu hesaba ait cihaz içi yerel belge geçmişini kalıcı olarak siler ve geri alınamaz. Uygulamada bulut belge depolaması bulunmaz; misafir geçmişi, yerel kota veya kaydettiğin PDF dosyaları otomatik silinmez.</string>
+    <string name="auth_delete_dialog_message">Hesabınızı sildiğinizde belgeleriniz ve hesap verileriniz silinir.\n\nÜcretsiz kullanım hakları hesabı yeniden oluşturarak sıfırlanmaz.</string>
+    <string name="auth_delete_dialog_active_subscription_note">Hesabınızı silmeniz Google Play aboneliğinizi otomatik olarak iptal etmez. Aboneliğinizi Google Play üzerinden yönetebilirsiniz.</string>
     <string name="auth_delete_confirm">Hesabımı Sil</string>
     <string name="auth_cancel">Vazgeç</string>
     <string name="auth_reauth_title">Yeniden Kimlik Doğrulama Gerekli</string>
     <string name="auth_reauth_message">Güvenlik nedeniyle hesabını silmeden önce oturumunu doğrulaman gerekiyor.</string>
     <string name="auth_reauth_password_confirm">Doğrula ve Hesabı Sil</string>
     <string name="auth_reauth_google_confirm">Google ile Doğrula ve Sil</string>
-    <string name="auth_free_plan_note">Mevcut Üyelik: Ücretsiz • Giriş, çıkış veya hesap silme yerel belge kotanızı sıfırlamaz.</string>
+    <string name="auth_free_plan_note">Mevcut Üyelik: Ücretsiz • Ücretsiz kullanım hakları hesabı silip yeniden oluşturarak sıfırlanmaz.</string>
     <string name="auth_email_not_provided">E-posta belirtilmedi</string>
 
     <!-- Analiz Sonucu Ekranı -->

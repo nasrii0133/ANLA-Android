@@ -23,6 +23,7 @@ object GatewayCallableMapper {
     const val CALLABLE_REGISTER_DOCUMENT_SCAN: String = "registerDocumentScanGateway"
     const val CALLABLE_CONSUME_DOCUMENT_FEATURE: String = "consumeDocumentFeatureGateway"
     const val CALLABLE_VERIFY_GOOGLE_PLAY_PURCHASE: String = "verifyGooglePlayPurchaseGateway"
+    const val CALLABLE_DELETE_ACCOUNT: String = "deleteAccountGateway"
 
     private const val STATUS_COMPLETED: String = "COMPLETED"
     private const val NEAR_DAILY_LIMIT_RATIO: Double = 0.8
@@ -94,6 +95,7 @@ object GatewayCallableMapper {
         val currentCycleId = map.readNonBlankString("currentCycleId")
         val entitlementRevision = map.readLongOrNull("entitlementRevision") ?: 0L
         val policyVersion = map.readInt("policyVersion", 1)
+        val emailVerificationRequired = map.readBoolean("emailVerificationRequired", defaultValue = false)
         val knownFingerprints = parseStringSet(map["knownDocumentFingerprints"])
         val docFeatureRights = parseDocumentFeatureRightsByDoc(map["documentFeatureRights"])
 
@@ -129,6 +131,7 @@ object GatewayCallableMapper {
             aiEnabled = aiEnabled,
             verifiedAtMillis = verifiedAtMs,
             policyVersion = policyVersion,
+            emailVerificationRequired = emailVerificationRequired,
             knownDocumentFingerprints = knownFingerprints,
             documentFeatureRights = docFeatureRights,
             entitlement = RemoteEntitlementSnapshot(
@@ -522,6 +525,38 @@ object GatewayCallableMapper {
             retryable = false
         )
     )
+
+    fun parseDeleteAccountResult(raw: Any?): DeleteAccountGatewayResult {
+        val map = asStringMap(raw) ?: return DeleteAccountGatewayResult.Failure(
+            GatewayError(
+                category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessage = "Hesap silme sunucu yanıtı doğrulanamadı.",
+                retryable = false
+            )
+        )
+        val status = map.readNonBlankString("status")
+        if (status != "DELETED") {
+            return DeleteAccountGatewayResult.Failure(
+                GatewayError(
+                    category = GatewayErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessage = "Hesap silme işlemi sunucuda tamamlanamadı.",
+                    retryable = false
+                )
+            )
+        }
+        return DeleteAccountGatewayResult.Success(
+            deletedPersonalData = map.readBoolean("deletedPersonalData", defaultValue = true),
+            quotaHistoryPreservedForAntiAbuse = map.readBoolean(
+                "quotaHistoryPreservedForAntiAbuse",
+                defaultValue = true
+            ),
+            hadActiveGooglePlaySubscription = map.readBoolean(
+                "hadActiveGooglePlaySubscription",
+                defaultValue = false
+            ),
+            deletedAtMillis = map.readLongOrNull("deletedAtMs")
+        )
+    }
 
     private fun parsePlanTier(raw: String?): PlanTier = when (raw?.uppercase()) {
         "PLUS" -> PlanTier.PLUS

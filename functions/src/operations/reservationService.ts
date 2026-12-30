@@ -8,16 +8,25 @@ import {
 import { utcDayKey } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import {
+  buildUpdatedLedgerDoc,
+  collectActiveWriteLedgerEntries,
+  collectLookupLedgerEntries,
+  isAccountTombstoned,
+  reconcileQuotaWithLedgers
+} from "../quota/quotaLedgerHelper";
+import {
   createDefaultFreeEntitlementDoc,
   createInitialUserQuotaDoc,
   evaluateServerQuotaPolicy,
   normalizeQuotaWindows,
   resolveEffectivePlan
 } from "../quota/quotaPolicyEngine";
+import { ResolvedIdentityKeys } from "../security/identityFingerprint";
 import {
   AiDocumentFeatureKey,
   AnalysisOperationType,
   ConsumeDocumentFeatureResponse,
+  DeletedAccountTombstoneDoc,
   DocumentComparisonPairDoc,
   DocumentFeatureKey,
   DocumentFeatureRightDoc,
@@ -25,6 +34,7 @@ import {
   DocumentFingerprintDoc,
   GatewayErrorCode,
   LocalDocumentFeatureKey,
+  QuotaIdentityLedgerDoc,
   QuotaSnapshotResponse,
   RegisterDocumentScanResponse,
   SystemAiControlDoc,
@@ -94,6 +104,7 @@ function withFeatureConsumed(
 
 export interface ReserveOperationInput {
   readonly uid: string;
+  readonly identityKeys?: ResolvedIdentityKeys;
   readonly operationId: string;
   readonly operationType: AnalysisOperationType;
   readonly requestFingerprint: string;
@@ -111,6 +122,7 @@ export interface ReserveOperationInput {
 
 export interface RegisterDocumentScanInput {
   readonly uid: string;
+  readonly identityKeys?: ResolvedIdentityKeys;
   readonly operationId: string;
   readonly requestFingerprint: string;
   readonly documentFingerprint: string;
@@ -121,6 +133,7 @@ export interface RegisterDocumentScanInput {
 
 export interface ConsumeDocumentFeatureInput {
   readonly uid: string;
+  readonly identityKeys?: ResolvedIdentityKeys;
   readonly operationId: string;
   readonly requestFingerprint: string;
   readonly documentFingerprint: string;
@@ -143,6 +156,7 @@ export interface ReservationStore {
   reserveAtomically(input: ReserveOperationInput): Promise<ReserveOperationResult>;
   commitCompleted(params: {
     uid: string;
+    identityKeys?: ResolvedIdentityKeys;
     operationId: string;
     usage: TokenUsageMetadata;
     provider: string;
@@ -151,6 +165,7 @@ export interface ReservationStore {
   }): Promise<QuotaSnapshotResponse>;
   releaseFailedOrCancelled(params: {
     uid: string;
+    identityKeys?: ResolvedIdentityKeys;
     operationId: string;
     status: "FAILED" | "CANCELLED" | "EXPIRED";
     errorCategory: GatewayErrorCode | null;
@@ -162,8 +177,43 @@ export interface ReservationStore {
   consumeDocumentFeatureAtomically(
     input: ConsumeDocumentFeatureInput
   ): Promise<ConsumeDocumentFeatureResponse>;
-  getQuotaSnapshot(uid: string, nowMs: number): Promise<QuotaSnapshotResponse>;
-  recoverExpiredReservations(uid: string, nowMs: number): Promise<number>;
+  getQuotaSnapshot(
+    uid: string,
+    nowMs: number,
+    identityKeys?: ResolvedIdentityKeys
+  ): Promise<QuotaSnapshotResponse>;
+  recoverExpiredReservations(
+    uid: string,
+    nowMs: number,
+    identityKeys?: ResolvedIdentityKeys
+  ): Promise<number>;
+}
+
+function assertAccountNotDeleted(tombstone: DeletedAccountTombstoneDoc | undefined | null): void {
+  if (isAccountTombstoned(tombstone)) {
+    throw new GatewayError({
+      code: "ACCOUNT_DELETED",
+      userMessage: "Bu hesap silindiği için işlem gerçekleştirilemez."
+    });
+  }
+}
+
+function assertVerifiedEmailForFreeQuotaIfRequired(
+  identityKeys: ResolvedIdentityKeys | undefined,
+  effectivePlan: "FREE" | "PLUS" | "PRO",
+  config: CostGuardConfig
+): void {
+  if (
+    effectivePlan === "FREE" &&
+    config.requireVerifiedEmailForFreeQuota &&
+    identityKeys?.emailVerificationRequired === true
+  ) {
+    throw new GatewayError({
+      code: "EMAIL_VERIFICATION_REQUIRED",
+      userMessage:
+        "Ücretsiz tarama hakkınızı kullanmak için önce e-posta adresinizi doğrulamanız gerekir."
+    });
+  }
 }
 
 export function buildQuotaSnapshot(
@@ -259,6 +309,8 @@ export class InMemoryReservationStore implements ReservationStore {
   public readonly fingerprints = new Map<string, DocumentFingerprintDoc>();
   public readonly comparisonPairs = new Map<string, DocumentComparisonPairDoc>();
   public readonly dailyUsage = new Map<string, SystemUsageDailyDoc>();
+  public readonly ledgers = new Map<string, QuotaIdentityLedgerDoc>();
+  public readonly deletedAccounts = new Map<string, DeletedAccountTombstoneDoc>();
   public aiControl: unknown;
   public simulateConfigReadError = false;
 
@@ -327,7 +379,57 @@ export class InMemoryReservationStore implements ReservationStore {
     return created;
   }
 
-  async recoverExpiredReservations(uid: string, nowMs: number): Promise<number> {
+  private readMatchingLedgers(
+    identityKeys: ResolvedIdentityKeys | undefined
+  ): QuotaIdentityLedgerDoc[] {
+    const entries = collectLookupLedgerEntries(identityKeys);
+    const docs: QuotaIdentityLedgerDoc[] = [];
+    for (const entry of entries) {
+      const doc = this.ledgers.get(entry.id);
+      if (doc) docs.push(doc);
+    }
+    return docs;
+  }
+
+  private writeActiveLedgers(params: {
+    identityKeys: ResolvedIdentityKeys | undefined;
+    uid: string;
+    freeLimit: number;
+    consumedUniqueDocuments: number;
+    activeFreeSlotDelta: number;
+    earliestGrantIssuedAtMs: number | null;
+    nowMs: number;
+  }): void {
+    const writeEntries = collectActiveWriteLedgerEntries(params.identityKeys);
+    for (const entry of writeEntries) {
+      const existing = this.ledgers.get(entry.id);
+      const nextActiveRes = Math.max(
+        0,
+        (existing?.activeFreeSlotReservations ?? 0) + params.activeFreeSlotDelta
+      );
+      this.ledgers.set(
+        entry.id,
+        buildUpdatedLedgerDoc({
+          existing,
+          identityType: entry.identityType,
+          keyVersion: params.identityKeys?.keyVersion ?? "v1",
+          freeUniqueDocumentLimit: params.freeLimit,
+          consumedUniqueDocuments: params.consumedUniqueDocuments,
+          activeFreeSlotReservations: nextActiveRes,
+          uid: params.uid,
+          nowMs: params.nowMs,
+          config: this.config,
+          earliestGrantIssuedAtMs: params.earliestGrantIssuedAtMs
+        })
+      );
+    }
+  }
+
+  async recoverExpiredReservations(
+    uid: string,
+    nowMs: number,
+    identityKeys?: ResolvedIdentityKeys
+  ): Promise<number> {
     let recovered = 0;
     for (const [opId, op] of this.operations.entries()) {
       if (
@@ -358,6 +460,22 @@ export class InMemoryReservationStore implements ReservationStore {
             updatedAtMs: nowMs
           });
         }
+        if (op.consumesUniqueDocumentSlot && identityKeys?.canAccessPersistentLedger) {
+          const matching = this.readMatchingLedgers(identityKeys);
+          const rec = reconcileQuotaWithLedgers({
+            quota: q ?? createInitialUserQuotaDoc(uid, nowMs, this.config),
+            ledgers: matching
+          });
+          this.writeActiveLedgers({
+            identityKeys,
+            uid,
+            freeLimit: (q ?? createInitialUserQuotaDoc(uid, nowMs, this.config)).freeUniqueDocumentLimit,
+            consumedUniqueDocuments: rec.effectiveConsumed,
+            activeFreeSlotDelta: -1,
+            earliestGrantIssuedAtMs: rec.earliestGrantIssuedAtMs,
+            nowMs
+          });
+        }
         recovered += 1;
       }
     }
@@ -367,12 +485,27 @@ export class InMemoryReservationStore implements ReservationStore {
   async registerDocumentScanAtomically(
     input: RegisterDocumentScanInput
   ): Promise<RegisterDocumentScanResponse> {
-    const { uid, operationId, nowMs } = input;
+    const { uid, operationId, nowMs, identityKeys } = input;
+    assertAccountNotDeleted(this.deletedAccounts.get(uid));
+
     const safeAiControl = this.readSafeAiControl(nowMs);
-    const currentQuota =
+    const rawQuota =
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
     const entitlement =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
+    const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
+    assertVerifiedEmailForFreeQuotaIfRequired(identityKeys, effectivePlan, this.config);
+
+    const matchingLedgers = this.readMatchingLedgers(identityKeys);
+    const reconciled = reconcileQuotaWithLedgers({
+      quota: rawQuota,
+      ledgers: matchingLedgers
+    });
+    const currentQuota: UserQuotaDoc = {
+      ...rawQuota,
+      consumedUniqueDocuments: reconciled.effectiveConsumed,
+      remainingUniqueDocuments: reconciled.effectiveRemaining
+    };
 
     const existingOp = this.operations.get(operationId);
     if (existingOp) {
@@ -411,7 +544,6 @@ export class InMemoryReservationStore implements ReservationStore {
       input.sourceFileHash
     );
     const normalizedQuota = normalizeQuotaWindows(currentQuota, nowMs);
-    const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
 
     if (existingFp) {
       const mergedAliases = mergeSourceFileHashes(
@@ -464,7 +596,8 @@ export class InMemoryReservationStore implements ReservationStore {
 
     if (
       effectivePlan === "FREE" &&
-      normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
+      normalizedQuota.consumedUniqueDocuments + reconciled.maxActiveFreeReservations >=
+        normalizedQuota.freeUniqueDocumentLimit
     ) {
       throw new GatewayError({
         code: "QUOTA_EXHAUSTED",
@@ -535,6 +668,15 @@ export class InMemoryReservationStore implements ReservationStore {
     this.quotas.set(uid, updatedQuota);
     this.entitlements.set(uid, entitlement);
     this.fingerprints.set(this.fpKey(uid, input.documentFingerprint), newFpDoc);
+    this.writeActiveLedgers({
+      identityKeys,
+      uid,
+      freeLimit: updatedQuota.freeUniqueDocumentLimit,
+      consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+      activeFreeSlotDelta: 0,
+      earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+      nowMs
+    });
     this.operations.set(operationId, {
       operationId,
       uid,
@@ -576,10 +718,21 @@ export class InMemoryReservationStore implements ReservationStore {
   async consumeDocumentFeatureAtomically(
     input: ConsumeDocumentFeatureInput
   ): Promise<ConsumeDocumentFeatureResponse> {
-    const { uid, operationId, nowMs } = input;
+    const { uid, operationId, nowMs, identityKeys } = input;
+    assertAccountNotDeleted(this.deletedAccounts.get(uid));
     const safeAiControl = this.readSafeAiControl(nowMs);
-    const quota =
+    const rawQuota =
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
+    const matchingLedgers = this.readMatchingLedgers(identityKeys);
+    const reconciled = reconcileQuotaWithLedgers({
+      quota: rawQuota,
+      ledgers: matchingLedgers
+    });
+    const quota: UserQuotaDoc = {
+      ...rawQuota,
+      consumedUniqueDocuments: reconciled.effectiveConsumed,
+      remainingUniqueDocuments: reconciled.effectiveRemaining
+    };
     const entitlement =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
 
@@ -688,16 +841,30 @@ export class InMemoryReservationStore implements ReservationStore {
   }
 
   async reserveAtomically(input: ReserveOperationInput): Promise<ReserveOperationResult> {
-    const { uid, operationId, nowMs } = input;
+    const { uid, operationId, nowMs, identityKeys } = input;
+    assertAccountNotDeleted(this.deletedAccounts.get(uid));
 
-    await this.recoverExpiredReservations(uid, nowMs);
+    await this.recoverExpiredReservations(uid, nowMs, identityKeys);
 
     const safeAiControl = this.readSafeAiControl(nowMs);
     const existingOp = this.operations.get(operationId);
-    const currentQuota =
+    const rawQuota =
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
     const entitlement =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
+    const effectivePlanForVerify = resolveEffectivePlan(entitlement, uid, nowMs);
+    assertVerifiedEmailForFreeQuotaIfRequired(identityKeys, effectivePlanForVerify, this.config);
+
+    const matchingLedgers = this.readMatchingLedgers(identityKeys);
+    const reconciled = reconcileQuotaWithLedgers({
+      quota: rawQuota,
+      ledgers: matchingLedgers
+    });
+    const currentQuota: UserQuotaDoc = {
+      ...rawQuota,
+      consumedUniqueDocuments: reconciled.effectiveConsumed,
+      remainingUniqueDocuments: reconciled.effectiveRemaining
+    };
 
     if (existingOp) {
       if (
@@ -779,6 +946,18 @@ export class InMemoryReservationStore implements ReservationStore {
       estimatedInputTokens: input.estimatedInputTokens
     });
 
+    if (
+      evaluation.effectivePlan === "FREE" &&
+      evaluation.willConsumeUniqueDocumentSlot &&
+      reconciled.effectiveConsumed + reconciled.maxActiveFreeReservations >=
+        normalizedQuota.freeUniqueDocumentLimit
+    ) {
+      throw new GatewayError({
+        code: "QUOTA_EXHAUSTED",
+        userMessage: `Ücretsiz plandaki ${normalizedQuota.freeUniqueDocumentLimit} benzersiz belge hakkınız doldu.`
+      });
+    }
+
     // Belge başına bağımsız AI özellik hakkı (limit = 1) kontrolü (ara parçalar hariç)
     if (!input.isIntermediateChunk) {
       if (input.operationType === "DOCUMENT_COMPARE") {
@@ -845,18 +1024,31 @@ export class InMemoryReservationStore implements ReservationStore {
       activeReservedRequests: (globalUsage.activeReservedRequests ?? 0) + 1,
       updatedAtMs: nowMs
     });
+    if (evaluation.effectivePlan === "FREE" && evaluation.willConsumeUniqueDocumentSlot) {
+      this.writeActiveLedgers({
+        identityKeys,
+        uid,
+        freeLimit: normalizedQuota.freeUniqueDocumentLimit,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        activeFreeSlotDelta: 1,
+        earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+        nowMs
+      });
+    }
 
     return { kind: "RESERVED", operation };
   }
 
   async commitCompleted(params: {
     uid: string;
+    identityKeys?: ResolvedIdentityKeys;
     operationId: string;
     usage: TokenUsageMetadata;
     provider: string;
     model: string;
     nowMs: number;
   }): Promise<QuotaSnapshotResponse> {
+    assertAccountNotDeleted(this.deletedAccounts.get(params.uid));
     const op = this.operations.get(params.operationId);
     if (!op || op.uid !== params.uid) {
       throw new GatewayError({
@@ -886,9 +1078,19 @@ export class InMemoryReservationStore implements ReservationStore {
     }
 
     const safeAiControl = this.readSafeAiControl(params.nowMs);
-    const quota =
+    const rawQuota =
       this.quotas.get(params.uid) ??
       createInitialUserQuotaDoc(params.uid, params.nowMs, this.config);
+    const matchingLedgers = this.readMatchingLedgers(params.identityKeys);
+    const reconciled = reconcileQuotaWithLedgers({
+      quota: rawQuota,
+      ledgers: matchingLedgers
+    });
+    const quota: UserQuotaDoc = {
+      ...rawQuota,
+      consumedUniqueDocuments: reconciled.effectiveConsumed,
+      remainingUniqueDocuments: reconciled.effectiveRemaining
+    };
     const normalizedQuota = normalizeQuotaWindows(quota, params.nowMs);
     const entitlement =
       this.entitlements.get(params.uid) ?? createDefaultFreeEntitlementDoc(params.uid);
@@ -979,6 +1181,17 @@ export class InMemoryReservationStore implements ReservationStore {
     };
 
     this.quotas.set(params.uid, updatedQuota);
+    if (params.identityKeys?.canAccessPersistentLedger) {
+      this.writeActiveLedgers({
+        identityKeys: params.identityKeys,
+        uid: params.uid,
+        freeLimit: updatedQuota.freeUniqueDocumentLimit,
+        consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+        activeFreeSlotDelta: op.consumesUniqueDocumentSlot ? -1 : 0,
+        earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+        nowMs: params.nowMs
+      });
+    }
     this.operations.set(params.operationId, {
       ...op,
       status: "COMPLETED",
@@ -1029,6 +1242,7 @@ export class InMemoryReservationStore implements ReservationStore {
 
   async releaseFailedOrCancelled(params: {
     uid: string;
+    identityKeys?: ResolvedIdentityKeys;
     operationId: string;
     status: "FAILED" | "CANCELLED" | "EXPIRED";
     errorCategory: GatewayErrorCode | null;
@@ -1054,6 +1268,21 @@ export class InMemoryReservationStore implements ReservationStore {
       });
     }
 
+    if (op.consumesUniqueDocumentSlot && params.identityKeys?.canAccessPersistentLedger) {
+      const matching = this.readMatchingLedgers(params.identityKeys);
+      const baseQuota = quota ?? createInitialUserQuotaDoc(params.uid, params.nowMs, this.config);
+      const rec = reconcileQuotaWithLedgers({ quota: baseQuota, ledgers: matching });
+      this.writeActiveLedgers({
+        identityKeys: params.identityKeys,
+        uid: params.uid,
+        freeLimit: baseQuota.freeUniqueDocumentLimit,
+        consumedUniqueDocuments: rec.effectiveConsumed,
+        activeFreeSlotDelta: -1,
+        earliestGrantIssuedAtMs: rec.earliestGrantIssuedAtMs,
+        nowMs: params.nowMs
+      });
+    }
+
     const reservedDayKey = utcDayKey(op.reservedAtMs);
     const dayUsage = this.dailyUsage.get(reservedDayKey);
     if (dayUsage) {
@@ -1065,14 +1294,71 @@ export class InMemoryReservationStore implements ReservationStore {
     }
   }
 
-  async getQuotaSnapshot(uid: string, nowMs: number): Promise<QuotaSnapshotResponse> {
+  async getQuotaSnapshot(
+    uid: string,
+    nowMs: number,
+    identityKeys?: ResolvedIdentityKeys
+  ): Promise<QuotaSnapshotResponse> {
+    assertAccountNotDeleted(this.deletedAccounts.get(uid));
     const safeAiControl = this.readSafeAiControl(nowMs);
-    const quota =
+    const rawQuota =
       this.quotas.get(uid) ?? createInitialUserQuotaDoc(uid, nowMs, this.config);
     const entitlement =
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
+    const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
+
+    // Doğrulanmamış normal e-posta hesabı: başka kullanıcının kimlik defterini ASLA okumaz veya ifşa etmez.
+    if (
+      effectivePlan === "FREE" &&
+      this.config.requireVerifiedEmailForFreeQuota &&
+      identityKeys?.emailVerificationRequired === true
+    ) {
+      const unverifiedSnapshot = buildQuotaSnapshot(
+        {
+          ...rawQuota,
+          consumedUniqueDocuments: 0,
+          remainingUniqueDocuments: 0
+        },
+        entitlement,
+        safeAiControl,
+        this.config,
+        nowMs,
+        this.listUserFingerprints(uid)
+      );
+      return {
+        ...unverifiedSnapshot,
+        consumedUniqueDocuments: 0,
+        remainingUniqueDocuments: 0,
+        emailVerificationRequired: true
+      };
+    }
+
+    const matchingLedgers = this.readMatchingLedgers(identityKeys);
+    const reconciled = reconcileQuotaWithLedgers({
+      quota: rawQuota,
+      ledgers: matchingLedgers
+    });
+    const reconciledQuota: UserQuotaDoc = {
+      ...rawQuota,
+      consumedUniqueDocuments: reconciled.effectiveConsumed,
+      remainingUniqueDocuments: reconciled.effectiveRemaining,
+      lastUpdatedAtMs: nowMs
+    };
+    if (identityKeys?.canAccessPersistentLedger) {
+      this.quotas.set(uid, reconciledQuota);
+      this.writeActiveLedgers({
+        identityKeys,
+        uid,
+        freeLimit: reconciledQuota.freeUniqueDocumentLimit,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        activeFreeSlotDelta: 0,
+        earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+        nowMs
+      });
+    }
+
     return buildQuotaSnapshot(
-      quota,
+      reconciledQuota,
       entitlement,
       safeAiControl,
       this.config,
@@ -1102,7 +1388,11 @@ export class FirestoreReservationStore implements ReservationStore {
     return snap.docs.map((d) => d.data() as DocumentFingerprintDoc);
   }
 
-  async recoverExpiredReservations(uid: string, nowMs: number): Promise<number> {
+  async recoverExpiredReservations(
+    uid: string,
+    nowMs: number,
+    identityKeys?: ResolvedIdentityKeys
+  ): Promise<number> {
     const snapshot = await this.db
       .collection("userOperations")
       .where("uid", "==", uid)
@@ -1115,6 +1405,7 @@ export class FirestoreReservationStore implements ReservationStore {
       if (nowMs >= data.expirationAtMs) {
         await this.releaseFailedOrCancelled({
           uid,
+          identityKeys,
           operationId: data.operationId,
           status: "EXPIRED",
           errorCategory: "PROVIDER_TIMEOUT",
@@ -1129,7 +1420,8 @@ export class FirestoreReservationStore implements ReservationStore {
   async registerDocumentScanAtomically(
     input: RegisterDocumentScanInput
   ): Promise<RegisterDocumentScanResponse> {
-    const { uid, operationId, nowMs } = input;
+    const { uid, operationId, nowMs, identityKeys } = input;
+    const tombstoneRef = this.db.collection("deletedAccounts").doc(uid);
     const quotaRef = this.db.collection("userQuotas").doc(uid);
     const entitlementRef = this.db.collection("userEntitlements").doc(uid);
     const operationRef = this.db.collection("userOperations").doc(operationId);
@@ -1139,35 +1431,77 @@ export class FirestoreReservationStore implements ReservationStore {
       .doc(uid)
       .collection("items");
     const fpRef = itemsCol.doc(input.documentFingerprint);
+    const lookupEntries = collectLookupLedgerEntries(identityKeys);
+    const writeEntries = collectActiveWriteLedgerEntries(identityKeys);
+    const ledgerRefs = lookupEntries.map((entry) => ({
+      entry,
+      ref: this.db.collection("quotaIdentityLedger").doc(entry.id)
+    }));
 
     const txResult = await this.db.runTransaction(async (tx) => {
-      const [quotaSnap, entitlementSnap, opSnap, fpSnap, controlSnap, aliasSnap] =
-        await Promise.all([
-          tx.get(quotaRef),
-          tx.get(entitlementRef),
-          tx.get(operationRef),
-          tx.get(fpRef),
-          tx.get(controlRef),
-          input.sourceFileHash
-            ? tx.get(
-                itemsCol
-                  .where("sourceFileHashes", "array-contains", input.sourceFileHash)
-                  .limit(1)
-              )
-            : Promise.resolve(null)
-        ]);
+      const [
+        tombstoneSnap,
+        quotaSnap,
+        entitlementSnap,
+        opSnap,
+        fpSnap,
+        controlSnap,
+        aliasSnap,
+        ...ledgerSnaps
+      ] = await Promise.all([
+        tx.get(tombstoneRef),
+        tx.get(quotaRef),
+        tx.get(entitlementRef),
+        tx.get(operationRef),
+        tx.get(fpRef),
+        tx.get(controlRef),
+        input.sourceFileHash
+          ? tx.get(
+              itemsCol
+                .where("sourceFileHashes", "array-contains", input.sourceFileHash)
+                .limit(1)
+            )
+          : Promise.resolve(null),
+        ...ledgerRefs.map((l) => tx.get(l.ref))
+      ]);
+
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
 
       const aiControl = parseSystemAiControlSafely(
         controlSnap.exists ? controlSnap.data() : null,
         nowMs,
         this.config.failClosedOnMissingConfig
       );
-      const quota: UserQuotaDoc = quotaSnap.exists
+      const rawQuota: UserQuotaDoc = quotaSnap.exists
         ? (quotaSnap.data() as UserQuotaDoc)
         : createInitialUserQuotaDoc(uid, nowMs, this.config);
       const entitlement: UserEntitlementDoc = entitlementSnap.exists
         ? (entitlementSnap.data() as UserEntitlementDoc)
         : createDefaultFreeEntitlementDoc(uid);
+      const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
+      assertVerifiedEmailForFreeQuotaIfRequired(identityKeys, effectivePlan, this.config);
+
+      const existingLedgersById = new Map<string, QuotaIdentityLedgerDoc>();
+      const allLedgers: QuotaIdentityLedgerDoc[] = [];
+      ledgerSnaps.forEach((snap, idx) => {
+        if (snap.exists) {
+          const docData = snap.data() as QuotaIdentityLedgerDoc;
+          existingLedgersById.set(ledgerRefs[idx].entry.id, docData);
+          allLedgers.push(docData);
+        }
+      });
+
+      const reconciled = reconcileQuotaWithLedgers({
+        quota: rawQuota,
+        ledgers: allLedgers
+      });
+      const quota: UserQuotaDoc = {
+        ...rawQuota,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        remainingUniqueDocuments: reconciled.effectiveRemaining
+      };
       const normalizedQuota = normalizeQuotaWindows(quota, nowMs);
 
       if (opSnap.exists) {
@@ -1245,10 +1579,10 @@ export class FirestoreReservationStore implements ReservationStore {
         };
       }
 
-      const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
       if (
         effectivePlan === "FREE" &&
-        normalizedQuota.consumedUniqueDocuments >= normalizedQuota.freeUniqueDocumentLimit
+        normalizedQuota.consumedUniqueDocuments + reconciled.maxActiveFreeReservations >=
+          normalizedQuota.freeUniqueDocumentLimit
       ) {
         throw new GatewayError({
           code: "QUOTA_EXHAUSTED",
@@ -1322,6 +1656,24 @@ export class FirestoreReservationStore implements ReservationStore {
       if (!entitlementSnap.exists) {
         tx.set(entitlementRef, entitlement);
       }
+      for (const entry of writeEntries) {
+        const existing = existingLedgersById.get(entry.id);
+        tx.set(
+          this.db.collection("quotaIdentityLedger").doc(entry.id),
+          buildUpdatedLedgerDoc({
+            existing,
+            identityType: entry.identityType,
+            keyVersion: identityKeys?.keyVersion ?? "v1",
+            freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
+            consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+            activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
+            uid,
+            nowMs,
+            config: this.config,
+            earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
+          })
+        );
+      }
       tx.set(fpRef, newFpDoc);
       tx.set(operationRef, {
         operationId,
@@ -1376,7 +1728,8 @@ export class FirestoreReservationStore implements ReservationStore {
   async consumeDocumentFeatureAtomically(
     input: ConsumeDocumentFeatureInput
   ): Promise<ConsumeDocumentFeatureResponse> {
-    const { uid, operationId, nowMs } = input;
+    const { uid, operationId, nowMs, identityKeys } = input;
+    const tombstoneRef = this.db.collection("deletedAccounts").doc(uid);
     const quotaRef = this.db.collection("userQuotas").doc(uid);
     const entitlementRef = this.db.collection("userEntitlements").doc(uid);
     const operationRef = this.db.collection("userOperations").doc(operationId);
@@ -1386,25 +1739,44 @@ export class FirestoreReservationStore implements ReservationStore {
       .doc(uid)
       .collection("items")
       .doc(input.documentFingerprint);
+    const lookupEntries = collectLookupLedgerEntries(identityKeys);
+    const ledgerRefs = lookupEntries.map((entry) =>
+      this.db.collection("quotaIdentityLedger").doc(entry.id)
+    );
 
     const txResult = await this.db.runTransaction(async (tx) => {
-      const [quotaSnap, entitlementSnap, opSnap, fpSnap, controlSnap] =
+      const [tombstoneSnap, quotaSnap, entitlementSnap, opSnap, fpSnap, controlSnap, ...ledgerSnaps] =
         await Promise.all([
+          tx.get(tombstoneRef),
           tx.get(quotaRef),
           tx.get(entitlementRef),
           tx.get(operationRef),
           tx.get(fpRef),
-          tx.get(controlRef)
+          tx.get(controlRef),
+          ...ledgerRefs.map((r) => tx.get(r))
         ]);
+
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
 
       const aiControl = parseSystemAiControlSafely(
         controlSnap.exists ? controlSnap.data() : null,
         nowMs,
         this.config.failClosedOnMissingConfig
       );
-      const quota: UserQuotaDoc = quotaSnap.exists
+      const rawQuota: UserQuotaDoc = quotaSnap.exists
         ? (quotaSnap.data() as UserQuotaDoc)
         : createInitialUserQuotaDoc(uid, nowMs, this.config);
+      const allLedgers = ledgerSnaps
+        .filter((s) => s.exists)
+        .map((s) => s.data() as QuotaIdentityLedgerDoc);
+      const reconciled = reconcileQuotaWithLedgers({ quota: rawQuota, ledgers: allLedgers });
+      const quota: UserQuotaDoc = {
+        ...rawQuota,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        remainingUniqueDocuments: reconciled.effectiveRemaining
+      };
       const entitlement: UserEntitlementDoc = entitlementSnap.exists
         ? (entitlementSnap.data() as UserEntitlementDoc)
         : createDefaultFreeEntitlementDoc(uid);
@@ -1508,9 +1880,10 @@ export class FirestoreReservationStore implements ReservationStore {
   }
 
   async reserveAtomically(input: ReserveOperationInput): Promise<ReserveOperationResult> {
-    const { uid, operationId, nowMs } = input;
+    const { uid, operationId, nowMs, identityKeys } = input;
     const dayKey = utcDayKey(nowMs);
 
+    const tombstoneRef = this.db.collection("deletedAccounts").doc(uid);
     const quotaRef = this.db.collection("userQuotas").doc(uid);
     const entitlementRef = this.db.collection("userEntitlements").doc(uid);
     const operationRef = this.db.collection("userOperations").doc(operationId);
@@ -1540,9 +1913,16 @@ export class FirestoreReservationStore implements ReservationStore {
       : null;
     const controlRef = this.db.collection("systemConfig").doc("aiControl");
     const globalUsageRef = this.db.collection("systemUsage").doc(dayKey);
+    const lookupEntries = collectLookupLedgerEntries(identityKeys);
+    const writeEntries = collectActiveWriteLedgerEntries(identityKeys);
+    const ledgerRefs = lookupEntries.map((entry) => ({
+      entry,
+      ref: this.db.collection("quotaIdentityLedger").doc(entry.id)
+    }));
 
     return this.db.runTransaction(async (tx) => {
       const [
+        tombstoneSnap,
         quotaSnap,
         entitlementSnap,
         opSnap,
@@ -1552,8 +1932,10 @@ export class FirestoreReservationStore implements ReservationStore {
         secClientFpSnap,
         pairSnap,
         controlSnap,
-        globalSnap
+        globalSnap,
+        ...ledgerSnaps
       ] = await Promise.all([
+        tx.get(tombstoneRef),
         tx.get(quotaRef),
         tx.get(entitlementRef),
         tx.get(operationRef),
@@ -1563,8 +1945,13 @@ export class FirestoreReservationStore implements ReservationStore {
         secClientFpRef ? tx.get(secClientFpRef) : Promise.resolve(null),
         pairRef ? tx.get(pairRef) : Promise.resolve(null),
         tx.get(controlRef),
-        tx.get(globalUsageRef)
+        tx.get(globalUsageRef),
+        ...ledgerRefs.map((l) => tx.get(l.ref))
       ]);
+
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
 
       const aiControl = parseSystemAiControlSafely(
         controlSnap.exists ? controlSnap.data() : null,
@@ -1585,13 +1972,36 @@ export class FirestoreReservationStore implements ReservationStore {
             updatedAtMs: nowMs
           };
 
-      const quota: UserQuotaDoc = quotaSnap.exists
+      const rawQuota: UserQuotaDoc = quotaSnap.exists
         ? (quotaSnap.data() as UserQuotaDoc)
         : createInitialUserQuotaDoc(uid, nowMs, this.config);
 
       const entitlement: UserEntitlementDoc = entitlementSnap.exists
         ? (entitlementSnap.data() as UserEntitlementDoc)
         : createDefaultFreeEntitlementDoc(uid);
+
+      const effectivePlanForVerify = resolveEffectivePlan(entitlement, uid, nowMs);
+      assertVerifiedEmailForFreeQuotaIfRequired(identityKeys, effectivePlanForVerify, this.config);
+
+      const existingLedgersById = new Map<string, QuotaIdentityLedgerDoc>();
+      const allLedgers: QuotaIdentityLedgerDoc[] = [];
+      ledgerSnaps.forEach((snap, idx) => {
+        if (snap.exists) {
+          const docData = snap.data() as QuotaIdentityLedgerDoc;
+          existingLedgersById.set(ledgerRefs[idx].entry.id, docData);
+          allLedgers.push(docData);
+        }
+      });
+
+      const reconciled = reconcileQuotaWithLedgers({
+        quota: rawQuota,
+        ledgers: allLedgers
+      });
+      const quota: UserQuotaDoc = {
+        ...rawQuota,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        remainingUniqueDocuments: reconciled.effectiveRemaining
+      };
 
       if (opSnap.exists) {
         const existingOp = opSnap.data() as UserOperationDoc;
@@ -1664,6 +2074,18 @@ export class FirestoreReservationStore implements ReservationStore {
         estimatedInputTokens: input.estimatedInputTokens
       });
 
+      if (
+        evaluation.effectivePlan === "FREE" &&
+        evaluation.willConsumeUniqueDocumentSlot &&
+        reconciled.effectiveConsumed + reconciled.maxActiveFreeReservations >=
+          normalizedQuota.freeUniqueDocumentLimit
+      ) {
+        throw new GatewayError({
+          code: "QUOTA_EXHAUSTED",
+          userMessage: `Ücretsiz plandaki ${normalizedQuota.freeUniqueDocumentLimit} benzersiz belge hakkınız doldu.`
+        });
+      }
+
       if (!input.isIntermediateChunk) {
         if (input.operationType === "DOCUMENT_COMPARE") {
           if (
@@ -1729,6 +2151,26 @@ export class FirestoreReservationStore implements ReservationStore {
         activeReservedRequests: (globalUsage.activeReservedRequests ?? 0) + 1,
         updatedAtMs: nowMs
       });
+      if (evaluation.effectivePlan === "FREE" && evaluation.willConsumeUniqueDocumentSlot) {
+        for (const entry of writeEntries) {
+          const existing = existingLedgersById.get(entry.id);
+          tx.set(
+            this.db.collection("quotaIdentityLedger").doc(entry.id),
+            buildUpdatedLedgerDoc({
+              existing,
+              identityType: entry.identityType,
+              keyVersion: identityKeys?.keyVersion ?? "v1",
+              freeUniqueDocumentLimit: normalizedQuota.freeUniqueDocumentLimit,
+              consumedUniqueDocuments: reconciled.effectiveConsumed,
+              activeFreeSlotReservations: (existing?.activeFreeSlotReservations ?? 0) + 1,
+              uid,
+              nowMs,
+              config: this.config,
+              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
+            })
+          );
+        }
+      }
 
       return { kind: "RESERVED" as const, operation };
     });
@@ -1736,6 +2178,7 @@ export class FirestoreReservationStore implements ReservationStore {
 
   async commitCompleted(params: {
     uid: string;
+    identityKeys?: ResolvedIdentityKeys;
     operationId: string;
     usage: TokenUsageMetadata;
     provider: string;
@@ -1743,21 +2186,34 @@ export class FirestoreReservationStore implements ReservationStore {
     nowMs: number;
   }): Promise<QuotaSnapshotResponse> {
     const dayKey = utcDayKey(params.nowMs);
+    const tombstoneRef = this.db.collection("deletedAccounts").doc(params.uid);
     const quotaRef = this.db.collection("userQuotas").doc(params.uid);
     const entitlementRef = this.db.collection("userEntitlements").doc(params.uid);
     const operationRef = this.db.collection("userOperations").doc(params.operationId);
     const controlRef = this.db.collection("systemConfig").doc("aiControl");
     const globalUsageRef = this.db.collection("systemUsage").doc(dayKey);
+    const lookupEntries = collectLookupLedgerEntries(params.identityKeys);
+    const writeEntries = collectActiveWriteLedgerEntries(params.identityKeys);
+    const ledgerRefs = lookupEntries.map((entry) => ({
+      entry,
+      ref: this.db.collection("quotaIdentityLedger").doc(entry.id)
+    }));
 
     const committed = await this.db.runTransaction(async (tx) => {
-      const [quotaSnap, entitlementSnap, opSnap, controlSnap, globalSnap] =
+      const [tombstoneSnap, quotaSnap, entitlementSnap, opSnap, controlSnap, globalSnap, ...ledgerSnaps] =
         await Promise.all([
+          tx.get(tombstoneRef),
           tx.get(quotaRef),
           tx.get(entitlementRef),
           tx.get(operationRef),
           tx.get(controlRef),
-          tx.get(globalUsageRef)
+          tx.get(globalUsageRef),
+          ...ledgerRefs.map((l) => tx.get(l.ref))
         ]);
+
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
 
       if (!opSnap.exists) {
         throw new GatewayError({
@@ -1834,9 +2290,24 @@ export class FirestoreReservationStore implements ReservationStore {
         reservedUsageRef ? tx.get(reservedUsageRef) : Promise.resolve(null)
       ]);
 
-      const quota = quotaSnap.exists
+      const rawQuota = quotaSnap.exists
         ? (quotaSnap.data() as UserQuotaDoc)
         : createInitialUserQuotaDoc(params.uid, params.nowMs, this.config);
+      const existingLedgersById = new Map<string, QuotaIdentityLedgerDoc>();
+      const allLedgers: QuotaIdentityLedgerDoc[] = [];
+      ledgerSnaps.forEach((snap, idx) => {
+        if (snap.exists) {
+          const docData = snap.data() as QuotaIdentityLedgerDoc;
+          existingLedgersById.set(ledgerRefs[idx].entry.id, docData);
+          allLedgers.push(docData);
+        }
+      });
+      const reconciled = reconcileQuotaWithLedgers({ quota: rawQuota, ledgers: allLedgers });
+      const quota: UserQuotaDoc = {
+        ...rawQuota,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        remainingUniqueDocuments: reconciled.effectiveRemaining
+      };
       const normalizedQuota = normalizeQuotaWindows(quota, params.nowMs);
       const entitlement = entitlementSnap.exists
         ? (entitlementSnap.data() as UserEntitlementDoc)
@@ -1945,6 +2416,27 @@ export class FirestoreReservationStore implements ReservationStore {
           };
 
       tx.set(quotaRef, updatedQuota);
+      for (const entry of writeEntries) {
+        const existing = existingLedgersById.get(entry.id);
+        tx.set(
+          this.db.collection("quotaIdentityLedger").doc(entry.id),
+          buildUpdatedLedgerDoc({
+            existing,
+            identityType: entry.identityType,
+            keyVersion: params.identityKeys?.keyVersion ?? "v1",
+            freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
+            consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+            activeFreeSlotReservations: Math.max(
+              0,
+              (existing?.activeFreeSlotReservations ?? 0) - (op.consumesUniqueDocumentSlot ? 1 : 0)
+            ),
+            uid: params.uid,
+            nowMs: params.nowMs,
+            config: this.config,
+            earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
+          })
+        );
+      }
       tx.update(operationRef, {
         status: "COMPLETED",
         completedAtMs: params.nowMs,
@@ -1993,6 +2485,7 @@ export class FirestoreReservationStore implements ReservationStore {
 
   async releaseFailedOrCancelled(params: {
     uid: string;
+    identityKeys?: ResolvedIdentityKeys;
     operationId: string;
     status: "FAILED" | "CANCELLED" | "EXPIRED";
     errorCategory: GatewayErrorCode | null;
@@ -2000,11 +2493,13 @@ export class FirestoreReservationStore implements ReservationStore {
   }): Promise<void> {
     const quotaRef = this.db.collection("userQuotas").doc(params.uid);
     const operationRef = this.db.collection("userOperations").doc(params.operationId);
+    const writeEntries = collectActiveWriteLedgerEntries(params.identityKeys);
 
     await this.db.runTransaction(async (tx) => {
-      const [quotaSnap, opSnap] = await Promise.all([
+      const [quotaSnap, opSnap, ...ledgerSnaps] = await Promise.all([
         tx.get(quotaRef),
-        tx.get(operationRef)
+        tx.get(operationRef),
+        ...writeEntries.map((e) => tx.get(this.db.collection("quotaIdentityLedger").doc(e.id)))
       ]);
       if (!opSnap.exists) return;
       const op = opSnap.data() as UserOperationDoc;
@@ -2029,6 +2524,20 @@ export class FirestoreReservationStore implements ReservationStore {
         });
       }
 
+      if (op.consumesUniqueDocumentSlot) {
+        ledgerSnaps.forEach((snap, idx) => {
+          if (!snap.exists) return;
+          const existing = snap.data() as QuotaIdentityLedgerDoc;
+          tx.update(this.db.collection("quotaIdentityLedger").doc(writeEntries[idx].id), {
+            activeFreeSlotReservations: Math.max(
+              0,
+              (existing.activeFreeSlotReservations ?? 0) - 1
+            ),
+            updatedAtMs: params.nowMs
+          });
+        });
+      }
+
       if (reservedUsageSnap.exists) {
         const u = reservedUsageSnap.data() as SystemUsageDailyDoc;
         tx.update(reservedUsageRef, {
@@ -2039,26 +2548,180 @@ export class FirestoreReservationStore implements ReservationStore {
     });
   }
 
-  async getQuotaSnapshot(uid: string, nowMs: number): Promise<QuotaSnapshotResponse> {
-    const [quotaSnap, entitlementSnap, controlSnap, knownDocs] = await Promise.all([
-      this.db.collection("userQuotas").doc(uid).get(),
-      this.db.collection("userEntitlements").doc(uid).get(),
-      this.db.collection("systemConfig").doc("aiControl").get(),
-      this.listUserFingerprintsOutsideTx(uid)
-    ]);
+  async getQuotaSnapshot(
+    uid: string,
+    nowMs: number,
+    identityKeys?: ResolvedIdentityKeys
+  ): Promise<QuotaSnapshotResponse> {
+    const tombstoneRef = this.db.collection("deletedAccounts").doc(uid);
+    const quotaRef = this.db.collection("userQuotas").doc(uid);
+    const entitlementRef = this.db.collection("userEntitlements").doc(uid);
+    const controlRef = this.db.collection("systemConfig").doc("aiControl");
 
-    const quota = quotaSnap.exists
-      ? (quotaSnap.data() as UserQuotaDoc)
-      : createInitialUserQuotaDoc(uid, nowMs, this.config);
-    const entitlement = entitlementSnap.exists
-      ? (entitlementSnap.data() as UserEntitlementDoc)
-      : createDefaultFreeEntitlementDoc(uid);
-    const aiControl = parseSystemAiControlSafely(
-      controlSnap.exists ? controlSnap.data() : null,
+    // Doğrulanmamış normal e-posta hesabı: başka kullanıcının kimlik defterine dokunmadan
+    // nötr doğrulama-gerekli yanıtı döner (sıfır bilgi ifşası).
+    if (
+      this.config.requireVerifiedEmailForFreeQuota &&
+      identityKeys?.emailVerificationRequired === true
+    ) {
+      const [tombstoneSnap, quotaSnap, entitlementSnap, controlSnap, knownDocs] =
+        await Promise.all([
+          tombstoneRef.get(),
+          quotaRef.get(),
+          entitlementRef.get(),
+          controlRef.get(),
+          this.listUserFingerprintsOutsideTx(uid)
+        ]);
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
+      const quota = quotaSnap.exists
+        ? (quotaSnap.data() as UserQuotaDoc)
+        : createInitialUserQuotaDoc(uid, nowMs, this.config);
+      const entitlement = entitlementSnap.exists
+        ? (entitlementSnap.data() as UserEntitlementDoc)
+        : createDefaultFreeEntitlementDoc(uid);
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        nowMs,
+        this.config.failClosedOnMissingConfig
+      );
+      const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
+      const snap = buildQuotaSnapshot(quota, entitlement, aiControl, this.config, nowMs, knownDocs);
+      if (effectivePlan === "FREE") {
+        return {
+          ...snap,
+          consumedUniqueDocuments: 0,
+          remainingUniqueDocuments: 0,
+          emailVerificationRequired: true
+        };
+      }
+      return snap;
+    }
+
+    const lookupEntries = collectLookupLedgerEntries(identityKeys);
+    const writeEntries = collectActiveWriteLedgerEntries(identityKeys);
+
+    if (lookupEntries.length === 0) {
+      const [tombstoneSnap, quotaSnap, entitlementSnap, controlSnap, knownDocs] =
+        await Promise.all([
+          tombstoneRef.get(),
+          quotaRef.get(),
+          entitlementRef.get(),
+          controlRef.get(),
+          this.listUserFingerprintsOutsideTx(uid)
+        ]);
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
+      const quota = quotaSnap.exists
+        ? (quotaSnap.data() as UserQuotaDoc)
+        : createInitialUserQuotaDoc(uid, nowMs, this.config);
+      const entitlement = entitlementSnap.exists
+        ? (entitlementSnap.data() as UserEntitlementDoc)
+        : createDefaultFreeEntitlementDoc(uid);
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        nowMs,
+        this.config.failClosedOnMissingConfig
+      );
+      return buildQuotaSnapshot(quota, entitlement, aiControl, this.config, nowMs, knownDocs);
+    }
+
+    const ledgerRefs = lookupEntries.map((entry) => ({
+      entry,
+      ref: this.db.collection("quotaIdentityLedger").doc(entry.id)
+    }));
+
+    const txState = await this.db.runTransaction(async (tx) => {
+      const [tombstoneSnap, quotaSnap, entitlementSnap, controlSnap, ...ledgerSnaps] =
+        await Promise.all([
+          tx.get(tombstoneRef),
+          tx.get(quotaRef),
+          tx.get(entitlementRef),
+          tx.get(controlRef),
+          ...ledgerRefs.map((l) => tx.get(l.ref))
+        ]);
+
+      assertAccountNotDeleted(
+        tombstoneSnap.exists ? (tombstoneSnap.data() as DeletedAccountTombstoneDoc) : null
+      );
+
+      const rawQuota = quotaSnap.exists
+        ? (quotaSnap.data() as UserQuotaDoc)
+        : createInitialUserQuotaDoc(uid, nowMs, this.config);
+      const entitlement = entitlementSnap.exists
+        ? (entitlementSnap.data() as UserEntitlementDoc)
+        : createDefaultFreeEntitlementDoc(uid);
+      const aiControl = parseSystemAiControlSafely(
+        controlSnap.exists ? controlSnap.data() : null,
+        nowMs,
+        this.config.failClosedOnMissingConfig
+      );
+
+      const existingById = new Map<string, QuotaIdentityLedgerDoc>();
+      const allLedgers: QuotaIdentityLedgerDoc[] = [];
+      ledgerSnaps.forEach((snap, idx) => {
+        if (snap.exists) {
+          const docData = snap.data() as QuotaIdentityLedgerDoc;
+          existingById.set(ledgerRefs[idx].entry.id, docData);
+          allLedgers.push(docData);
+        }
+      });
+
+      const reconciled = reconcileQuotaWithLedgers({ quota: rawQuota, ledgers: allLedgers });
+      const syncedQuota: UserQuotaDoc = {
+        ...rawQuota,
+        consumedUniqueDocuments: reconciled.effectiveConsumed,
+        remainingUniqueDocuments: reconciled.effectiveRemaining,
+        lastUpdatedAtMs: nowMs
+      };
+
+      // Mevcut kullanıcılar için sıfır-kayıplı tembel migrasyon + yeniden kayıt senkronizasyonu
+      const needsQuotaWrite =
+        !quotaSnap.exists ||
+        rawQuota.consumedUniqueDocuments !== reconciled.effectiveConsumed ||
+        rawQuota.remainingUniqueDocuments !== reconciled.effectiveRemaining;
+      if (needsQuotaWrite) {
+        tx.set(quotaRef, syncedQuota);
+      }
+
+      for (const entry of writeEntries) {
+        const existing = existingById.get(entry.id);
+        const needsLedgerWrite =
+          !existing ||
+          existing.consumedUniqueDocuments < reconciled.effectiveConsumed ||
+          existing.currentBoundUid !== uid;
+        if (needsLedgerWrite) {
+          tx.set(
+            this.db.collection("quotaIdentityLedger").doc(entry.id),
+            buildUpdatedLedgerDoc({
+              existing,
+              identityType: entry.identityType,
+              keyVersion: identityKeys?.keyVersion ?? "v1",
+              freeUniqueDocumentLimit: syncedQuota.freeUniqueDocumentLimit,
+              consumedUniqueDocuments: reconciled.effectiveConsumed,
+              activeFreeSlotReservations: existing?.activeFreeSlotReservations ?? 0,
+              uid,
+              nowMs,
+              config: this.config,
+              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs
+            })
+          );
+        }
+      }
+
+      return { quota: syncedQuota, entitlement, aiControl };
+    });
+
+    const knownDocs = await this.listUserFingerprintsOutsideTx(uid);
+    return buildQuotaSnapshot(
+      txState.quota,
+      txState.entitlement,
+      txState.aiControl,
+      this.config,
       nowMs,
-      this.config.failClosedOnMissingConfig
+      knownDocs
     );
-
-    return buildQuotaSnapshot(quota, entitlement, aiControl, this.config, nowMs, knownDocs);
   }
 }

@@ -133,6 +133,9 @@ object FirebaseFunctionsErrorMapper {
 
     private fun mapServerGatewayCode(code: String): GatewayErrorCategory = when (code) {
         "UNAUTHENTICATED" -> GatewayErrorCategory.UNAUTHENTICATED
+        "ACCOUNT_DELETED" -> GatewayErrorCategory.ACCOUNT_DELETED
+        "REQUIRES_RECENT_LOGIN" -> GatewayErrorCategory.REQUIRES_RECENT_LOGIN
+        "EMAIL_VERIFICATION_REQUIRED" -> GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED
         "APP_CHECK_FAILED" -> GatewayErrorCategory.APP_CHECK_FAILED
         "INVALID_REQUEST" -> GatewayErrorCategory.INVALID_REQUEST
         "QUOTA_EXHAUSTED" -> GatewayErrorCategory.QUOTA_EXHAUSTED
@@ -181,6 +184,12 @@ object FirebaseFunctionsErrorMapper {
     private fun defaultMessageFor(category: GatewayErrorCategory): String = when (category) {
         GatewayErrorCategory.UNAUTHENTICATED ->
             "Bu işlem için doğrulanmış bir oturum veya uygulama doğrulaması gereklidir."
+        GatewayErrorCategory.ACCOUNT_DELETED ->
+            "Bu hesap silindiği için işlem gerçekleştirilemez."
+        GatewayErrorCategory.REQUIRES_RECENT_LOGIN ->
+            "Güvenliğiniz için hesabınızı silmeden önce kimliğinizi yeniden doğrulamanız gerekir."
+        GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED ->
+            "Ücretsiz tarama hakkınızı kullanmak için önce e-posta adresinizi doğrulamanız gerekir."
         GatewayErrorCategory.APP_CHECK_FAILED ->
             "Uygulama bütünlüğü (App Check) doğrulanamadı. Lütfen uygulamayı Google Play üzerinden güncelleyip tekrar dene."
         GatewayErrorCategory.INVALID_REQUEST ->

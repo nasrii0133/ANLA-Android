@@ -35,6 +35,14 @@ export interface CostGuardConfig {
   readonly failClosedOnMissingConfig: boolean;
   readonly primaryModel: string;
   readonly economicModel: string;
+  /** Ücretsiz kota defterine erişim için normal e-posta hesaplarında doğrulama zorunluluğu */
+  readonly requireVerifiedEmailForFreeQuota: boolean;
+  /** Kota suistimal önleme defteri veri saklama süresi (gün) — süresiz saklama varsaymaz */
+  readonly quotaIdentityRetentionDays: number;
+  /** Silinen UID yarış durumu mezar taşı saklama süresi (gün) */
+  readonly deletedAccountTombstoneDays: number;
+  /** Hesap silme işleminde sunucu tarafı yakın giriş (recent login) tazelik eşiği (saniye) */
+  readonly accountDeletionRecentAuthMaxAgeSeconds: number;
 }
 
 export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
@@ -64,7 +72,11 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   maxEstimatedDailyCostUsd: 0.25,
   failClosedOnMissingConfig: false,
   primaryModel: "gemini-3.5-flash-lite",
-  economicModel: "gemini-3.5-flash-lite"
+  economicModel: "gemini-3.5-flash-lite",
+  requireVerifiedEmailForFreeQuota: true,
+  quotaIdentityRetentionDays: 365,
+  deletedAccountTombstoneDays: 7,
+  accountDeletionRecentAuthMaxAgeSeconds: 300
 };
 
 /**

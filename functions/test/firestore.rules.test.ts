@@ -276,4 +276,51 @@ describe("ANLA Firestore Security Rules — 16 Senaryo (Gerçek Emülatör)", ()
       );
     }
   });
+
+  it("19. quotaIdentityLedger ve deletedAccounts koleksiyonları tüm istemci okuma/yazma/listeleme işlemlerine tamamen kapalıdır", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, "quotaIdentityLedger/v1_deadbeef0123456789"), {
+        fingerprintVersion: 1,
+        keyVersion: "v1",
+        identityType: "VERIFIED_EMAIL",
+        freeUniqueDocumentLimit: 5,
+        consumedUniqueDocuments: 4,
+        activeFreeSlotReservations: 0
+      });
+      await setDoc(doc(adminDb, "quotaIdentityLedger/v1_deadbeef0123456789/events/ev1"), {
+        type: "DELETE"
+      });
+      await setDoc(doc(adminDb, "deletedAccounts/alice"), {
+        uid: "alice",
+        status: "DELETED"
+      });
+    });
+
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const guestDb = testEnv.unauthenticatedContext().firestore();
+
+    for (const dbCtx of [aliceDb, bobDb, guestDb]) {
+      await assertFails(getDoc(doc(dbCtx, "quotaIdentityLedger/v1_deadbeef0123456789")));
+      await assertFails(getDocs(collection(dbCtx, "quotaIdentityLedger")));
+      await assertFails(getDoc(doc(dbCtx, "quotaIdentityLedger/v1_deadbeef0123456789/events/ev1")));
+      await assertFails(
+        setDoc(doc(dbCtx, "quotaIdentityLedger/v1_deadbeef0123456789"), {
+          consumedUniqueDocuments: 0
+        })
+      );
+      await assertFails(
+        updateDoc(doc(dbCtx, "quotaIdentityLedger/v1_deadbeef0123456789"), {
+          consumedUniqueDocuments: 0
+        })
+      );
+      await assertFails(deleteDoc(doc(dbCtx, "quotaIdentityLedger/v1_deadbeef0123456789")));
+
+      await assertFails(getDoc(doc(dbCtx, "deletedAccounts/alice")));
+      await assertFails(getDocs(collection(dbCtx, "deletedAccounts")));
+      await assertFails(setDoc(doc(dbCtx, "deletedAccounts/alice"), { status: "ACTIVE" }));
+      await assertFails(deleteDoc(doc(dbCtx, "deletedAccounts/alice")));
+    }
+  });
 });

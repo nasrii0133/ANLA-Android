@@ -36,6 +36,7 @@ export function toHttpsErrorCode(
   | "internal" {
   switch (code) {
     case "UNAUTHENTICATED":
+    case "ACCOUNT_DELETED":
       return "unauthenticated";
     case "APP_CHECK_FAILED":
       return "permission-denied";
@@ -48,6 +49,8 @@ export function toHttpsErrorCode(
       return "resource-exhausted";
     case "KILL_SWITCH_ACTIVE":
     case "FEATURE_RIGHT_EXHAUSTED":
+    case "EMAIL_VERIFICATION_REQUIRED":
+    case "REQUIRES_RECENT_LOGIN":
     case "BILLING_VERIFICATION_FAILED":
     case "BILLING_PROVIDER_UNCONFIGURED":
       return "failed-precondition";

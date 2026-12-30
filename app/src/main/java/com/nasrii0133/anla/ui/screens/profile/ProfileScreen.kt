@@ -114,6 +114,7 @@ fun ProfileScreen(
     if (showDeleteConfirmDialog && currentUser != null) {
         DeleteAccountConfirmDialog(
             isDeleting = authUiState.isDeletingAccount,
+            hasActivePaidSubscription = entitlementState.activePlan.isPaidTier,
             onDismiss = {
                 if (!authUiState.isDeletingAccount) {
                     showDeleteConfirmDialog = false
@@ -606,10 +607,18 @@ private fun AuthenticatedAccountCard(
 @Composable
 private fun DeleteAccountConfirmDialog(
     isDeleting: Boolean,
+    hasActivePaidSubscription: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmDelete: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val baseMessage = stringResource(R.string.auth_delete_dialog_message)
+    val subscriptionNote = stringResource(R.string.auth_delete_dialog_active_subscription_note)
+    val dialogMessage = if (hasActivePaidSubscription) {
+        "$baseMessage\n\n$subscriptionNote"
+    } else {
+        baseMessage
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -621,7 +630,7 @@ private fun DeleteAccountConfirmDialog(
         },
         text = {
             Text(
-                text = stringResource(R.string.auth_delete_dialog_message),
+                text = dialogMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colorScheme.onSurfaceVariant
             )

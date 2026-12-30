@@ -3,6 +3,7 @@ import { estimateInputTokens } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import { ReservationStore } from "../operations/reservationService";
 import { ProviderGenerationResult, ServerAiProvider } from "../providers/aiProvider";
+import { ResolvedIdentityKeys } from "../security/identityFingerprint";
 import { sanitizeTextForAiProvider } from "../security/privacyShield";
 import {
   AnalysisOperationType,
@@ -24,6 +25,7 @@ import {
 export interface GatewayAuthContext {
   readonly uid: string;
   readonly appCheckVerified: boolean;
+  readonly identityKeys?: ResolvedIdentityKeys;
 }
 
 export interface AnalyzeExecutionOptions {
@@ -47,8 +49,8 @@ export class AnalysisGatewayService {
   async getQuotaStatus(auth: GatewayAuthContext): Promise<QuotaSnapshotResponse> {
     this.assertSecurityContext(auth);
     const nowMs = this.clock();
-    await this.store.recoverExpiredReservations(auth.uid, nowMs);
-    return this.store.getQuotaSnapshot(auth.uid, nowMs);
+    await this.store.recoverExpiredReservations(auth.uid, nowMs, auth.identityKeys);
+    return this.store.getQuotaSnapshot(auth.uid, nowMs, auth.identityKeys);
   }
 
   async registerDocumentScan(
@@ -60,6 +62,7 @@ export class AnalysisGatewayService {
     const validated = validateRegisterDocumentScanRequest(auth.uid, payload);
     return this.store.registerDocumentScanAtomically({
       uid: auth.uid,
+      identityKeys: auth.identityKeys,
       operationId: validated.operationId,
       requestFingerprint: validated.requestFingerprint,
       documentFingerprint: validated.documentFingerprint,
@@ -78,6 +81,7 @@ export class AnalysisGatewayService {
     const validated = validateConsumeDocumentFeatureRequest(auth.uid, payload);
     return this.store.consumeDocumentFeatureAtomically({
       uid: auth.uid,
+      identityKeys: auth.identityKeys,
       operationId: validated.operationId,
       requestFingerprint: validated.requestFingerprint,
       documentFingerprint: validated.documentFingerprint,
@@ -102,9 +106,10 @@ export class AnalysisGatewayService {
     );
 
     // 2. Süresi dolmuş eski rezervasyonları kurtar ve atomik rezervasyon oluştur
-    await this.store.recoverExpiredReservations(auth.uid, nowMs);
+    await this.store.recoverExpiredReservations(auth.uid, nowMs, auth.identityKeys);
     const reservation = await this.store.reserveAtomically({
       uid: auth.uid,
+      identityKeys: auth.identityKeys,
       operationId: validated.operationId,
       operationType: validated.operationType,
       requestFingerprint: validated.requestFingerprint,
@@ -183,6 +188,7 @@ export class AnalysisGatewayService {
       // 4. Atomik commit: benzersiz belge hakkı (gerekirse) + token/istek sayaçları güncellenir
       const updatedQuota = await this.store.commitCompleted({
         uid: auth.uid,
+        identityKeys: auth.identityKeys,
         operationId: validated.operationId,
         usage: effectiveUsage,
         provider: aiResult.provider,
@@ -214,6 +220,7 @@ export class AnalysisGatewayService {
       // Başarısız veya iptal edilen işlemde benzersiz belge hakkı tüketilmez ve kilit serbest bırakılır
       await this.store.releaseFailedOrCancelled({
         uid: auth.uid,
+        identityKeys: auth.identityKeys,
         operationId: validated.operationId,
         status: isCancelled ? "CANCELLED" : "FAILED",
         errorCategory: gatewayErr.code,
