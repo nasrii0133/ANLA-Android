@@ -555,6 +555,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     fun onActivityResumed() {
         if (currentAuthUser.value != null) {
             quotaEntitlementCoordinator.refreshIfStale()
+            subscriptionPurchaseCoordinator.syncPurchasesIfStale()
         }
     }
 

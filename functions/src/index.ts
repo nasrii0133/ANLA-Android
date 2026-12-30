@@ -2,6 +2,7 @@ import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { defineSecret } from "firebase-functions/params";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { onMessagePublished } from "firebase-functions/v2/pubsub";
 import * as logger from "firebase-functions/logger";
 import {
   CLOSED_TEST_PRODUCTION_CONFIG,
@@ -21,6 +22,10 @@ import {
   FirestoreBillingVerificationStore,
   PurchaseVerificationService
 } from "./billing/purchaseVerificationService";
+import {
+  FirestoreRtdnEventStore,
+  PlayRtdnProcessor
+} from "./billing/rtdnProcessor";
 import {
   AnalysisRequestPayload,
   ConsumeDocumentFeaturePayload,
@@ -108,15 +113,36 @@ function createAnalyzeGatewayService(): AnalysisGatewayService {
   return new AnalysisGatewayService(store, provider, ACTIVE_RUNTIME_CONFIG);
 }
 
+const PLAY_RTDN_TOPIC =
+  process.env.ANLA_PLAY_RTDN_TOPIC?.trim() || "anla-play-rtdn";
+
+function createPlaySubscriptionsApiClient(): PlaySubscriptionsApiClient {
+  const enableLivePlayApi =
+    !IS_SAFE_LOCAL_DEMO_EMULATOR && process.env.ANLA_ENABLE_PLAY_BILLING_API === "true";
+  return enableLivePlayApi
+    ? new GooglePlayDeveloperApiClient()
+    : new UnconfiguredPlaySubscriptionsApiClient();
+}
+
 function createBillingVerificationService(): PurchaseVerificationService {
   const db = getFirestore();
   const store = new FirestoreBillingVerificationStore(db, ACTIVE_RUNTIME_CONFIG);
-  const enableLivePlayApi =
-    !IS_SAFE_LOCAL_DEMO_EMULATOR && process.env.ANLA_ENABLE_PLAY_BILLING_API === "true";
-  const playApiClient: PlaySubscriptionsApiClient = enableLivePlayApi
-    ? new GooglePlayDeveloperApiClient()
-    : new UnconfiguredPlaySubscriptionsApiClient();
-  return new PurchaseVerificationService(store, playApiClient, ACTIVE_RUNTIME_CONFIG);
+  return new PurchaseVerificationService(
+    store,
+    createPlaySubscriptionsApiClient(),
+    ACTIVE_RUNTIME_CONFIG
+  );
+}
+
+function createPlayRtdnProcessor(): PlayRtdnProcessor {
+  const db = getFirestore();
+  const billingStore = new FirestoreBillingVerificationStore(db, ACTIVE_RUNTIME_CONFIG);
+  const eventStore = new FirestoreRtdnEventStore(db);
+  return new PlayRtdnProcessor(
+    billingStore,
+    eventStore,
+    createPlaySubscriptionsApiClient()
+  );
 }
 
 // NOT: Firebase Local Emulator Suite yerel App Check emülatörü sunmadığından,
@@ -269,3 +295,34 @@ export const verifyGooglePlayPurchaseGateway = onCall(CALLABLE_OPTIONS, async (r
     throw new HttpsError("internal", "Satın alma doğrulaması şu anda tamamlanamadı.");
   }
 });
+
+// FAZ 6: Google Play Real-Time Developer Notifications (RTDN) Cloud Pub/Sub dinleyicisi.
+// En az yetki ilkesi: GEMINI_API_KEY sırrına erişmez; ham purchaseToken loglamaz;
+// üretimde ANLA_ENABLE_PLAY_BILLING_API=true ve Pub/Sub topic onayı olmadan fail-closed çalışır.
+export const handlePlayRtdnPubSub = onMessagePublished(
+  {
+    topic: PLAY_RTDN_TOPIC,
+    region: CLOSED_TEST_PRODUCTION_CONFIG.region,
+    minInstances: CLOSED_TEST_PRODUCTION_CONFIG.minInstances,
+    maxInstances: CLOSED_TEST_PRODUCTION_CONFIG.maxInstances,
+    concurrency: CLOSED_TEST_PRODUCTION_CONFIG.concurrency,
+    timeoutSeconds: CLOSED_TEST_PRODUCTION_CONFIG.timeoutSeconds,
+    memory: CLOSED_TEST_PRODUCTION_CONFIG.memory,
+    cpu: CLOSED_TEST_PRODUCTION_CONFIG.cpu
+  },
+  async (event) => {
+    const messageId = event.data?.message?.messageId || event.id || "";
+    const dataBase64 = event.data?.message?.data || "";
+    const processor = createPlayRtdnProcessor();
+    const result = await processor.processPubSubMessage({
+      messageId,
+      dataBase64
+    });
+    logger.info("handlePlayRtdnPubSub completed", {
+      messageId: result.messageId,
+      outcome: result.outcome,
+      notificationType: result.notificationType,
+      tokenHashPrefix: result.tokenHashPrefix
+    });
+  }
+);

@@ -822,6 +822,11 @@ describe("10. Server-Only Gateway Tek Yetkili Yol ve Fallback Engeli Testleri (G
       (m) => m[1]
     );
     assert.deepEqual(secretBoundCalls, ["analyzeDocumentGateway"]);
+    const pubSubExports = Array.from(
+      indexSource.matchAll(/export\s+const\s+([A-Za-z0-9_]+)\s*=\s*onMessagePublished\s*\(/g),
+      (m) => m[1]
+    ).sort();
+    assert.deepEqual(pubSubExports, ["handlePlayRtdnPubSub"]);
     assert.equal(indexSource.includes("firebase-ai"), false);
     assert.equal(indexSource.includes("LEGACY_CLIENT"), false);
   });

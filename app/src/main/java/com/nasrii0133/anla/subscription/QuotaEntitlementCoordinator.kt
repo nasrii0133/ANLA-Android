@@ -340,10 +340,20 @@ class QuotaEntitlementCoordinator(
                         fileHash = fileHash,
                         extractionFeature = extractionFeature
                     )
+                    val snap = serverResult.quotaSnapshot
+                    val (effectiveUsed, effectiveRemaining) = when (snap.plan) {
+                        PlanTier.PRO -> 0 to Int.MAX_VALUE
+                        PlanTier.PLUS -> {
+                            val plusLimit = snap.entitlement.plusMonthlyDocumentLimit.coerceAtLeast(1)
+                            val plusUsed = snap.entitlement.plusCycleUsedDocuments.coerceIn(0, plusLimit)
+                            plusUsed to (plusLimit - plusUsed).coerceAtLeast(0)
+                        }
+                        PlanTier.FREE -> snap.consumedUniqueDocuments to snap.safeRemainingDocuments
+                    }
                     QuotaCommitResult.Consumed(
                         documentHash = serverResult.documentFingerprint,
-                        usedDocuments = serverResult.quotaSnapshot.consumedUniqueDocuments,
-                        remainingDocuments = serverResult.quotaSnapshot.safeRemainingDocuments
+                        usedDocuments = effectiveUsed,
+                        remainingDocuments = effectiveRemaining
                     )
                 }
 
@@ -354,10 +364,20 @@ class QuotaEntitlementCoordinator(
                         fileHash = fileHash,
                         extractionFeature = null
                     )
+                    val snap = serverResult.quotaSnapshot
+                    val (effectiveUsed, effectiveRemaining) = when (snap.plan) {
+                        PlanTier.PRO -> 0 to Int.MAX_VALUE
+                        PlanTier.PLUS -> {
+                            val plusLimit = snap.entitlement.plusMonthlyDocumentLimit.coerceAtLeast(1)
+                            val plusUsed = snap.entitlement.plusCycleUsedDocuments.coerceIn(0, plusLimit)
+                            plusUsed to (plusLimit - plusUsed).coerceAtLeast(0)
+                        }
+                        PlanTier.FREE -> snap.consumedUniqueDocuments to snap.safeRemainingDocuments
+                    }
                     QuotaCommitResult.AlreadyCounted(
                         documentHash = serverResult.documentFingerprint,
-                        usedDocuments = serverResult.quotaSnapshot.consumedUniqueDocuments,
-                        remainingDocuments = serverResult.quotaSnapshot.safeRemainingDocuments
+                        usedDocuments = effectiveUsed,
+                        remainingDocuments = effectiveRemaining
                     )
                 }
 

@@ -1,6 +1,9 @@
-import { applicationDefault } from "firebase-admin/app";
+import { GoogleAuth } from "google-auth-library";
 import * as logger from "firebase-functions/logger";
 import { GatewayError } from "../errors/gatewayErrors";
+
+export const GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE =
+  "https://www.googleapis.com/auth/androidpublisher";
 
 /**
  * Google Play Developer API v3 (`purchases.subscriptionsv2.get`) yanıtının
@@ -103,11 +106,18 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
     accessTokenProvider?: () => Promise<string>;
     fetchImpl?: FetchLike;
   }) {
+    const authClient = options?.accessTokenProvider
+      ? null
+      : new GoogleAuth({
+          scopes: [GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE]
+        });
+
     this.accessTokenProvider =
       options?.accessTokenProvider ??
       (async () => {
-        const tokenObj = await applicationDefault().getAccessToken();
-        const token = tokenObj?.access_token?.trim();
+        const client = await authClient!.getClient();
+        const tokenResp = await client.getAccessToken();
+        const token = tokenResp?.token?.trim();
         if (!token) {
           throw new GatewayError({
             code: "BILLING_PROVIDER_UNCONFIGURED",

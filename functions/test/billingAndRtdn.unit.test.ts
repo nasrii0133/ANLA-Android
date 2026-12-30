@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE,
   GooglePlayDeveloperApiClient,
   GooglePlaySubscriptionV2Result,
   PlaySubscriptionsApiClient,
@@ -644,5 +645,94 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
     assert.equal(scanPro.status, "CONSUMED");
     assert.equal(scanPro.quotaSnapshot.planTier, "PRO");
     assert.equal(scanPro.quotaSnapshot.consumedUniqueDocuments, 5);
+  });
+
+  it("8. Yükseltme (PLUS -> PRO linkedPurchaseToken) eski token RTDN iptalini yoksayar, çapraz hesap bağlamayı reddeder ve androidpublisher kapsamını doğrular", async () => {
+    assert.equal(
+      GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE,
+      "https://www.googleapis.com/auth/androidpublisher"
+    );
+
+    const store = new InMemoryBillingVerificationStore(DEFAULT_COST_GUARD_CONFIG);
+    const eventStore = new InMemoryRtdnEventStore();
+    const oldPlusToken = "tok_old_plus_1234567890abcdef";
+    const newProToken = "tok_new_pro_fedcba0987654321";
+
+    const api = new MockPlaySubscriptionsApiClient(makeSubscriptionV2());
+    const verifySvc = new PurchaseVerificationService(store, api, DEFAULT_COST_GUARD_CONFIG, () => NOW);
+    const rtdn = new PlayRtdnProcessor(store, eventStore, api, () => NOW + 15_000);
+
+    // 1. Önce user_up anla_plus satın alır
+    await verifySvc.verifyGooglePlayPurchase(
+      { uid: "user_up", appCheckVerified: true },
+      {
+        operationId: "bill_up_plus_000001",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PLUS,
+        purchaseToken: oldPlusToken
+      }
+    );
+    assert.equal(store.entitlements.get("user_up")?.tier, "PLUS");
+
+    // 2. Başka bir hesap (user_hijack) user_up'ın eski tokenını linkedPurchaseToken olarak bağlamaya çalışırsa reddedilir
+    api.nextGetResult = makeSubscriptionV2({
+      linkedPurchaseToken: oldPlusToken,
+      lineItems: [
+        {
+          productId: ANLA_PRODUCT_ID_PRO,
+          expiryTimeMs: NOW + 30 * 86_400_000,
+          autoRenewing: true,
+          basePlanId: "pro-monthly"
+        }
+      ]
+    });
+    await assert.rejects(
+      () =>
+        verifySvc.verifyGooglePlayPurchase(
+          { uid: "user_hijack", appCheckVerified: true },
+          {
+            operationId: "bill_up_hijack_0001",
+            packageName: ANLA_ANDROID_PACKAGE_NAME,
+            productId: ANLA_PRODUCT_ID_PRO,
+            purchaseToken: "tok_hijack_pro_1234567890ab"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PURCHASE_TOKEN_OWNERSHIP_CONFLICT"
+    );
+
+    // 3. user_up kendi PLUS aboneliğini PRO'ya yükseltir (linkedPurchaseToken = oldPlusToken)
+    const upgraded = await verifySvc.verifyGooglePlayPurchase(
+      { uid: "user_up", appCheckVerified: true },
+      {
+        operationId: "bill_up_pro_0000001",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PRO,
+        purchaseToken: newProToken
+      }
+    );
+    assert.equal(upgraded.effectivePlan, "PRO");
+    assert.equal(store.entitlements.get("user_up")?.tier, "PRO");
+    assert.equal(
+      store.purchaseTokens.get(sha256BillingHash(oldPlusToken))?.replacedByTokenHash,
+      sha256BillingHash(newProToken)
+    );
+
+    // 4. Google Play eski PLUS tokenı için RTDN CANCELED/EXPIRED gönderirse yeni PRO yetkisi ASLA düşürülmez!
+    const staleOldRtdn = await rtdn.processPubSubMessage({
+      messageId: "pubsub_msg_old_plus_cancel",
+      dataBase64: encodeRtdnPayload({
+        version: "1.0",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        eventTimeMillis: String(NOW + 12_000),
+        subscriptionNotification: {
+          version: "1.0",
+          notificationType: PLAY_RTDN_SUBSCRIPTION_TYPES.EXPIRED,
+          purchaseToken: oldPlusToken,
+          subscriptionId: ANLA_PRODUCT_ID_PLUS
+        }
+      })
+    });
+    assert.equal(staleOldRtdn.outcome, "SUPERSEDED_TOKEN_IGNORED");
+    assert.equal(store.entitlements.get("user_up")?.tier, "PRO");
   });
 });

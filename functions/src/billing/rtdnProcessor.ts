@@ -58,6 +58,7 @@ export type PlayRtdnOutcome =
   | "PROCESSED"
   | "DUPLICATE_IGNORED"
   | "OUT_OF_ORDER_IGNORED"
+  | "SUPERSEDED_TOKEN_IGNORED"
   | "IGNORED_TEST_NOTIFICATION"
   | "UNLINKED_TOKEN_DEFERRED"
   | "REJECTED_INVALID_PAYLOAD";
@@ -320,6 +321,27 @@ export class PlayRtdnProcessor {
         outcome: "UNLINKED_TOKEN_DEFERRED",
         notificationType: subNotif.notificationType,
         tokenHashPrefix
+      };
+    }
+
+    // 2b. Yükseltme/düşürme sonucu yeni tokenla değiştirilmiş eski token olayları yeni planı EZEMEZ!
+    if (owner.replacedByTokenHash && owner.replacedByTokenHash !== tokenHash) {
+      await this.eventStore.recordEventAudit({
+        eventId: cleanMessageId,
+        source: "RTDN",
+        notificationType: subNotif.notificationType,
+        tokenHashPrefix,
+        uid: owner.uid,
+        eventTimeMs: notification.eventTimeMillis,
+        processedAtMs: nowMs,
+        outcome: "SUPERSEDED_TOKEN_IGNORED"
+      });
+      return {
+        messageId: cleanMessageId,
+        outcome: "SUPERSEDED_TOKEN_IGNORED",
+        notificationType: subNotif.notificationType,
+        tokenHashPrefix,
+        effectivePlan: owner.tier
       };
     }
 

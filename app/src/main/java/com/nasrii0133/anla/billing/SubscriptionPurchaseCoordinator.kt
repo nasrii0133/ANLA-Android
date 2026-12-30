@@ -46,7 +46,8 @@ class SubscriptionPurchaseCoordinator(
     private val authUserIdFlow: Flow<String?>,
     private val packageName: String,
     private val scope: CoroutineScope,
-    private val policyEvaluator: QuotaPolicyEvaluator = QuotaPolicyEvaluator()
+    private val policyEvaluator: QuotaPolicyEvaluator = QuotaPolicyEvaluator(),
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val verificationMutex = Mutex()
     private val inFlightTokenHashes = mutableSetOf<String>()
@@ -55,6 +56,7 @@ class SubscriptionPurchaseCoordinator(
 
     private var currentUid: String? = null
     private var hasInitializedUser: Boolean = false
+    private var lastSilentSyncAtMillis: Long = 0L
 
     private val _uiState = MutableStateFlow(BillingUiState())
     val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
@@ -346,6 +348,21 @@ class SubscriptionPurchaseCoordinator(
         }
     }
 
+    /**
+     * Uygulama ön plana geldiğinde veya süreç yeniden başlatıldığında bekleyen/aktif
+     * Google Play satın alımlarını aşırı çağrı üretmeden sessizce eşitler.
+     */
+    fun syncPurchasesIfStale(minIntervalMs: Long = 30_000L) {
+        val uid = currentUid?.trim().orEmpty()
+        if (uid.isEmpty()) return
+        val now = clock()
+        if (now - lastSilentSyncAtMillis < minIntervalMs) return
+        lastSilentSyncAtMillis = now
+        scope.launch {
+            restorePurchases(userInitiated = false)
+        }
+    }
+
     fun clearPurchaseFeedback() {
         _uiState.update {
             it.copy(
@@ -600,6 +617,7 @@ class SubscriptionPurchaseCoordinator(
             }
             activePlayPurchaseTokensByProduct.clear()
         }
+        lastSilentSyncAtMillis = 0L
         _uiState.update {
             it.copy(
                 isRestoringPurchases = false,

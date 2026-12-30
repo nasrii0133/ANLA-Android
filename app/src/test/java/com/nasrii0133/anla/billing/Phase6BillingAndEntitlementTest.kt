@@ -541,4 +541,68 @@ class Phase6BillingAndEntitlementTest {
             }
         }
     }
+
+    @Test
+    fun syncPurchasesIfStale_throttlesForegroundResumeAndResetsOnAccountSwitch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var fakeClock = 100_000L
+            val fakeGateway = FakeBillingClientGateway()
+            fakeGateway.purchasesResult = BillingPurchasesQueryResult.Success(
+                listOf(
+                    BillingPurchaseRecord(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                        purchaseToken = "tok_resume_sync_1234567890ab",
+                        purchaseState = BillingPurchaseState.PURCHASED
+                    )
+                )
+            )
+            val authFlow = MutableStateFlow<String?>("uid_resume_1")
+            var verifyCalls = 0
+            val coordinator = SubscriptionPurchaseCoordinator(
+                billingGateway = fakeGateway,
+                verifyPurchaseOnServer = { req ->
+                    verifyCalls += 1
+                    VerifyGooglePlayPurchaseResult.Verified(
+                        operationId = req.operationId,
+                        effectivePlan = PlanTier.PLUS,
+                        subscriptionStatus = SubscriptionStatus.ACTIVE,
+                        productId = req.productId,
+                        validUntilMillis = 1_702_600_000_000L,
+                        autoRenewing = true,
+                        acknowledgedByServer = true,
+                        reusedExistingVerification = false,
+                        userMessage = "Senkronize edildi.",
+                        quotaSnapshot = serverVerifiedSnapshot(authFlow.value!!, PlanTier.PLUS, SubscriptionStatus.ACTIVE)
+                    )
+                },
+                refreshEntitlementFromServer = {},
+                currentEntitlementProvider = { authFlow.value?.let { UserEntitlement.signedInFree(it) } },
+                authUserIdFlow = authFlow,
+                packageName = "com.nasrii0133.anla",
+                scope = scope,
+                clock = { fakeClock }
+            )
+
+            // İlk resume -> senkronize eder
+            coordinator.syncPurchasesIfStale(minIntervalMs = 30_000L)
+            delay(30)
+            assertEquals(1, verifyCalls)
+
+            // 10 saniye sonra tekrar resume -> throttle edilir
+            fakeClock += 10_000L
+            coordinator.syncPurchasesIfStale(minIntervalMs = 30_000L)
+            delay(20)
+            assertEquals(1, verifyCalls)
+
+            // Hesap değişimi (User 1 -> User 2) -> throttle sıfırlanır, yeni hesap için tekrar senkronize olur
+            authFlow.value = "uid_resume_2"
+            delay(20)
+            coordinator.syncPurchasesIfStale(minIntervalMs = 30_000L)
+            delay(30)
+            assertEquals(2, verifyCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

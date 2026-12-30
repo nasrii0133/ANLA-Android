@@ -160,6 +160,8 @@ export interface PurchaseTokenOwnershipDoc {
   latestOrderIdHash: string | null;
   lastEventTimeMs: number | null;
   currentCycleId: string | null;
+  /** Yükseltme/düşürme (linkedPurchaseToken) sonrası eski tokenın yeni tokenla değiştirildiğini işaretler */
+  replacedByTokenHash?: string | null;
 }
 
 /**

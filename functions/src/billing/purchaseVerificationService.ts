@@ -172,6 +172,7 @@ export interface ApplyVerifiedSubscriptionInput {
   readonly packageName: string;
   readonly productId: string;
   readonly tokenHash: string;
+  readonly linkedTokenHash?: string | null;
   readonly basePlanId: string | null;
   readonly latestOrderIdHash: string | null;
   readonly mapped: MappedPlaySubscriptionEntitlement;
@@ -340,6 +341,18 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
       });
     }
 
+    // 1b. Yükseltme/düşürme (linkedPurchaseToken) çapraz hesap koruması ve eski token işaretleme
+    const linkedOwner = input.linkedTokenHash
+      ? this.purchaseTokens.get(input.linkedTokenHash)
+      : undefined;
+    if (linkedOwner && linkedOwner.uid !== uid) {
+      throw new GatewayError({
+        code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+        userMessage:
+          "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
+      });
+    }
+
     // 2. OperationId idempotency kontrolü
     if (operationId) {
       const existingOp = this.operations.get(operationId);
@@ -441,6 +454,15 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
     };
 
     this.purchaseTokens.set(tokenHash, ownershipDoc);
+    if (input.linkedTokenHash && linkedOwner && linkedOwner.uid === uid && input.linkedTokenHash !== tokenHash) {
+      this.purchaseTokens.set(input.linkedTokenHash, {
+        ...linkedOwner,
+        status: "EXPIRED",
+        autoRenewing: false,
+        replacedByTokenHash: tokenHash,
+        lastVerifiedAtMs: nowMs
+      });
+    }
     this.entitlements.set(uid, updatedEnt);
     this.quotas.set(uid, updatedQuota);
 
@@ -526,14 +548,19 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
   ): Promise<ApplyVerifiedSubscriptionResult> {
     const { uid, operationId, tokenHash, mapped, nowMs } = input;
     const tokenRef = this.db.collection("purchaseTokens").doc(tokenHash);
+    const linkedTokenRef =
+      input.linkedTokenHash && input.linkedTokenHash !== tokenHash
+        ? this.db.collection("purchaseTokens").doc(input.linkedTokenHash)
+        : null;
     const entitlementRef = this.db.collection("userEntitlements").doc(uid);
     const quotaRef = this.db.collection("userQuotas").doc(uid);
     const controlRef = this.db.collection("systemConfig").doc("aiControl");
     const opRef = operationId ? this.db.collection("userOperations").doc(operationId) : null;
 
     const txResult = await this.db.runTransaction(async (tx) => {
-      const [tokenSnap, entSnap, quotaSnap, controlSnap, opSnap] = await Promise.all([
+      const [tokenSnap, linkedTokenSnap, entSnap, quotaSnap, controlSnap, opSnap] = await Promise.all([
         tx.get(tokenRef),
+        linkedTokenRef ? tx.get(linkedTokenRef) : Promise.resolve(null),
         tx.get(entitlementRef),
         tx.get(quotaRef),
         tx.get(controlRef),
@@ -560,6 +587,18 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
             "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
+        });
+      }
+
+      const linkedOwner =
+        linkedTokenSnap && linkedTokenSnap.exists
+          ? (linkedTokenSnap.data() as PurchaseTokenOwnershipDoc)
+          : null;
+      if (linkedOwner && linkedOwner.uid !== uid) {
+        throw new GatewayError({
+          code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
+          userMessage:
+            "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
         });
       }
 
@@ -647,6 +686,14 @@ export class FirestoreBillingVerificationStore implements BillingVerificationSto
       };
 
       tx.set(tokenRef, ownershipDoc);
+      if (linkedTokenRef && linkedOwner && linkedOwner.uid === uid) {
+        tx.update(linkedTokenRef, {
+          status: "EXPIRED",
+          autoRenewing: false,
+          replacedByTokenHash: tokenHash,
+          lastVerifiedAtMs: nowMs
+        });
+      }
       tx.set(entitlementRef, updatedEnt);
       tx.set(quotaRef, updatedQuota);
 
@@ -820,8 +867,11 @@ export class PurchaseVerificationService {
     const latestOrderIdHash = playResult.latestOrderId
       ? sha256BillingHash(playResult.latestOrderId)
       : validated.orderIdHash;
+    const linkedTokenHash = playResult.linkedPurchaseToken
+      ? sha256BillingHash(playResult.linkedPurchaseToken)
+      : null;
 
-    // 3. Atomik Firestore güncellemesi (çapraz hesap kontrolü + idempotency + FREE kota koruması)
+    // 3. Atomik Firestore güncellemesi (çapraz hesap kontrolü + linkedPurchaseToken + idempotency + FREE kota koruması)
     const applied = await this.store.applyVerifiedSubscriptionAtomically({
       uid: validated.uid,
       operationId: validated.operationId,
@@ -829,6 +879,7 @@ export class PurchaseVerificationService {
       packageName: validated.packageName,
       productId: validated.productId,
       tokenHash: validated.tokenHash,
+      linkedTokenHash,
       basePlanId: validated.basePlanId ?? matchingLineItem.basePlanId,
       latestOrderIdHash,
       mapped,
