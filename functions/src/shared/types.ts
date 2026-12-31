@@ -314,9 +314,34 @@ export interface UserOperationDoc {
   actualInputTokens: number | null;
   actualOutputTokens: number | null;
   thinkingTokens: number | null;
+  /** Atomik global token & tahmini maliyet rezervasyonu (rollback / TTL kurtarma için) */
+  reservedTokenBudget?: number;
+  reservedCostUsd?: number;
+  documentGroupId?: string | null;
+  chunkIndex?: number | null;
+  totalChunks?: number | null;
+  inputChars?: number;
   provider: string;
   model: string;
   errorCategory: GatewayErrorCode | null;
+}
+
+/**
+ * Uzun belge çoklu parça manifesti (`userDocumentGroups/{uid}_{groupId}`).
+ * İstemci erişimine tamamen kapalıdır; ham belge metni ASLA saklanmaz.
+ * Parçalar arası sayfa sayısı tutarlılığını, parça sayısını ve toplam kümülatif
+ * karakter bütçesini sunucu tarafında atomik olarak denetler.
+ */
+export interface DocumentGroupManifestDoc {
+  uid: string;
+  groupId: string;
+  effectivePlan: PlanTier;
+  reportedPageCount: number | null;
+  expectedTotalChunks: number;
+  cumulativeContentChars: number;
+  seenChunkIndices: number[];
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface SystemAiControlDoc {
@@ -326,6 +351,8 @@ export interface SystemAiControlDoc {
   maintenanceMode: boolean;
   maxGlobalDailyRequests: number;
   maxGlobalDailyTokens: number;
+  /** Opsiyonel canlı Firestore günlük tahmini maliyet üst sınırı (USD) */
+  maxGlobalDailyCostUsd?: number;
   updatedAtMs: number;
   /**
    * Kontrollü dahili test izolasyonu (GATE 10):
@@ -342,6 +369,12 @@ export interface SystemUsageDailyDoc {
   dayKeyUtc: string;
   totalRequests: number;
   activeReservedRequests?: number;
+  /** Eşzamanlı çoklu kullanıcı/instance yarışlarında global token aşımını önleyen atomik rezervasyon */
+  activeReservedTokens?: number;
+  /** Gerçek usageMetadata üzerinden birikimli tahmini günlük maliyet (USD) */
+  totalEstimatedCostUsd?: number;
+  /** Aktif işlemlerdeki en kötü senaryo tahmini maliyet rezervasyonu (USD) */
+  activeReservedCostUsd?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalThinkingTokens: number;

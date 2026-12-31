@@ -24,6 +24,13 @@ export interface CostGuardConfig {
   readonly freeMaxInputChars: number;
   readonly plusMaxInputChars: number;
   readonly proMaxInputChars: number;
+  /** Plan bazlı toplam belge kümülatif karakter ve parça sınırları (chunk bypass engeli) */
+  readonly freeMaxTotalDocumentChars: number;
+  readonly plusMaxTotalDocumentChars: number;
+  readonly proMaxTotalDocumentChars: number;
+  readonly freeMaxChunks: number;
+  readonly plusMaxChunks: number;
+  readonly proMaxChunks: number;
   readonly freeMaxOutputTokens: number;
   readonly plusMaxOutputTokens: number;
   readonly proMaxOutputTokens: number;
@@ -71,6 +78,12 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   freeMaxInputChars: 20_000,
   plusMaxInputChars: 120_000,
   proMaxInputChars: 220_000,
+  freeMaxTotalDocumentChars: 25_000,
+  plusMaxTotalDocumentChars: 150_000,
+  proMaxTotalDocumentChars: 600_000,
+  freeMaxChunks: 2,
+  plusMaxChunks: 3,
+  proMaxChunks: 6,
   freeMaxOutputTokens: 2_048,
   plusMaxOutputTokens: 4_096,
   proMaxOutputTokens: 8_192,
@@ -135,6 +148,33 @@ export function maxInputCharsForPlan(plan: PlanTier, config: CostGuardConfig): n
     case "FREE":
     default:
       return config.freeMaxInputChars;
+  }
+}
+
+export function maxTotalDocumentCharsForPlan(
+  plan: PlanTier,
+  config: CostGuardConfig
+): number {
+  switch (plan) {
+    case "PRO":
+      return config.proMaxTotalDocumentChars;
+    case "PLUS":
+      return config.plusMaxTotalDocumentChars;
+    case "FREE":
+    default:
+      return config.freeMaxTotalDocumentChars;
+  }
+}
+
+export function maxChunksForPlan(plan: PlanTier, config: CostGuardConfig): number {
+  switch (plan) {
+    case "PRO":
+      return config.proMaxChunks;
+    case "PLUS":
+      return config.plusMaxChunks;
+    case "FREE":
+    default:
+      return config.freeMaxChunks;
   }
 }
 
@@ -281,6 +321,18 @@ export function parseSystemAiControlSafely(
     maxTestDailyRequests = Math.floor(rec.maxTestDailyRequests);
   }
 
+  let maxGlobalDailyCostUsd: number | undefined;
+  if (rec.maxGlobalDailyCostUsd !== undefined) {
+    if (
+      typeof rec.maxGlobalDailyCostUsd !== "number" ||
+      !Number.isFinite(rec.maxGlobalDailyCostUsd) ||
+      rec.maxGlobalDailyCostUsd < 0
+    ) {
+      return createFailClosedAiControlDoc(nowMs);
+    }
+    maxGlobalDailyCostUsd = Number(rec.maxGlobalDailyCostUsd.toFixed(6));
+  }
+
   return {
     aiEnabled: rec.aiEnabled as boolean,
     freeAnalysisEnabled: rec.freeAnalysisEnabled as boolean,
@@ -288,6 +340,7 @@ export function parseSystemAiControlSafely(
     maintenanceMode: rec.maintenanceMode as boolean,
     maxGlobalDailyRequests: Math.floor(rec.maxGlobalDailyRequests as number),
     maxGlobalDailyTokens: Math.floor(rec.maxGlobalDailyTokens as number),
+    ...(maxGlobalDailyCostUsd !== undefined ? { maxGlobalDailyCostUsd } : {}),
     updatedAtMs:
       typeof rec.updatedAtMs === "number" && Number.isFinite(rec.updatedAtMs)
         ? (rec.updatedAtMs as number)

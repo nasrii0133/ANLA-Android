@@ -292,4 +292,67 @@ class DocumentPageLimitsAndLongDocTest {
         assertEquals(PlanTier.PRO, parsedQuota!!.plan)
         assertEquals(100, parsedQuota.maxPagesPerDocument)
     }
+
+    @Test
+    fun pro100PageFixture_preservesAllEightCriticalMarkersAcrossChunksAndBlocksMaxTokensTruncation() = runBlocking {
+        val markerPages = listOf(1, 17, 37, 50, 68, 83, 99, 100)
+        val markersByPage = markerPages.associateWith { p ->
+            "[KRITIK-P${p.toString().padStart(2, '0')}] Özel kritik madde sayfa $p (çğıöşüÇĞİÖŞÜ)."
+        }
+
+        // Yoğun 100 sayfalık sentetik belge (~390K karakter -> çoklu parça + final sentez)
+        val dense100Pages = (1..100).joinToString("\n\n") { page ->
+            val marker = markersByPage[page]?.let { "$it\n" }.orEmpty()
+            "SAYFA $page\n$marker" +
+                "Sözleşme yükümlülükleri, ödeme vadesi ve hukuki şartlar metni (çğıöşüÇĞİÖŞÜ). ".repeat(50)
+        }
+
+        val capturedRequests = mutableListOf<SecureAnalysisRequest>()
+        val fakeDelegate = FakeSecureAnalysisGateway(dailyTokenLimit = 1_500_000, dailyRequestLimit = 100)
+        val recordingGateway = object : SecureAnalysisGateway by fakeDelegate {
+            override suspend fun analyzeDocument(request: SecureAnalysisRequest): SecureAnalysisResult {
+                capturedRequests.add(request)
+                return SecureAnalysisResult.Success(
+                    operationId = request.operationId,
+                    structuredJson = "Parça özeti eksiksiz üretildi: kritik maddeler ve sayfa referansları korundu.",
+                    documentFingerprint = request.clientDocumentHash ?: "f".repeat(64),
+                    provider = "MOCK",
+                    model = "gemini-3.5-flash-lite",
+                    reusedExistingResult = false,
+                    quotaSnapshot = fakeDelegate.getQuotaStatus()
+                )
+            }
+        }
+        val analyzer = GeminiDocumentAnalyzer(gateway = recordingGateway)
+        val outcome = analyzer.analyze(
+            text = dense100Pages,
+            activePlan = PlanTier.PRO,
+            pageCount = 100
+        )
+        assertTrue(outcome is AnalysisOutcome.Success)
+
+        val contentChunkPayload = capturedRequests
+            .filter { it.isFinalSynthesis != true }
+            .joinToString("\n") { it.text }
+
+        // 1, 17, 37, 50, 68, 83, 99, 100. sayfalardaki 8 benzersiz kritik işaretin %100'ü kayıpsız iletilmeli!
+        for ((page, marker) in markersByPage) {
+            assertTrue(
+                "Sayfa $page kritik işareti chunk sınırında kayboldu!",
+                contentChunkPayload.contains(marker)
+            )
+            assertTrue(
+                "SAYFA $page işareti kayboldu!",
+                contentChunkPayload.contains("SAYFA $page")
+            )
+        }
+
+        // MAX_TOKENS kesilmesi asla başarılı analiz gibi gösterilmez!
+        val maxTokensOutcome = com.nasrii0133.anla.analysis.GeminiResponseParser().parseModelText(
+            extractedText = "Yarım kalmış özet metni...",
+            finishReason = "MAX_TOKENS"
+        )
+        assertTrue(maxTokensOutcome is AnalysisOutcome.Failure)
+        assertTrue((maxTokensOutcome as AnalysisOutcome.Failure).message.contains("MAX_TOKENS"))
+    }
 }

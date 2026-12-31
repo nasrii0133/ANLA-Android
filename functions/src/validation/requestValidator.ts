@@ -73,9 +73,11 @@ export interface ValidatedAnalysisRequest {
   readonly requestFingerprint: string;
   readonly totalInputChars: number;
   readonly isIntermediateChunk: boolean;
+  readonly documentGroupId: string | null;
   readonly chunkIndex?: number;
   readonly totalChunks?: number;
   readonly isFinalSynthesis?: boolean;
+  readonly reportedPageCount: number | null;
   readonly pageCount: number | null;
 }
 
@@ -142,15 +144,15 @@ function parseOptionalPageCount(raw: unknown): number | null {
 }
 
 /**
- * PDF metin katmanı veya OCR çıktısındaki `SAYFA N` işaretlerinden sunucu tarafı
- * minimum sayfa sayısını çıkarır; böylece istemci `pageCount` değerini düşürerek
- * veya gizleyerek plan sayfa limitini atlatamaz.
+ * PDF metin katmanı veya OCR çıktısındaki bağımsız satır `SAYFA N` işaretlerinden
+ * sunucu tarafı minimum sayfa sayısını çıkarır; düzyazı içindeki "Sayfa 120'ye bakınız"
+ * ifadelerinden yanlış pozitif üretmez, ancak istemcinin `pageCount` düşürmesini yakalar.
  */
 export function inferMinimumPageCountFromText(text: string): number {
   if (!text) return 0;
   let maxPageNumber = 0;
   let markerCount = 0;
-  const regex = /(?:^|\n)\s*SAYFA\s+(\d{1,5})\b/gi;
+  const regex = /(?:^|\n)[ \t]*SAYFA[ \t]+(\d{1,4})[ \t]*(?=\n|$)/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
     markerCount += 1;
@@ -428,9 +430,11 @@ export function validateAnalysisRequest(
     requestFingerprint,
     totalInputChars,
     isIntermediateChunk,
+    documentGroupId: effectiveGroupFingerprint,
     chunkIndex,
     totalChunks,
     isFinalSynthesis,
+    reportedPageCount,
     pageCount
   };
 }

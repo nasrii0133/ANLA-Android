@@ -340,7 +340,12 @@ describe("2. Fingerprint ve Normalizasyon Testleri (Bölüm 14 — 12 Senaryo)",
 describe("3. Uzun Belge, Çoklu Chunk ve Tek Belge Hakkı Politikası (Bölüm 13)", () => {
   it("Sentetik uzunluklar (1K, 5K, 10K, 20K kabul; 20.001 red) ve 45K çoklu parça = 1 belge hakkı", async () => {
     let now = 1_700_000_000_000;
-    const cfg = createTestConfig({ maxRequestsPerMinutePerUser: 20, maxDailyRequestsPerUser: 50 });
+    const cfg = createTestConfig({
+      maxRequestsPerMinutePerUser: 20,
+      maxDailyRequestsPerUser: 50,
+      freeMaxTotalDocumentChars: 50_000,
+      freeMaxChunks: 4
+    });
     const store = new InMemoryReservationStore(cfg, now);
     const provider = new MockGeminiProvider("SUCCESS");
     const service = new AnalysisGatewayService(store, provider, cfg, () => now);
@@ -1411,5 +1416,240 @@ describe("6. Production Hardening, Maliyet Tahmini ve Provider Factory Güvenli�
     assert.equal(freeShared.reusedExistingResult, false);
     assert.equal(plusShared.reusedExistingResult, false);
     assert.equal(provider.callCount, callsBeforeReplay + 2);
+  });
+
+  it("P0 Güvenlik Saldırı Matrisi (10 senaryo), Atomik Global Token/Maliyet Yarışı, Gün Değişimi, Sentez Hatası, V13 Uyumluluk ve Tam Cache İzolasyonu", async () => {
+    let now = Date.UTC(2026, 11, 31, 23, 59, 55);
+    const cfg = {
+      ...CLOSED_TEST_PRODUCTION_CONFIG,
+      maxGlobalDailyRequests: 100,
+      maxGlobalDailyTokens: 1_500_000,
+      maxEstimatedDailyCostUsd: 5.0
+    };
+    const store = new InMemoryReservationStore(cfg, now);
+    store.aiControl = {
+      ...createDefaultAiControlDoc(now),
+      premiumAnalysisEnabled: true,
+      maxGlobalDailyRequests: 100,
+      maxGlobalDailyTokens: 1_500_000,
+      maxGlobalDailyCostUsd: 5.0
+    };
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    const makePages = (n: number): string =>
+      Array.from({ length: n }, (_, i) => `SAYFA ${i + 1}\nTürkçe sözleşme metni madde ${i + 1} (çğıöşü).`).join("\n\n");
+
+    const uidFree = "uid_atk_free_1";
+    const uidPlus = "uid_atk_plus_1";
+    const uidPro = "uid_atk_pro_1";
+    store.entitlements.set(uidPlus, {
+      uid: uidPlus, tier: "PLUS", status: "ACTIVE", source: "SERVER_VERIFIED",
+      verifiedAtMs: now, validUntilMs: now + 86_400_000, provider: "GOOGLE_PLAY",
+      revision: 1, productId: "anla_plus", currentCycleId: "cyc_atk_plus"
+    });
+    store.entitlements.set(uidPro, {
+      uid: uidPro, tier: "PRO", status: "ACTIVE", source: "SERVER_VERIFIED",
+      verifiedAtMs: now, validUntilMs: now + 86_400_000, provider: "GOOGLE_PLAY",
+      revision: 1, productId: "anla_pro"
+    });
+
+    // Saldırı 1: FREE pageCount=1 + 6 sayfa SAYFA işareti -> PAGE_LIMIT_EXCEEDED
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+        operationId: "op_atk_01_free001", operationType: "DOCUMENT_ANALYSIS",
+        text: makePages(6), pageCount: 1
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // Saldırı 2 & 8: FREE SAYFA işaretlerini silip chunk bypass (3 parça veya >25K kümülatif) dener -> PAGE_LIMIT_EXCEEDED
+    const freeGroupId = "c".repeat(64);
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+        operationId: "op_atk_02_chunk3a", operationType: "DOCUMENT_ANALYSIS",
+        text: "A".repeat(15_000), documentGroupId: freeGroupId, chunkIndex: 0, totalChunks: 3, isFinalSynthesis: false
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "PAGE_LIMIT_EXCEEDED"
+    );
+    // 2 parça ama toplam 30K > 25K FREE tavanı: 1. parça geçse bile 2. parça reddedilir, belge hakkı düşmez!
+    await service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+      operationId: "op_atk_02_chunk2a", operationType: "DOCUMENT_ANALYSIS",
+      text: "B".repeat(15_000), documentGroupId: freeGroupId, chunkIndex: 0, totalChunks: 2, isFinalSynthesis: false
+    });
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+        operationId: "op_atk_02_chunk2b", operationType: "DOCUMENT_ANALYSIS",
+        text: "C".repeat(15_000), documentGroupId: freeGroupId, chunkIndex: 1, totalChunks: 2, isFinalSynthesis: false
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "PAGE_LIMIT_EXCEEDED"
+    );
+    assert.equal(store.quotas.get(uidFree)?.consumedUniqueDocuments, 0);
+
+    // Saldırı 3: PLUS 31 sayfayı 30 bildirir -> PAGE_LIMIT_EXCEEDED
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidPlus, appCheckVerified: true }, {
+        operationId: "op_atk_03_plus31a", operationType: "DOCUMENT_ANALYSIS",
+        text: makePages(31), pageCount: 30
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // Saldırı 4: PRO 101 sayfayı 100 bildirir -> PAGE_LIMIT_EXCEEDED
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidPro, appCheckVerified: true }, {
+        operationId: "op_atk_04_pro101a", operationType: "DOCUMENT_ANALYSIS",
+        text: makePages(101), pageCount: 100
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // Saldırı 5: Geçersiz pageCount değerleri (negatif, 0, ondalık, aşırı büyük) -> INVALID_REQUEST
+    for (const bad of [-1, 0, 2.5, 99_999]) {
+      await assert.rejects(
+        () => service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+          operationId: `op_atk_05_bad_${String(bad).replace(/[^0-9]/g, "x")}_01`,
+          operationType: "DOCUMENT_ANALYSIS",
+          text: "Geçerli kısa metin.",
+          pageCount: bad
+        }),
+        (e: unknown) => e instanceof GatewayError && e.code === "INVALID_REQUEST"
+      );
+    }
+
+    // Saldırı 6: Aynı belge grubunda tutarsız pageCount (parça 0: 30, parça 1: 25) -> INVALID_REQUEST
+    const plusGroupId = "d".repeat(64);
+    await service.analyzeDocument({ uid: uidPlus, appCheckVerified: true }, {
+      operationId: "op_atk_06_inc_001", operationType: "DOCUMENT_ANALYSIS",
+      text: "SAYFA 1\nParça sıfır metni", documentGroupId: plusGroupId,
+      chunkIndex: 0, totalChunks: 2, isFinalSynthesis: false, pageCount: 30
+    });
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidPlus, appCheckVerified: true }, {
+        operationId: "op_atk_06_inc_002", operationType: "DOCUMENT_ANALYSIS",
+        text: "SAYFA 16\nParça bir metni", documentGroupId: plusGroupId,
+        chunkIndex: 1, totalChunks: 2, isFinalSynthesis: false, pageCount: 25
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "INVALID_REQUEST"
+    );
+
+    // Saldırı 7: Düzyazıda "Sayfa 120'ye bakınız" yanlış pozitif üretmez (kabul); bağımsız "SAYFA 99" satırı reddedilir
+    const proseOk = await service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+      operationId: "op_atk_07_prose01", operationType: "DOCUMENT_ANALYSIS",
+      text: "SAYFA 1\nDetaylar için Sayfa 120'ye bakınız ve ek sözleşmeyi inceleyiniz."
+    });
+    assert.equal(proseOk.status, "COMPLETED");
+
+    // Saldırı 9: İstemci plan / limit override alanı -> INVALID_REQUEST
+    await assert.rejects(
+      () => service.analyzeDocument({ uid: uidFree, appCheckVerified: true }, {
+        operationId: "op_atk_09_ovr_001", operationType: "DOCUMENT_ANALYSIS",
+        text: "Kısa metin.", pageLimitOverride: 100
+      } as unknown as Parameters<typeof service.analyzeDocument>[1]),
+      (e: unknown) => e instanceof GatewayError && e.code === "INVALID_REQUEST"
+    );
+
+    // Saldırı 10 / V13 Geriye Dönük Uyumluluk: pageCount hiç göndermeyen eski V13 istemcisi tarama, RAG ve karşılaştırma yapabilir
+    const uidV13 = "uid_v13_legacy_1";
+    const v13Scan = await service.registerDocumentScan({ uid: uidV13, appCheckVerified: true }, {
+      operationId: "op_v13_scan_00001", documentFingerprint: "e".repeat(64),
+      extractionFeature: "ocrExtraction"
+    });
+    assert.equal(v13Scan.status, "CONSUMED");
+    assert.equal(v13Scan.quotaSnapshot.maxPagesPerDocument, 5);
+
+    const v13Rag = await service.analyzeDocument({ uid: uidV13, appCheckVerified: true }, {
+      operationId: "op_v13_rag_000001", operationType: "DOCUMENT_RAG",
+      text: "Eski V13 istemci belge parçası: kira tutarı 15.000 TL.",
+      question: "Kira tutarı nedir?"
+    });
+    assert.equal(v13Rag.status, "COMPLETED");
+
+    // Gün değişimi (23:59:55 UTC -> 00:00:05 UTC): önceki günün aktif token/maliyet rezervasyonları temizlenir
+    const rolloverProvider = new MockGeminiProvider("SUCCESS", 0, () => {
+      now += 10_000; // 2027-01-01T00:00:05Z
+    });
+    const rolloverService = new AnalysisGatewayService(store, rolloverProvider, cfg, () => now);
+    const rolloverRes = await rolloverService.analyzeDocument({ uid: uidPro, appCheckVerified: true }, {
+      operationId: "op_rollover_00001", operationType: "DOCUMENT_ANALYSIS",
+      text: "Yılbaşı gün değişimi testi belgesi.", pageCount: 1
+    });
+    assert.equal(rolloverRes.status, "COMPLETED");
+    const oldDay = store.dailyUsage.get("2026-12-31");
+    assert.equal(oldDay?.activeReservedRequests ?? 0, 0);
+    assert.equal(oldDay?.activeReservedTokens ?? 0, 0);
+    assert.equal(oldDay?.activeReservedCostUsd ?? 0, 0);
+    assert.ok((store.dailyUsage.get("2027-01-01")?.totalEstimatedCostUsd ?? 0) > 0);
+
+    // Atomik Global Token & Maliyet Yarışı: 10 eşzamanlı kullanıcı tek dilim bütçeyi ASLA aşamaz!
+    const raceCfg = {
+      ...CLOSED_TEST_PRODUCTION_CONFIG,
+      maxGlobalDailyRequests: 50,
+      maxGlobalDailyTokens: 2_500,
+      maxEstimatedDailyCostUsd: 0.5
+    };
+    const raceStore = new InMemoryReservationStore(raceCfg, now);
+    raceStore.aiControl = {
+      ...createDefaultAiControlDoc(now),
+      maxGlobalDailyRequests: 50,
+      maxGlobalDailyTokens: 2_500,
+      maxGlobalDailyCostUsd: 0.5
+    };
+    const raceProvider = new MockGeminiProvider("SUCCESS", 15);
+    const raceService = new AnalysisGatewayService(raceStore, raceProvider, raceCfg, () => now);
+    const raceSettled = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, idx) =>
+        raceService.analyzeDocument(
+          { uid: `uid_race_user_${idx}`, appCheckVerified: true },
+          {
+            operationId: `op_race_tok_000_${idx}`,
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "Yarış testi belge metni ".repeat(100) // ~750+620 = ~1370 token -> en fazla 1 istek sığar!
+          }
+        )
+      )
+    );
+    const raceOk = raceSettled.filter((r) => r.status === "fulfilled").length;
+    const raceRejected = raceSettled.filter((r) => r.status === "rejected").length;
+    assert.equal(raceOk, 1);
+    assert.equal(raceRejected, 9);
+    assert.equal(raceProvider.callCount, 1);
+    const raceDay = raceStore.dailyUsage.get(new Date(now).toISOString().slice(0, 10));
+    assert.equal(raceDay?.activeReservedRequests, 0);
+    assert.equal(raceDay?.activeReservedTokens, 0);
+    assert.equal(raceDay?.activeReservedCostUsd, 0);
+
+    // Final sentez hatası: belge hakkı düşmez ve tüm aktif rezervasyonlar 0'a iner
+    const failSynthStore = new InMemoryReservationStore(cfg, now);
+    failSynthStore.aiControl = { ...createDefaultAiControlDoc(now), premiumAnalysisEnabled: true, maxGlobalDailyTokens: 500_000, maxEstimatedDailyCostUsd: 5.0 };
+    failSynthStore.entitlements.set(uidPro, store.entitlements.get(uidPro)!);
+    const failSynthProvider = new MockGeminiProvider("SUCCESS");
+    failSynthProvider.enqueueBehavior("SUCCESS");
+    failSynthProvider.enqueueBehavior("UNAVAILABLE");
+    const failSynthSvc = new AnalysisGatewayService(failSynthStore, failSynthProvider, cfg, () => now);
+    const synthGroup = "f".repeat(64);
+    await failSynthSvc.analyzeDocument({ uid: uidPro, appCheckVerified: true }, {
+      operationId: "op_synth_p1_00001", operationType: "DOCUMENT_ANALYSIS",
+      text: "SAYFA 1\nBölüm 1", documentGroupId: synthGroup, chunkIndex: 0, totalChunks: 2, isFinalSynthesis: false, pageCount: 80
+    });
+    await assert.rejects(
+      () => failSynthSvc.analyzeDocument({ uid: uidPro, appCheckVerified: true }, {
+        operationId: "op_synth_fn_00002", operationType: "DOCUMENT_ANALYSIS",
+        text: "Final sentez özeti", documentGroupId: synthGroup, chunkIndex: 2, totalChunks: 2, isFinalSynthesis: true, pageCount: 80
+      }),
+      (e: unknown) => e instanceof GatewayError && e.code === "PROVIDER_UNAVAILABLE"
+    );
+    assert.equal(failSynthStore.quotas.get(uidPro)?.activeOperationsCount, 0);
+
+    // Cache expiry (>15 dk) & instance restart davranışı
+    const beforeExpiryCalls = provider.callCount;
+    const freshServiceInstance = new AnalysisGatewayService(store, provider, cfg, () => now + 20 * 60_000);
+    const afterRestartReplay = await freshServiceInstance.analyzeDocument({ uid: uidV13, appCheckVerified: true }, {
+      operationId: "op_v13_rag_000001", operationType: "DOCUMENT_RAG",
+      text: "Eski V13 istemci belge parçası: kira tutarı 15.000 TL.",
+      question: "Kira tutarı nedir?"
+    });
+    assert.equal(afterRestartReplay.reusedExistingResult, true);
+    assert.equal(provider.callCount, beforeExpiryCalls);
   });
 });

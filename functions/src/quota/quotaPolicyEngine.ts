@@ -1,13 +1,17 @@
 import {
   CostGuardConfig,
+  estimateOperationCostUsd,
   isServerVerifiedTestUid,
+  maxChunksForPlan,
   maxInputCharsForPlan,
   maxOutputTokensForPlan,
-  maxPagesForPlan
+  maxPagesForPlan,
+  maxTotalDocumentCharsForPlan
 } from "../config/costGuardConfig";
 import { utcDayKey, utcMonthKey } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import {
+  DocumentGroupManifestDoc,
   PlanTier,
   SystemAiControlDoc,
   SystemUsageDailyDoc,
@@ -35,6 +39,91 @@ export interface QuotaPolicyEvaluation {
   readonly willConsumeUniqueDocumentSlot: boolean;
   readonly maxPagesPerDocument: number;
   readonly maxOutputTokens: number;
+  readonly reservedTokenBudget: number;
+  readonly reservedCostUsd: number;
+}
+
+export function assertChunkGroupPolicy(params: {
+  readonly effectivePlan: PlanTier;
+  readonly config: CostGuardConfig;
+  readonly existingGroup: DocumentGroupManifestDoc | undefined;
+  readonly reportedPageCount: number | null;
+  readonly totalChunks: number | undefined;
+  readonly chunkIndex: number | undefined;
+  readonly isFinalSynthesis: boolean | undefined;
+  readonly inputChars: number;
+}): { readonly nextCumulativeChars: number; readonly nextSeenIndices: number[] } {
+  const {
+    effectivePlan,
+    config,
+    existingGroup,
+    reportedPageCount,
+    totalChunks,
+    chunkIndex,
+    isFinalSynthesis,
+    inputChars
+  } = params;
+
+  const planMaxChunks = maxChunksForPlan(effectivePlan, config);
+  const effectiveTotalChunks = totalChunks ?? 1;
+  if (effectiveTotalChunks > planMaxChunks) {
+    throw new GatewayError({
+      code: "PAGE_LIMIT_EXCEEDED",
+      userMessage: `Aktif planınızda bir belge en fazla ${planMaxChunks} parçaya bölünebilir (istenen: ${effectiveTotalChunks}).`,
+      retryable: false
+    });
+  }
+
+  if (existingGroup) {
+    if (existingGroup.expectedTotalChunks !== effectiveTotalChunks) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "Aynı belge grubundaki parça sayısı önceki parçalarla uyuşmuyor."
+      });
+    }
+    if (
+      existingGroup.reportedPageCount !== null &&
+      reportedPageCount !== null &&
+      existingGroup.reportedPageCount !== reportedPageCount
+    ) {
+      throw new GatewayError({
+        code: "INVALID_REQUEST",
+        userMessage: "Aynı belge parçaları arasında tutarsız sayfa sayısı bildirildi."
+      });
+    }
+    if (
+      chunkIndex !== undefined &&
+      !isFinalSynthesis &&
+      existingGroup.seenChunkIndices.includes(chunkIndex)
+    ) {
+      throw new GatewayError({
+        code: "IDEMPOTENCY_CONFLICT",
+        userMessage: "Bu belge parçası daha önce işlendi."
+      });
+    }
+  }
+
+  const prevChars = existingGroup?.cumulativeContentChars ?? 0;
+  const addedChars = isFinalSynthesis ? 0 : Math.max(0, inputChars);
+  const nextCumulativeChars = prevChars + addedChars;
+  const planMaxTotalChars = maxTotalDocumentCharsForPlan(effectivePlan, config);
+  if (!isFinalSynthesis && nextCumulativeChars > planMaxTotalChars) {
+    throw new GatewayError({
+      code: "PAGE_LIMIT_EXCEEDED",
+      userMessage: `Belgenin toplam metin hacmi aktif plan sınırını (${planMaxTotalChars} karakter) aşıyor.`,
+      retryable: false
+    });
+  }
+
+  const seenSet = new Set<number>(existingGroup?.seenChunkIndices ?? []);
+  if (chunkIndex !== undefined && !isFinalSynthesis) {
+    seenSet.add(chunkIndex);
+  }
+
+  return {
+    nextCumulativeChars,
+    nextSeenIndices: Array.from(seenSet).sort((a, b) => a - b)
+  };
 }
 
 export function assertPlanPageLimit(
@@ -229,14 +318,41 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
+  const planMaxOutputTokens = maxOutputTokensForPlan(effectivePlan, config);
+  const reservedTokenBudget = input.estimatedInputTokens;
+  const reservedCostUsd = estimateOperationCostUsd({
+    model: config.economicModel,
+    inputTokens: input.estimatedInputTokens,
+    outputTokens: Math.min(planMaxOutputTokens, 2_048)
+  });
+
+  const inFlightGlobalTokens = Math.max(0, globalUsage.activeReservedTokens ?? 0);
   const effectiveGlobalTokenLimit = Math.min(
     aiControl.maxGlobalDailyTokens,
     config.maxGlobalDailyTokens
   );
-  if (globalUsage.totalTokens + input.estimatedInputTokens > effectiveGlobalTokenLimit) {
+  if (globalUsage.totalTokens + inFlightGlobalTokens + reservedTokenBudget > effectiveGlobalTokenLimit) {
     throw new GatewayError({
       code: "GLOBAL_LIMIT_EXCEEDED",
       userMessage: "Sistem günlük yapay zekâ token bütçesine ulaştı. Lütfen daha sonra tekrar deneyin.",
+      retryable: true,
+      retryAfterSeconds: 3600
+    });
+  }
+
+  const effectiveDailyCostLimitUsd =
+    aiControl.maxGlobalDailyCostUsd !== undefined && aiControl.maxGlobalDailyCostUsd >= 0
+      ? Math.min(aiControl.maxGlobalDailyCostUsd, config.maxEstimatedDailyCostUsd)
+      : config.maxEstimatedDailyCostUsd;
+  const currentTotalCostUsd = Math.max(0, globalUsage.totalEstimatedCostUsd ?? 0);
+  const inFlightCostUsd = Math.max(0, globalUsage.activeReservedCostUsd ?? 0);
+  if (
+    effectiveDailyCostLimitUsd > 0 &&
+    currentTotalCostUsd + inFlightCostUsd + reservedCostUsd > effectiveDailyCostLimitUsd
+  ) {
+    throw new GatewayError({
+      code: "GLOBAL_LIMIT_EXCEEDED",
+      userMessage: "Sistem günlük yapay zekâ maliyet koruma eşiğine ulaştı. Lütfen daha sonra tekrar deneyin.",
       retryable: true,
       retryAfterSeconds: 3600
     });
@@ -347,6 +463,8 @@ export function evaluateServerQuotaPolicy(
     effectivePlan,
     willConsumeUniqueDocumentSlot,
     maxPagesPerDocument,
-    maxOutputTokens: maxOutputTokensForPlan(effectivePlan, config)
+    maxOutputTokens: planMaxOutputTokens,
+    reservedTokenBudget,
+    reservedCostUsd
   };
 }
