@@ -61,10 +61,14 @@ object GatewayMigrationAdapter {
             PlanTier.FREE
         }
 
-        val resolvedStatus = if (resolvedPlan.isPaidTier) {
-            remoteEnt.status
-        } else {
-            SubscriptionStatus.NONE
+        val resolvedStatus = when {
+            resolvedPlan.isPaidTier -> remoteEnt.status
+            resolvedSource == EntitlementSource.SERVER_VERIFIED &&
+                (remoteEnt.status == SubscriptionStatus.EXPIRED ||
+                    remoteEnt.status == SubscriptionStatus.REVOKED ||
+                    remoteEnt.status == SubscriptionStatus.ON_HOLD ||
+                    remoteEnt.status == SubscriptionStatus.PAUSED) -> remoteEnt.status
+            else -> SubscriptionStatus.NONE
         }
 
         return UserEntitlement(

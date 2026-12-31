@@ -23,8 +23,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.nasrii0133.anla.analysis.AnalysisSource
 import com.nasrii0133.anla.analysis.DifficultTerm
 import com.nasrii0133.anla.auth.AuthUser
+import com.nasrii0133.anla.billing.BillingErrorCategory
 import com.nasrii0133.anla.billing.BillingOfferInfo
 import com.nasrii0133.anla.billing.BillingProductInfo
+import com.nasrii0133.anla.billing.BillingPurchaseFlowState
 import com.nasrii0133.anla.billing.BillingUiState
 import com.nasrii0133.anla.compare.CompareDocumentSlot
 import com.nasrii0133.anla.compare.DocumentComparisonResult
@@ -107,7 +109,9 @@ class UiModernizationScreenshotTest {
         DOCUMENTS,
         PROFILE,
         MEMBERSHIP,
+        MEMBERSHIP_PLUS,
         MEMBERSHIP_PRO,
+        MEMBERSHIP_VERIFY_ERROR,
         GUEST_HOME,
         SETTINGS,
         QUOTA_EXHAUSTED
@@ -543,11 +547,12 @@ class UiModernizationScreenshotTest {
                             onBack = {}
                         )
 
-                        DemoScreen.MEMBERSHIP_PRO -> PremiumPlanScreen(
+                        DemoScreen.MEMBERSHIP_PLUS -> PremiumPlanScreen(
                             quotaState = demoQuota,
                             entitlementState = EntitlementQuotaUiState(
                                 isLoading = false,
                                 activePlan = PlanTier.PLUS,
+                                subscriptionStatus = com.nasrii0133.anla.subscription.SubscriptionStatus.ACTIVE,
                                 entitlementSource = EntitlementSource.SERVER_VERIFIED,
                                 isGuest = false,
                                 totalDocuments = 100,
@@ -555,7 +560,54 @@ class UiModernizationScreenshotTest {
                                 remainingDocuments = 88,
                                 hasVerifiedQuota = true
                             ),
-                            billingState = demoBillingState,
+                            billingState = demoBillingState.copy(
+                                activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS
+                            ),
+                            isSignedIn = true,
+                            onBack = {}
+                        )
+
+                        DemoScreen.MEMBERSHIP_PRO -> PremiumPlanScreen(
+                            quotaState = demoQuota,
+                            entitlementState = EntitlementQuotaUiState(
+                                isLoading = false,
+                                activePlan = PlanTier.PRO,
+                                subscriptionStatus = com.nasrii0133.anla.subscription.SubscriptionStatus.ACTIVE,
+                                entitlementSource = EntitlementSource.SERVER_VERIFIED,
+                                isGuest = false,
+                                totalDocuments = Int.MAX_VALUE,
+                                usedDocuments = 0,
+                                remainingDocuments = Int.MAX_VALUE,
+                                hasVerifiedQuota = true
+                            ),
+                            billingState = demoBillingState.copy(
+                                activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PRO
+                            ),
+                            isSignedIn = true,
+                            onBack = {}
+                        )
+
+                        DemoScreen.MEMBERSHIP_VERIFY_ERROR -> PremiumPlanScreen(
+                            quotaState = DocumentQuotaState(isLoaded = true),
+                            entitlementState = EntitlementQuotaUiState(
+                                isLoading = false,
+                                activePlan = PlanTier.FREE,
+                                entitlementSource = EntitlementSource.SERVER_VERIFIED,
+                                isGuest = false,
+                                totalDocuments = 5,
+                                usedDocuments = 0,
+                                remainingDocuments = 5,
+                                hasVerifiedQuota = true
+                            ),
+                            billingState = demoBillingState.copy(
+                                activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                                purchaseFlowState = BillingPurchaseFlowState.Error(
+                                    category = BillingErrorCategory.PROVIDER_UNCONFIGURED,
+                                    message = "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin.",
+                                    retryable = true,
+                                    offerRestoreAction = true
+                                )
+                            ),
                             isSignedIn = true,
                             onBack = {}
                         )
@@ -663,7 +715,9 @@ class UiModernizationScreenshotTest {
         // Core screens — Light & Dark
         capture(DemoScreen.LOGIN, false, "login_light")
         capture(DemoScreen.LOGIN, true, "login_dark")
+        capture(DemoScreen.LOGIN, false, "login_font15_light", scale = 1.5f)
         capture(DemoScreen.REGISTER, false, "register_light")
+        capture(DemoScreen.REGISTER, true, "register_dark")
         capture(DemoScreen.HOME, false, "home_light")
         capture(DemoScreen.HOME, true, "home_dark")
         capture(DemoScreen.HOME, false, "home_font15_light", scale = 1.5f)
@@ -684,8 +738,11 @@ class UiModernizationScreenshotTest {
         capture(DemoScreen.PROFILE, true, "profile_dark")
         capture(DemoScreen.MEMBERSHIP, false, "membership_light")
         capture(DemoScreen.MEMBERSHIP, true, "membership_dark")
+        capture(DemoScreen.MEMBERSHIP_PLUS, false, "membership_plus_light")
         capture(DemoScreen.MEMBERSHIP_PRO, false, "membership_pro_light")
         capture(DemoScreen.MEMBERSHIP_PRO, true, "membership_pro_dark")
+        capture(DemoScreen.MEMBERSHIP_VERIFY_ERROR, true, "membership_verify_error_dark")
+        capture(DemoScreen.MEMBERSHIP_VERIFY_ERROR, true, "membership_verify_error_scrolled_dark", scrollDown = true)
         capture(DemoScreen.GUEST_HOME, false, "guest_home_light")
         capture(DemoScreen.MEMBERSHIP, false, "membership_font15_light", scale = 1.5f)
         capture(DemoScreen.SETTINGS, false, "settings_light")

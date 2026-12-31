@@ -170,10 +170,21 @@ object EntitlementQuotaUiStateMapper {
                             EntitlementSource.UNKNOWN -> EntitlementSource.UNKNOWN
                             EntitlementSource.LOCAL_FREE -> EntitlementSource.LOCAL_FREE
                         }
+                        val preservedTerminalStatus = if (
+                            entitlement.source == EntitlementSource.SERVER_VERIFIED &&
+                            (entitlement.subscriptionStatus == SubscriptionStatus.EXPIRED ||
+                                entitlement.subscriptionStatus == SubscriptionStatus.REVOKED ||
+                                entitlement.subscriptionStatus == SubscriptionStatus.ON_HOLD ||
+                                entitlement.subscriptionStatus == SubscriptionStatus.PAUSED)
+                        ) {
+                            entitlement.subscriptionStatus
+                        } else {
+                            SubscriptionStatus.NONE
+                        }
                         EntitlementQuotaUiState(
                             isLoading = false,
                             activePlan = PlanTier.FREE,
-                            subscriptionStatus = SubscriptionStatus.NONE,
+                            subscriptionStatus = preservedTerminalStatus,
                             entitlementSource = resolvedSource,
                             isGuest = entitlement.isGuest,
                             totalDocuments = maxFree,

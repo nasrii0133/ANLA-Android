@@ -1,6 +1,7 @@
 package com.nasrii0133.anla.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,13 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.MarkEmailUnread
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -680,7 +682,7 @@ fun AuthForgotPasswordScreen(
 }
 
 @Composable
-private fun AuthGoogleButton(
+internal fun AuthGoogleButton(
     isLoading: Boolean,
     onClick: () -> Unit
 ) {
@@ -704,19 +706,18 @@ private fun AuthGoogleButton(
     ) {
         if (isLoading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
                 color = colorScheme.primary,
                 strokeWidth = 2.dp
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(12.dp))
         } else {
-            Icon(
-                imageVector = Icons.Outlined.VerifiedUser,
+            Image(
+                painter = painterResource(id = R.drawable.ic_google_g_logo),
                 contentDescription = null,
-                tint = colorScheme.primary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(12.dp))
         }
         Text(
             text = stringResource(R.string.auth_google_continue),
@@ -766,6 +767,7 @@ private fun AuthScaffold(
             .fillMaxSize()
             .imePadding(),
         containerColor = colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             AnlaTopBar(
                 title = title,
@@ -778,13 +780,12 @@ private fun AuthScaffold(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = AnlaSpacing.Lg, vertical = AnlaSpacing.Lg),
             verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Md)
         ) {
             content()
-            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+            Spacer(modifier = Modifier.height(AnlaSpacing.Lg))
         }
     }
 }

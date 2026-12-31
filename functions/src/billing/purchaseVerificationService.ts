@@ -403,7 +403,7 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
         throw new GatewayError({
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
-            "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
+            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         });
       }
       restoredFromDeletedUid = existingOwner.uid;
@@ -427,7 +427,7 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
         throw new GatewayError({
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
-            "Değiştirilen önceki Google Play aboneliği başka bir ANLA hesabına bağlıdır."
+            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         });
       }
     }
@@ -972,13 +972,14 @@ export class PurchaseVerificationService {
       });
       if (!canProceedToSafeRestore) {
         logger.warn("Purchase token ownership conflict blocked", {
+          diagnosticCategory: "ACCOUNT_MISMATCH",
           tokenHashPrefix: validated.tokenHash.slice(0, 12),
           productId: validated.productId
         });
         throw new GatewayError({
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
-            "Bu Google Play satın alma kaydı başka bir ANLA hesabına bağlıdır. Yetki aktarımı engellendi."
+            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         });
       }
     }
@@ -1005,9 +1006,15 @@ export class PurchaseVerificationService {
       (item) => item.productId === validated.productId
     );
     if (!matchingLineItem) {
+      logger.warn("Google Play subscription product mismatch", {
+        diagnosticCategory: "PRODUCT_MISMATCH",
+        tokenHashPrefix: validated.tokenHash.slice(0, 12),
+        productId: validated.productId,
+        returnedLineItemCount: playResult.lineItems.length
+      });
       throw new GatewayError({
         code: "BILLING_VERIFICATION_FAILED",
-        userMessage: "Google Play abonelik kaydı seçilen ürün kimliğiyle eşleşmiyor."
+        userMessage: "Google Play abonelik kaydı seçilen plan ile eşleşmiyor."
       });
     }
 
@@ -1016,6 +1023,25 @@ export class PurchaseVerificationService {
       expectedProductId: validated.productId,
       nowMs
     });
+
+    if (
+      mapped.verificationStatus === "PENDING" ||
+      mapped.verificationStatus === "EXPIRED" ||
+      mapped.verificationStatus === "REVOKED"
+    ) {
+      const statusCategory =
+        mapped.verificationStatus === "PENDING"
+          ? "PURCHASE_PENDING"
+          : mapped.verificationStatus === "EXPIRED"
+            ? "SUBSCRIPTION_EXPIRED"
+            : "SUBSCRIPTION_REVOKED";
+      logger.info("Google Play subscription non-active state mapped", {
+        diagnosticCategory: statusCategory,
+        tokenHashPrefix: validated.tokenHash.slice(0, 12),
+        productId: validated.productId,
+        verificationStatus: mapped.verificationStatus
+      });
+    }
 
     const latestOrderIdHash = playResult.latestOrderId
       ? sha256BillingHash(playResult.latestOrderId)
@@ -1049,19 +1075,35 @@ export class PurchaseVerificationService {
       !applied.alreadyAcknowledgedByServer &&
       mapped.effectivePlan !== "FREE"
     ) {
-      const ackRes = await this.playApiClient.acknowledgeSubscription({
-        packageName: validated.packageName,
-        subscriptionId: validated.productId,
-        purchaseToken: validated.purchaseToken,
-        timeoutMs: this.playApiTimeoutMs
-      });
-      if (ackRes.acknowledged) {
-        acknowledgedByServer = true;
-        await this.store.markTokenAcknowledged({
-          uid: validated.uid,
-          tokenHash: validated.tokenHash,
-          nowMs: this.clock()
+      try {
+        const ackRes = await this.playApiClient.acknowledgeSubscription({
+          packageName: validated.packageName,
+          subscriptionId: validated.productId,
+          purchaseToken: validated.purchaseToken,
+          timeoutMs: this.playApiTimeoutMs
         });
+        if (ackRes.acknowledged) {
+          acknowledgedByServer = true;
+          await this.store.markTokenAcknowledged({
+            uid: validated.uid,
+            tokenHash: validated.tokenHash,
+            nowMs: this.clock()
+          });
+        } else {
+          logger.warn("Google Play subscription acknowledge returned false", {
+            diagnosticCategory: "PURCHASE_UNACKNOWLEDGED",
+            tokenHashPrefix: validated.tokenHash.slice(0, 12),
+            productId: validated.productId
+          });
+        }
+      } catch (ackErr) {
+        logger.warn("Google Play subscription acknowledge failed", {
+          diagnosticCategory: "PURCHASE_UNACKNOWLEDGED",
+          tokenHashPrefix: validated.tokenHash.slice(0, 12),
+          productId: validated.productId,
+          code: ackErr instanceof GatewayError ? ackErr.code : "UNKNOWN"
+        });
+        throw ackErr;
       }
     }
 

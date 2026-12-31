@@ -1,8 +1,102 @@
 package com.nasrii0133.anla.billing
 
+import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.subscription.SubscriptionCatalog
 import com.nasrii0133.anla.subscription.SubscriptionStatus
+
+/**
+ * Premium ekranı için tutarlı ve sunucu-yetkili abonelik görüntüleme durumu.
+ *
+ * Kritik kural: Google Play üzerinde aktif/bekleyen bir abonelik tespit edilmişken
+ * ve sunucu doğrulaması sürüyor veya geçici olarak başarısız olmuşken kullanıcıya
+ * kesin bir "Mevcut Plan: Ücretsiz" durumu GÖSTERİLMEZ.
+ */
+enum class PremiumPlanDisplayState {
+    FREE,
+    PLUS_ACTIVE,
+    PRO_ACTIVE,
+    PURCHASE_PENDING,
+    VERIFICATION_PENDING,
+    VERIFICATION_FAILED,
+    SUBSCRIPTION_EXPIRED,
+    ACCOUNT_MISMATCH,
+    BILLING_UNAVAILABLE
+}
+
+/**
+ * Sunucu yetkili [EntitlementQuotaUiState] ile anlık Google Play [BillingUiState]
+ * durumlarını çelişkisiz tek bir UI durumuna indirger.
+ */
+fun resolvePremiumPlanDisplayState(
+    entitlementState: EntitlementQuotaUiState,
+    billingState: BillingUiState
+): PremiumPlanDisplayState {
+    val flow = billingState.purchaseFlowState
+    val hasDetectedPlaySubscription = billingState.detectedPlayTier != null
+
+    if (flow is BillingPurchaseFlowState.Error && flow.category == BillingErrorCategory.OWNERSHIP_CONFLICT) {
+        return PremiumPlanDisplayState.ACCOUNT_MISMATCH
+    }
+    if (flow is BillingPurchaseFlowState.PendingPayment) {
+        return PremiumPlanDisplayState.PURCHASE_PENDING
+    }
+    if (flow is BillingPurchaseFlowState.VerifyingWithServer ||
+        (billingState.isRestoringPurchases && hasDetectedPlaySubscription)
+    ) {
+        return PremiumPlanDisplayState.VERIFICATION_PENDING
+    }
+
+    // Sunucu tarafından doğrulanmış aktif ücretli planlar (transient hata oluşsa bile korunur)
+    if (entitlementState.activePlan == PlanTier.PRO &&
+        (entitlementState.subscriptionStatus == SubscriptionStatus.ACTIVE ||
+            entitlementState.subscriptionStatus == SubscriptionStatus.GRACE_PERIOD ||
+            entitlementState.subscriptionStatus == SubscriptionStatus.CANCELLED)
+    ) {
+        return PremiumPlanDisplayState.PRO_ACTIVE
+    }
+    if (entitlementState.activePlan == PlanTier.PLUS &&
+        (entitlementState.subscriptionStatus == SubscriptionStatus.ACTIVE ||
+            entitlementState.subscriptionStatus == SubscriptionStatus.GRACE_PERIOD ||
+            entitlementState.subscriptionStatus == SubscriptionStatus.CANCELLED)
+    ) {
+        return PremiumPlanDisplayState.PLUS_ACTIVE
+    }
+
+    // Google Play üzerinde aktif abonelik biliniyor ancak sunucu henüz FREE görünüyorsa
+    // kesinlikle "Ücretsiz" yerine dürüst doğrulama/hata durumu gösterilir.
+    if (hasDetectedPlaySubscription) {
+        return if (flow is BillingPurchaseFlowState.Error) {
+            PremiumPlanDisplayState.VERIFICATION_FAILED
+        } else {
+            PremiumPlanDisplayState.VERIFICATION_PENDING
+        }
+    }
+
+    if (flow is BillingPurchaseFlowState.Error &&
+        (flow.category == BillingErrorCategory.BILLING_UNAVAILABLE ||
+            billingState.connectionState == BillingConnectionState.UNAVAILABLE)
+    ) {
+        return PremiumPlanDisplayState.BILLING_UNAVAILABLE
+    }
+    if (flow is BillingPurchaseFlowState.Error &&
+        (flow.category == BillingErrorCategory.PROVIDER_UNCONFIGURED ||
+            flow.category == BillingErrorCategory.VERIFICATION_FAILED ||
+            flow.category == BillingErrorCategory.NETWORK_OFFLINE)
+    ) {
+        return PremiumPlanDisplayState.VERIFICATION_FAILED
+    }
+    if (billingState.connectionState == BillingConnectionState.UNAVAILABLE) {
+        return PremiumPlanDisplayState.BILLING_UNAVAILABLE
+    }
+    if (entitlementState.subscriptionStatus == SubscriptionStatus.EXPIRED ||
+        entitlementState.subscriptionStatus == SubscriptionStatus.REVOKED ||
+        entitlementState.subscriptionStatus == SubscriptionStatus.ON_HOLD
+    ) {
+        return PremiumPlanDisplayState.SUBSCRIPTION_EXPIRED
+    }
+    return PremiumPlanDisplayState.FREE
+}
 
 /**
  * FAZ 6 — Google Play Billing istemci bağlantı yaşam döngüsü durumları.
@@ -184,10 +278,14 @@ data class BillingUiState(
     val productsUnavailableReason: String? = null,
     val purchaseFlowState: BillingPurchaseFlowState = BillingPurchaseFlowState.Idle,
     val lastRestoreMessage: String? = null,
-    val activePlayProductId: String? = null
+    val activePlayProductId: String? = null,
+    val detectedPlayPurchaseAcknowledged: Boolean? = null
 ) {
     val hasStoreCatalog: Boolean
         get() = products.isNotEmpty()
+
+    val detectedPlayTier: PlanTier?
+        get() = SubscriptionCatalog.tierForProductId(activePlayProductId)
 
     val isBusy: Boolean
         get() = isLoadingProducts ||

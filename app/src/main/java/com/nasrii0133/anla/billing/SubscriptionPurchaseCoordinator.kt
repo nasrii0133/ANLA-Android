@@ -57,6 +57,8 @@ class SubscriptionPurchaseCoordinator(
     private var currentUid: String? = null
     private var hasInitializedUser: Boolean = false
     private var lastSilentSyncAtMillis: Long = 0L
+    @Volatile
+    private var isPurchaseStartInFlight: Boolean = false
 
     private val _uiState = MutableStateFlow(BillingUiState())
     val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
@@ -146,6 +148,25 @@ class SubscriptionPurchaseCoordinator(
      * durumlarını güvenli biçimde yönetir.
      */
     suspend fun startSubscriptionPurchase(
+        activity: Activity,
+        targetTier: PlanTier
+    ): BillingPurchaseFlowState {
+        // Çift tıklama / eşzamanlı başlatma koruması (launchBillingFlow döndükten sonra kilitli kalmaz)
+        if (isPurchaseStartInFlight ||
+            _uiState.value.purchaseFlowState is BillingPurchaseFlowState.VerifyingWithServer ||
+            _uiState.value.isRestoringPurchases
+        ) {
+            return _uiState.value.purchaseFlowState
+        }
+        isPurchaseStartInFlight = true
+        return try {
+            startSubscriptionPurchaseInternal(activity, targetTier)
+        } finally {
+            isPurchaseStartInFlight = false
+        }
+    }
+
+    private suspend fun startSubscriptionPurchaseInternal(
         activity: Activity,
         targetTier: PlanTier
     ): BillingPurchaseFlowState {
@@ -681,12 +702,20 @@ class SubscriptionPurchaseCoordinator(
                     val offerRestore = mappedCategory == BillingErrorCategory.PROVIDER_UNCONFIGURED ||
                         mappedCategory == BillingErrorCategory.NETWORK_OFFLINE ||
                         mappedCategory == BillingErrorCategory.VERIFICATION_FAILED
+                    val safeUserMessage = when (mappedCategory) {
+                        BillingErrorCategory.OWNERSHIP_CONFLICT ->
+                            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
+                        BillingErrorCategory.PROVIDER_UNCONFIGURED ->
+                            "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin."
+                        else -> sanitizeBillingErrorMessage(result.error.userMessage)
+                    }
                     _uiState.update {
                         it.copy(
                             purchaseFlowState = BillingPurchaseFlowState.Error(
                                 category = mappedCategory,
-                                message = result.error.userMessage,
+                                message = safeUserMessage,
                                 retryable = result.error.retryable ||
+                                    mappedCategory == BillingErrorCategory.PROVIDER_UNCONFIGURED ||
                                     mappedCategory == BillingErrorCategory.NETWORK_OFFLINE,
                                 offerRestoreAction = offerRestore
                             )
@@ -729,19 +758,46 @@ class SubscriptionPurchaseCoordinator(
                 isRestoringPurchases = false,
                 purchaseFlowState = BillingPurchaseFlowState.Idle,
                 lastRestoreMessage = null,
-                activePlayProductId = null
+                activePlayProductId = null,
+                detectedPlayPurchaseAcknowledged = null
             )
         }
     }
 
     private fun cacheActivePlayPurchases(purchases: List<BillingPurchaseRecord>) {
         activePlayPurchasesByProduct.clear()
-        purchases.filter {
+        val validPurchases = purchases.filter {
             (it.purchaseState == BillingPurchaseState.PURCHASED ||
                 it.purchaseState == BillingPurchaseState.PENDING) &&
                 SubscriptionCatalog.tierForProductId(it.productId) != null
-        }.forEach { purchase ->
+        }
+        validPurchases.forEach { purchase ->
             activePlayPurchasesByProduct[purchase.productId] = purchase
+        }
+        val highestDetected = validPurchases
+            .sortedByDescending { if (it.productId == SubscriptionCatalog.PRODUCT_ID_PRO) 2 else 1 }
+            .firstOrNull()
+        _uiState.update {
+            it.copy(
+                activePlayProductId = highestDetected?.productId,
+                detectedPlayPurchaseAcknowledged = highestDetected?.isAcknowledged
+            )
+        }
+    }
+
+    private fun sanitizeBillingErrorMessage(raw: String): String {
+        val clean = raw.trim()
+        val lower = clean.lowercase()
+        val leaksInfra = lower.contains("sunucu doğrulama yetkisi") ||
+            lower.contains("erişim yetkisi") ||
+            lower.contains("doğrulama izni") ||
+            lower.contains("androidpublisher") ||
+            lower.contains("http 401") ||
+            lower.contains("http 403")
+        return if (clean.isEmpty() || leaksInfra) {
+            "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin."
+        } else {
+            clean
         }
     }
 

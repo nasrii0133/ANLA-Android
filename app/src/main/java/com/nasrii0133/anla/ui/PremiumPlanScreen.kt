@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -61,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import com.nasrii0133.anla.R
 import com.nasrii0133.anla.billing.BillingPurchaseFlowState
 import com.nasrii0133.anla.billing.BillingUiState
+import com.nasrii0133.anla.billing.PremiumPlanDisplayState
+import com.nasrii0133.anla.billing.resolvePremiumPlanDisplayState
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.PlanTier
@@ -117,17 +121,51 @@ fun PremiumPlanScreen(
     }
     val selectedTier = if (selectedTierName == PlanTier.PRO.name) PlanTier.PRO else PlanTier.PLUS
 
-    val isProPlan = entitlementState.activePlan == PlanTier.PRO
+    val displayState = resolvePremiumPlanDisplayState(
+        entitlementState = entitlementState,
+        billingState = billingState
+    )
+    val detectedPlayTier = billingState.detectedPlayTier
+    val isReconcilingPlayPurchase =
+        displayState == PremiumPlanDisplayState.VERIFICATION_PENDING ||
+            displayState == PremiumPlanDisplayState.VERIFICATION_FAILED ||
+            displayState == PremiumPlanDisplayState.PURCHASE_PENDING ||
+            displayState == PremiumPlanDisplayState.ACCOUNT_MISMATCH
+
+    val isProPlan = displayState == PremiumPlanDisplayState.PRO_ACTIVE
     val maxDocs = entitlementState.totalDocuments.coerceAtLeast(1)
     val usedCount = entitlementState.usedDocuments.coerceIn(0, maxDocs)
     val remainingCount = entitlementState.remainingDocuments.coerceIn(0, maxDocs)
     val progress = if (isProPlan) 1f else entitlementState.progressFraction
-    val activePlanLabel = when (entitlementState.activePlan) {
-        PlanTier.FREE -> "Ücretsiz"
-        PlanTier.PLUS -> "ANLA Plus"
-        PlanTier.PRO -> "ANLA Pro"
+    val activePlanLabel = when (displayState) {
+        PremiumPlanDisplayState.FREE,
+        PremiumPlanDisplayState.SUBSCRIPTION_EXPIRED,
+        PremiumPlanDisplayState.BILLING_UNAVAILABLE -> "Ücretsiz"
+        PremiumPlanDisplayState.PLUS_ACTIVE -> "ANLA Plus"
+        PremiumPlanDisplayState.PRO_ACTIVE -> "ANLA Pro"
+        PremiumPlanDisplayState.PURCHASE_PENDING -> "Ödeme Bekleniyor"
+        PremiumPlanDisplayState.VERIFICATION_PENDING -> "Doğrulanıyor"
+        PremiumPlanDisplayState.VERIFICATION_FAILED ->
+            if (detectedPlayTier != null) "Doğrulama Bekleniyor" else "Ücretsiz"
+        PremiumPlanDisplayState.ACCOUNT_MISMATCH -> "Hesap Uyuşmazlığı"
     }
-    val statusBadge = subscriptionStatusLabel(entitlementState.subscriptionStatus)
+    val statusBadge = when (displayState) {
+        PremiumPlanDisplayState.VERIFICATION_PENDING ->
+            if (detectedPlayTier != null) {
+                "Google Play (${if (detectedPlayTier == PlanTier.PRO) "ANLA Pro" else "ANLA Plus"}) doğrulanıyor"
+            } else {
+                "Google Play aboneliği doğrulanıyor"
+            }
+        PremiumPlanDisplayState.VERIFICATION_FAILED ->
+            if (detectedPlayTier != null) {
+                "Mevcut Google Play aboneliği (${if (detectedPlayTier == PlanTier.PRO) "ANLA Pro" else "ANLA Plus"}) bulundu"
+            } else {
+                subscriptionStatusLabel(entitlementState.subscriptionStatus)
+            }
+        PremiumPlanDisplayState.PURCHASE_PENDING -> "Google Play ödeme onayı bekleniyor"
+        PremiumPlanDisplayState.ACCOUNT_MISMATCH -> "Farklı ANLA hesabına bağlı olabilir"
+        else -> subscriptionStatusLabel(entitlementState.subscriptionStatus)
+    }
 
     val plusRawPrice = billingState.priceLabelFor(PlanTier.PLUS).removeSuffix("/ay").trim()
     val proRawPrice = billingState.priceLabelFor(PlanTier.PRO).removeSuffix("/ay").trim()
@@ -142,31 +180,37 @@ fun PremiumPlanScreen(
         !isSignedIn && selectedTier == PlanTier.PLUS -> "Giriş Yap ve Plus'a Geç"
         !isSignedIn && selectedTier == PlanTier.PRO -> "Giriş Yap ve Pro'ya Geç"
         !selectedIsLive -> "Google Play'de Henüz Aktif Değil"
-        selectedTier == PlanTier.PRO && entitlementState.activePlan == PlanTier.PLUS -> "Pro'ya Yükselt"
+        selectedTier == PlanTier.PRO &&
+            (entitlementState.activePlan == PlanTier.PLUS || detectedPlayTier == PlanTier.PLUS) -> "Pro'ya Yükselt"
         selectedTier == PlanTier.PRO -> "Pro'ya geç"
-        entitlementState.activePlan == PlanTier.PRO -> "Plus Planına Geç"
+        entitlementState.activePlan == PlanTier.PRO || detectedPlayTier == PlanTier.PRO -> "Plus Planına Geç"
         else -> "Plus'a geç"
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-        ) {
-            // 1. Zümrüt Hero Başlık (Referans tasarım uyarlaması)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ext.heroBackground)
-                    .statusBarsPadding()
-                    .padding(start = AnlaSpacing.Md, end = AnlaSpacing.Lg, top = AnlaSpacing.Sm, bottom = AnlaSpacing.Xl)
+    val scrollState = rememberScrollState()
+    val showCollapsedTopBarTitle = scrollState.value > 140
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        containerColor = colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            // Sabitlenen zümrüt üst çubuk: kaydırma sırasında içeriğin Android durum çubuğuyla
+            // (saat, pil, bildirim simgeleri) çakışmasını kesin olarak önler.
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = ext.heroBackground
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = AnlaSpacing.Sm, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier
@@ -180,41 +224,63 @@ fun PremiumPlanScreen(
                             tint = ext.onHeroBackground
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(AnlaSpacing.Xs))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = AnlaSpacing.Sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.premium_hero_title),
-                                style = MaterialTheme.typography.displaySmall,
-                                color = ext.onHeroBackground,
-                                modifier = Modifier.semantics { heading() }
-                            )
-                            Text(
-                                text = stringResource(R.string.premium_hero_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ext.heroMuted,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(AnlaSpacing.Md))
-
-                        AnlaHeroDocumentIllustration(
-                            modifier = Modifier.size(112.dp)
+                    if (showCollapsedTopBarTitle) {
+                        Spacer(modifier = Modifier.width(AnlaSpacing.Xs))
+                        Text(
+                            text = stringResource(R.string.premium_hero_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.onHeroBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(scrollState)
+        ) {
+            // 1. Zümrüt Hero Başlık (Sabit üst çubukla kesintisiz bütünleşik)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ext.heroBackground)
+                    .padding(start = AnlaSpacing.Lg, end = AnlaSpacing.Lg, top = AnlaSpacing.Sm, bottom = AnlaSpacing.Xl)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.premium_hero_title),
+                            style = MaterialTheme.typography.displaySmall,
+                            color = ext.onHeroBackground,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Text(
+                            text = stringResource(R.string.premium_hero_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.heroMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(AnlaSpacing.Md))
+
+                    AnlaHeroDocumentIllustration(
+                        modifier = Modifier.size(104.dp)
+                    )
                 }
             }
 
@@ -252,12 +318,20 @@ fun PremiumPlanScreen(
                         Spacer(modifier = Modifier.width(AnlaSpacing.Sm))
                         AnlaStatusBadge(
                             text = when {
+                                displayState == PremiumPlanDisplayState.VERIFICATION_PENDING -> "Doğrulanıyor…"
+                                displayState == PremiumPlanDisplayState.PURCHASE_PENDING -> "Beklemede"
+                                displayState == PremiumPlanDisplayState.ACCOUNT_MISMATCH -> "Farklı Hesap"
+                                displayState == PremiumPlanDisplayState.VERIFICATION_FAILED && detectedPlayTier != null -> "Doğrulanamadı"
                                 entitlementState.isLoading -> "Yükleniyor…"
                                 !entitlementState.hasVerifiedQuota -> "Doğrulanamadı"
                                 isProPlan -> "Sınırsız"
                                 else -> "$usedCount / $maxDocs belge"
                             },
                             tone = when {
+                                displayState == PremiumPlanDisplayState.VERIFICATION_PENDING -> AnlaBadgeTone.BRAND
+                                displayState == PremiumPlanDisplayState.PURCHASE_PENDING -> AnlaBadgeTone.WARNING
+                                displayState == PremiumPlanDisplayState.VERIFICATION_FAILED && detectedPlayTier != null -> AnlaBadgeTone.WARNING
+                                displayState == PremiumPlanDisplayState.ACCOUNT_MISMATCH -> AnlaBadgeTone.ERROR
                                 !entitlementState.hasVerifiedQuota -> AnlaBadgeTone.ERROR
                                 isProPlan -> AnlaBadgeTone.PRO
                                 else -> AnlaBadgeTone.BRAND
@@ -267,7 +341,7 @@ fun PremiumPlanScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    if (entitlementState.isLoading) {
+                    if (entitlementState.isLoading || displayState == PremiumPlanDisplayState.VERIFICATION_PENDING) {
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -284,7 +358,7 @@ fun PremiumPlanScreen(
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(AnlaRadius.Pill)),
-                            color = if (!isProPlan && entitlementState.isQuotaExhausted) {
+                            color = if (!isProPlan && entitlementState.isQuotaExhausted && !isReconcilingPlayPurchase) {
                                 colorScheme.error
                             } else {
                                 colorScheme.primary
@@ -298,6 +372,16 @@ fun PremiumPlanScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = when {
+                            displayState == PremiumPlanDisplayState.VERIFICATION_PENDING && detectedPlayTier != null ->
+                                "Mevcut Google Play aboneliğiniz bulundu. Plan bilgileriniz güncelleniyor."
+                            displayState == PremiumPlanDisplayState.VERIFICATION_PENDING ->
+                                "Google Play aboneliğiniz doğrulanıyor."
+                            displayState == PremiumPlanDisplayState.PURCHASE_PENDING ->
+                                "Ödemeniz Google Play tarafından onay bekliyor. Onaylandığında planınız otomatik güncellenecektir."
+                            displayState == PremiumPlanDisplayState.ACCOUNT_MISMATCH ->
+                                "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
+                            displayState == PremiumPlanDisplayState.VERIFICATION_FAILED && detectedPlayTier != null ->
+                                "Mevcut Google Play aboneliğiniz algılandı ancak şu anda doğrulanamadı. Lütfen 'Satın Alımları Geri Yükle' ile tekrar deneyin."
                             entitlementState.isLoading -> "Kullanım hakkınız kontrol ediliyor…"
                             !entitlementState.hasVerifiedQuota -> "Kota sunucudan doğrulanamadı."
                             isProPlan -> "Sayısal belge sınırı yok • Teknik adil kullanım koşulları geçerlidir."
@@ -365,6 +449,7 @@ fun PremiumPlanScreen(
                     isProTier = false,
                     badgeText = when {
                         entitlementState.activePlan == PlanTier.PLUS -> "Mevcut Planınız"
+                        detectedPlayTier == PlanTier.PLUS -> "Google Play'de Mevcut • Doğrulanıyor"
                         else -> "Dengeli Seçim"
                     },
                     onSelect = { selectedTierName = PlanTier.PLUS.name }
@@ -384,6 +469,7 @@ fun PremiumPlanScreen(
                     isProTier = true,
                     badgeText = when {
                         entitlementState.activePlan == PlanTier.PRO -> "Mevcut Planınız"
+                        detectedPlayTier == PlanTier.PRO -> "Google Play'de Mevcut • Doğrulanıyor"
                         else -> "En Kapsamlı • Yoğun Kullanım"
                     },
                     onSelect = { selectedTierName = PlanTier.PRO.name }
@@ -538,7 +624,7 @@ fun PremiumPlanScreen(
                     leadingIcon = Icons.Outlined.Settings
                 )
 
-                Spacer(modifier = Modifier.height(AnlaSpacing.Md))
+                Spacer(modifier = Modifier.height(AnlaSpacing.Xl))
             }
         }
     }
@@ -694,7 +780,7 @@ private fun BillingFlowStatusBanner(
         is BillingPurchaseFlowState.Launching,
         is BillingPurchaseFlowState.VerifyingWithServer -> {
             val label = if (purchaseFlowState is BillingPurchaseFlowState.VerifyingWithServer) {
-                "Satın alma sunucu üzerinden doğrulanıyor…"
+                "Google Play aboneliğiniz doğrulanıyor."
             } else {
                 "Google Play ödeme ekranı başlatılıyor…"
             }

@@ -733,4 +733,142 @@ class Phase6BillingAndEntitlementTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun premiumPlanDisplayState_neverShowsFreeWhenPlaySubscriptionDetectedAndVerificationPendingOrFailed() {
+        val freeEntitlement = EntitlementQuotaUiStateMapper.map(
+            entitlementLoadState = EntitlementLoadState.Ready(UserEntitlement.signedInFree("uid_reconcile")),
+            quotaState = DocumentQuotaState(isLoaded = true)
+        )
+
+        // 1. Hiç Play aboneliği yok -> FREE
+        assertEquals(
+            PremiumPlanDisplayState.FREE,
+            resolvePremiumPlanDisplayState(freeEntitlement, BillingUiState())
+        )
+
+        // 2. Google Play'de anla_plus algılandı ve sunucu doğrulaması sürüyor -> VERIFICATION_PENDING (ASLA FREE değil!)
+        assertEquals(
+            PremiumPlanDisplayState.VERIFICATION_PENDING,
+            resolvePremiumPlanDisplayState(
+                freeEntitlement,
+                BillingUiState(
+                    activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                    purchaseFlowState = BillingPurchaseFlowState.VerifyingWithServer(SubscriptionCatalog.PRODUCT_ID_PLUS)
+                )
+            )
+        )
+
+        // 3. Google Play'de anla_plus algılandı ancak doğrulama hata verdi -> VERIFICATION_FAILED (ASLA FREE değil!)
+        assertEquals(
+            PremiumPlanDisplayState.VERIFICATION_FAILED,
+            resolvePremiumPlanDisplayState(
+                freeEntitlement,
+                BillingUiState(
+                    activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                    purchaseFlowState = BillingPurchaseFlowState.Error(
+                        category = BillingErrorCategory.PROVIDER_UNCONFIGURED,
+                        message = "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin.",
+                        retryable = true,
+                        offerRestoreAction = true
+                    )
+                )
+            )
+        )
+
+        // 4. Farklı ANLA hesabına bağlı abonelik -> ACCOUNT_MISMATCH
+        assertEquals(
+            PremiumPlanDisplayState.ACCOUNT_MISMATCH,
+            resolvePremiumPlanDisplayState(
+                freeEntitlement,
+                BillingUiState(
+                    activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                    purchaseFlowState = BillingPurchaseFlowState.Error(
+                        category = BillingErrorCategory.OWNERSHIP_CONFLICT,
+                        message = "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
+                    )
+                )
+            )
+        )
+
+        // 5. Pending ödeme -> PURCHASE_PENDING
+        assertEquals(
+            PremiumPlanDisplayState.PURCHASE_PENDING,
+            resolvePremiumPlanDisplayState(
+                freeEntitlement,
+                BillingUiState(
+                    activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                    purchaseFlowState = BillingPurchaseFlowState.PendingPayment(
+                        productId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+                        message = "Ödeme onayı bekleniyor."
+                    )
+                )
+            )
+        )
+
+        // 6. Sunucu doğrulamalı PLUS ve PRO aktif durumları
+        val plusUi = EntitlementQuotaUiStateMapper.map(
+            entitlementLoadState = EntitlementLoadState.Ready(
+                GatewayMigrationAdapter.toUserEntitlement(
+                    serverVerifiedSnapshot("uid_plus", PlanTier.PLUS, SubscriptionStatus.ACTIVE)
+                )
+            ),
+            quotaState = DocumentQuotaState(isLoaded = true)
+        )
+        assertEquals(
+            PremiumPlanDisplayState.PLUS_ACTIVE,
+            resolvePremiumPlanDisplayState(plusUi, BillingUiState(activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS))
+        )
+
+        val proUi = EntitlementQuotaUiStateMapper.map(
+            entitlementLoadState = EntitlementLoadState.Ready(
+                GatewayMigrationAdapter.toUserEntitlement(
+                    serverVerifiedSnapshot("uid_pro", PlanTier.PRO, SubscriptionStatus.ACTIVE)
+                )
+            ),
+            quotaState = DocumentQuotaState(isLoaded = true)
+        )
+        assertEquals(
+            PremiumPlanDisplayState.PRO_ACTIVE,
+            resolvePremiumPlanDisplayState(proUi, BillingUiState(activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PRO))
+        )
+
+        // 7. Süresi dolmuş abonelik -> SUBSCRIPTION_EXPIRED
+        val expiredUi = EntitlementQuotaUiStateMapper.map(
+            entitlementLoadState = EntitlementLoadState.Ready(
+                GatewayMigrationAdapter.toUserEntitlement(
+                    serverVerifiedSnapshot("uid_exp", PlanTier.PLUS, SubscriptionStatus.EXPIRED)
+                )
+            ),
+            quotaState = DocumentQuotaState(isLoaded = true)
+        )
+        assertEquals(
+            PremiumPlanDisplayState.SUBSCRIPTION_EXPIRED,
+            resolvePremiumPlanDisplayState(expiredUi, BillingUiState())
+        )
+
+        // 8. Billing kullanılamıyor -> BILLING_UNAVAILABLE
+        assertEquals(
+            PremiumPlanDisplayState.BILLING_UNAVAILABLE,
+            resolvePremiumPlanDisplayState(
+                freeEntitlement,
+                BillingUiState(connectionState = BillingConnectionState.UNAVAILABLE)
+            )
+        )
+    }
+
+    @Test
+    fun billingErrorSanitization_hidesRawInfrastructureAuthJargonFromEndUsers() {
+        val sanitized = FirebaseFunctionsErrorMapper.mapStructuredError(
+            functionsCodeName = "FAILED_PRECONDITION",
+            rawMessage = "Google Play sunucu doğrulama yetkisi doğrulanamadı.",
+            details = mapOf("gatewayCode" to "BILLING_PROVIDER_UNCONFIGURED", "retryable" to true)
+        )
+        assertEquals(GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED, sanitized.category)
+        assertFalse(sanitized.userMessage.contains("sunucu doğrulama yetkisi"))
+        assertEquals(
+            "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin.",
+            sanitized.userMessage
+        )
+    }
 }

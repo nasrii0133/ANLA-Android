@@ -191,4 +191,28 @@ class DesignSystemAndModernizationUnitTest {
         assertTrue("Splash icon ic_launcher_foreground olmalı", splashTheme.contains("@drawable/ic_launcher_foreground"))
         assertTrue("MIUI/HyperOS Force Dark koruması korunmalı", splashTheme.contains("android:forceDarkAllowed\">false"))
     }
+
+    @Test
+    fun officialGoogleSignInLogoAndPremiumSystemBarInsets_areProperlyConfigured() {
+        val root = locateRepoRoot()
+        val googleLogo = File(root, "app/src/main/res/drawable/ic_google_g_logo.xml")
+        assertTrue("res/drawable/ic_google_g_logo.xml mevcut olmalı", googleLogo.exists())
+        val logoXml = googleLogo.readText()
+        assertTrue("Google Blue #4285F4 içermeli", logoXml.contains("#4285F4", ignoreCase = true))
+        assertTrue("Google Green #34A853 içermeli", logoXml.contains("#34A853", ignoreCase = true))
+        assertTrue("Google Yellow #FBBC05 içermeli", logoXml.contains("#FBBC05", ignoreCase = true))
+        assertTrue("Google Red #EA4335 içermeli", logoXml.contains("#EA4335", ignoreCase = true))
+
+        val authScreens = File(root, "app/src/main/java/com/nasrii0133/anla/ui/AuthScreens.kt").readText()
+        assertTrue("AuthScreens resmi ic_google_g_logo kullanmalı", authScreens.contains("R.drawable.ic_google_g_logo"))
+        assertFalse("AuthScreens Google butonunda kalkan ikonu (VerifiedUser) kullanmamalı", authScreens.contains("VerifiedUser"))
+
+        val profileScreen = File(root, "app/src/main/java/com/nasrii0133/anla/ui/screens/profile/ProfileScreen.kt").readText()
+        assertTrue("ProfileScreen ortak AuthGoogleButton kullanmalı", profileScreen.contains("AuthGoogleButton("))
+
+        val premiumScreen = File(root, "app/src/main/java/com/nasrii0133/anla/ui/PremiumPlanScreen.kt").readText()
+        assertTrue("PremiumPlanScreen Scaffold ile sistem çubuğu çakışmasını önlemeli", premiumScreen.contains("Scaffold("))
+        assertTrue("PremiumPlanScreen WindowInsets.safeDrawing kullanmalı", premiumScreen.contains("WindowInsets.safeDrawing"))
+        assertTrue("PremiumPlanScreen resolvePremiumPlanDisplayState kullanmalı", premiumScreen.contains("resolvePremiumPlanDisplayState("))
+    }
 }

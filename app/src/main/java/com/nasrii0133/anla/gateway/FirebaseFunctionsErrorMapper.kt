@@ -211,11 +211,11 @@ object FirebaseFunctionsErrorMapper {
         GatewayErrorCategory.OPERATION_IN_PROGRESS ->
             "Bu analiz isteği zaten işleniyor. Lütfen tamamlanmasını bekle."
         GatewayErrorCategory.PURCHASE_TOKEN_OWNERSHIP_CONFLICT ->
-            "Bu Google Play aboneliği başka bir ANLA hesabına bağlı görünüyor. Lütfen doğru hesapla giriş yapın."
+            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         GatewayErrorCategory.BILLING_VERIFICATION_FAILED ->
-            "Google Play satın alma doğrulaması tamamlanamadı. Lütfen daha sonra tekrar deneyin."
+            "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin."
         GatewayErrorCategory.BILLING_PROVIDER_UNCONFIGURED ->
-            "Abonelik sunucu doğrulama servisi henüz etkinleştirilmemiştir."
+            "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin."
         GatewayErrorCategory.PROVIDER_UNAVAILABLE ->
             "Sunucu geçici olarak yanıt veremiyor. Lütfen biraz sonra tekrar dene."
         GatewayErrorCategory.TIMEOUT ->
@@ -243,7 +243,11 @@ object FirebaseFunctionsErrorMapper {
             "node_modules",
             "gserviceaccount",
             "bearer ",
-            "aiza"
+            "aiza",
+            "sunucu doğrulama yetkisi",
+            "sunucu erişim yetkisi",
+            "sunucu abonelik doğrulama izni",
+            "androidpublisher"
         )
         if (clean.length > 220 || unsafeMarkers.any { lower.contains(it) }) {
             return null

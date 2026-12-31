@@ -60,6 +60,30 @@ export interface PlaySubscriptionsApiClient {
   }): Promise<{ acknowledged: boolean }>;
 }
 
+export type PlayApiDiagnosticCategory =
+  | "PLAY_API_UNAUTHENTICATED"
+  | "PLAY_API_PERMISSION_DENIED"
+  | "PURCHASE_NOT_FOUND"
+  | "INVALID_PLAY_REQUEST"
+  | "OPERATION_CONFLICT"
+  | "RATE_LIMITED"
+  | "TRANSIENT_PLAY_ERROR"
+  | "CONFIGURATION_MISMATCH";
+
+export interface PlayApiDiagnosticEvent {
+  readonly operation: "GET_SUBSCRIPTION_V2" | "ACKNOWLEDGE_SUBSCRIPTION";
+  readonly diagnosticCategory: PlayApiDiagnosticCategory;
+  readonly httpStatus: number | null;
+  readonly method: "GET" | "POST";
+  readonly upstreamStatus: string;
+  readonly upstreamReason: string;
+  readonly upstreamDomain: string;
+  readonly durationMs: number;
+}
+
+export const USER_FACING_BILLING_VERIFY_TEMP_ERROR =
+  "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin.";
+
 /**
  * Fail-closed varsayılan istemci: Google Play Developer API doğrulama yetkisi
  * açıkça etkinleştirilmediğinde hiçbir dış ağ çağrısı yapmaz ve sahte onay üretmez.
@@ -69,18 +93,36 @@ export class UnconfiguredPlaySubscriptionsApiClient implements PlaySubscriptions
   public readonly isConfigured = false;
 
   async getSubscriptionV2(): Promise<GooglePlaySubscriptionV2Result> {
+    logger.warn("GooglePlayDeveloperApi upstream error", {
+      operation: "GET_SUBSCRIPTION_V2",
+      diagnosticCategory: "CONFIGURATION_MISMATCH" as PlayApiDiagnosticCategory,
+      httpStatus: null,
+      method: "GET",
+      upstreamStatus: "UNCONFIGURED",
+      upstreamReason: "PLAY_API_DISABLED",
+      upstreamDomain: "anla.billing"
+    });
     throw new GatewayError({
       code: "BILLING_PROVIDER_UNCONFIGURED",
-      userMessage:
-        "Google Play sunucu abonelik doğrulama servisi henüz etkinleştirilmemiştir."
+      userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+      retryable: true
     });
   }
 
   async acknowledgeSubscription(): Promise<{ acknowledged: boolean }> {
+    logger.warn("GooglePlayDeveloperApi upstream error", {
+      operation: "ACKNOWLEDGE_SUBSCRIPTION",
+      diagnosticCategory: "CONFIGURATION_MISMATCH" as PlayApiDiagnosticCategory,
+      httpStatus: null,
+      method: "POST",
+      upstreamStatus: "UNCONFIGURED",
+      upstreamReason: "PLAY_API_DISABLED",
+      upstreamDomain: "anla.billing"
+    });
     throw new GatewayError({
       code: "BILLING_PROVIDER_UNCONFIGURED",
-      userMessage:
-        "Google Play sunucu abonelik onaylama servisi henüz etkinleştirilmemiştir."
+      userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+      retryable: true
     });
   }
 }
@@ -101,10 +143,12 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
 
   private readonly accessTokenProvider: () => Promise<string>;
   private readonly fetchImpl: FetchLike;
+  private readonly onDiagnosticEvent?: (event: PlayApiDiagnosticEvent) => void;
 
   constructor(options?: {
     accessTokenProvider?: () => Promise<string>;
     fetchImpl?: FetchLike;
+    onDiagnosticEvent?: (event: PlayApiDiagnosticEvent) => void;
   }) {
     const authClient = options?.accessTokenProvider
       ? null
@@ -119,14 +163,25 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
         const tokenResp = await client.getAccessToken();
         const token = tokenResp?.token?.trim();
         if (!token) {
+          logger.warn("GooglePlayDeveloperApi upstream error", {
+            operation: "GET_SUBSCRIPTION_V2",
+            diagnosticCategory: "CONFIGURATION_MISMATCH" as PlayApiDiagnosticCategory,
+            httpStatus: null,
+            method: "GET",
+            upstreamStatus: "MISSING_ACCESS_TOKEN",
+            upstreamReason: "ADC_TOKEN_EMPTY",
+            upstreamDomain: "anla.billing"
+          });
           throw new GatewayError({
             code: "BILLING_PROVIDER_UNCONFIGURED",
-            userMessage: "Google Play Developer API erişim belirteci alınamadı."
+            userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+            retryable: true
           });
         }
         return token;
       });
     this.fetchImpl = options?.fetchImpl ?? fetch;
+    this.onDiagnosticEvent = options?.onDiagnosticEvent;
   }
 
   async getSubscriptionV2(params: {
@@ -207,57 +262,59 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
 
       if (!response.ok) {
         const upstreamDiag = await extractSafeGoogleApiErrorDiagnostics(response);
-        logger.warn("GooglePlayDeveloperApi upstream error", {
+        const diagnosticCategory = classifyPlayHttpStatus(response.status);
+        const event: PlayApiDiagnosticEvent = {
           operation: params.operation,
+          diagnosticCategory,
           httpStatus: response.status,
           method: params.method,
           upstreamStatus: upstreamDiag.status,
           upstreamReason: upstreamDiag.reason,
           upstreamDomain: upstreamDiag.domain,
           durationMs: Math.max(0, Date.now() - startedAtMs)
-        });
+        };
+        this.onDiagnosticEvent?.(event);
+        logger.warn("GooglePlayDeveloperApi upstream error", event);
 
-        if (response.status === 400 || response.status === 404 || response.status === 410) {
+        if (response.status === 404 || response.status === 410) {
           throw new GatewayError({
             code: "BILLING_VERIFICATION_FAILED",
             userMessage:
-              "Google Play hesabı veya abonelik kaydı uyuşmuyor ya da süresi dolmuş görünüyor."
+              "Google Play abonelik kaydı bulunamadı veya süresi dolmuş görünüyor."
           });
         }
-        if (response.status === 401) {
+        if (response.status === 400) {
           throw new GatewayError({
-            code: "BILLING_PROVIDER_UNCONFIGURED",
+            code: "BILLING_VERIFICATION_FAILED",
             userMessage:
-              "Google Play sunucu erişim yetkisi eksik veya henüz etkinleşmedi. Yetki aktif olduğunda 'Satın Alımları Geri Yükle' ile aboneliğinizi etkinleştirebilirsiniz."
+              "Google Play abonelik kaydı doğrulanamadı. Lütfen tekrar deneyin."
           });
         }
-        if (response.status === 403) {
+        if (response.status === 401 || response.status === 403) {
           throw new GatewayError({
             code: "BILLING_PROVIDER_UNCONFIGURED",
-            userMessage:
-              "Google Play sunucu abonelik doğrulama izni eksik. Yetki tamamlandığında 'Satın Alımları Geri Yükle' ile aboneliğinizi etkinleştirebilirsiniz."
+            userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+            retryable: true
           });
         }
         if (response.status === 409) {
           throw new GatewayError({
             code: "OPERATION_IN_PROGRESS",
             userMessage:
-              "Abonelik etkinleştirme işlemi sürüyor. Lütfen birkaç saniye sonra tekrar kontrol edin.",
+              "Google Play aboneliğiniz doğrulanıyor. Lütfen birkaç saniye sonra tekrar kontrol edin.",
             retryable: true
           });
         }
         if (response.status === 429) {
           throw new GatewayError({
             code: "RATE_LIMITED",
-            userMessage:
-              "Google Play doğrulama servisi şu anda yoğun. Lütfen kısa bir süre sonra tekrar deneyin.",
+            userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
             retryable: true
           });
         }
         throw new GatewayError({
           code: "PROVIDER_UNAVAILABLE",
-          userMessage:
-            "Satın alma doğrulaması geçici olarak yapılamadı. Lütfen biraz sonra 'Satın Alımları Geri Yükle' ile tekrar deneyin.",
+          userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
           retryable: true
         });
       }
@@ -272,30 +329,52 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
       if (!data || typeof data !== "object" || Array.isArray(data)) {
         throw new GatewayError({
           code: "BILLING_VERIFICATION_FAILED",
-          userMessage: "Google Play doğrulama yanıtı beklenen biçimde değil."
+          userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+          retryable: true
         });
       }
       return data as Record<string, unknown>;
     } catch (err) {
       if (err instanceof GatewayError) throw err;
-      if (err instanceof Error && err.name === "AbortError") {
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      const event: PlayApiDiagnosticEvent = {
+        operation: params.operation,
+        diagnosticCategory: "TRANSIENT_PLAY_ERROR",
+        httpStatus: null,
+        method: params.method,
+        upstreamStatus: isAbort ? "TIMEOUT" : "NETWORK_ERROR",
+        upstreamReason: isAbort ? "ABORT_TIMEOUT" : "FETCH_FAILED",
+        upstreamDomain: "anla.billing",
+        durationMs: Math.max(0, Date.now() - startedAtMs)
+      };
+      this.onDiagnosticEvent?.(event);
+      logger.warn("GooglePlayDeveloperApi upstream error", event);
+      if (isAbort) {
         throw new GatewayError({
           code: "PROVIDER_TIMEOUT",
-          userMessage:
-            "Satın alma doğrulama isteği zaman aşımına uğradı. Aboneliğiniz güvende; lütfen tekrar deneyin.",
+          userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
           retryable: true
         });
       }
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
-        userMessage:
-          "İnternet bağlantısı veya Google Play doğrulama servisi geçici hatası oluştu. Lütfen tekrar deneyin.",
+        userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
         retryable: true
       });
     } finally {
       clearTimeout(timer);
     }
   }
+}
+
+function classifyPlayHttpStatus(status: number): PlayApiDiagnosticCategory {
+  if (status === 401) return "PLAY_API_UNAUTHENTICATED";
+  if (status === 403) return "PLAY_API_PERMISSION_DENIED";
+  if (status === 404 || status === 410) return "PURCHASE_NOT_FOUND";
+  if (status === 400) return "INVALID_PLAY_REQUEST";
+  if (status === 409) return "OPERATION_CONFLICT";
+  if (status === 429) return "RATE_LIMITED";
+  return "TRANSIENT_PLAY_ERROR";
 }
 
 /**

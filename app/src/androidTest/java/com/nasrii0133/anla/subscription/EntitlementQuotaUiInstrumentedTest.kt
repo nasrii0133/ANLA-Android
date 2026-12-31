@@ -11,6 +11,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.nasrii0133.anla.analysis.AnalysisSource
+import com.nasrii0133.anla.billing.BillingErrorCategory
+import com.nasrii0133.anla.billing.BillingPurchaseFlowState
+import com.nasrii0133.anla.billing.BillingUiState
 import com.nasrii0133.anla.document.DocumentType
 import com.nasrii0133.anla.document.ExtractionMethod
 import com.nasrii0133.anla.history.DocumentHistoryItem
@@ -153,6 +156,45 @@ class EntitlementQuotaUiInstrumentedTest {
         composeRule.onNodeWithText("ANLA Pro").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Satın Alımları Geri Yükle").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Google Play Aboneliğini Yönet / İptal Et").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun premiumPlanScreen_withDetectedPlaySubscriptionAndVerificationFailure_doesNotClaimFree() {
+        val freeState = EntitlementQuotaUiState(
+            isLoading = false,
+            activePlan = PlanTier.FREE,
+            totalDocuments = 5,
+            usedDocuments = 0,
+            remainingDocuments = 5,
+            isQuotaExhausted = false
+        )
+        val quota = DocumentQuotaState(isLoaded = true)
+        val failedBilling = BillingUiState(
+            activePlayProductId = SubscriptionCatalog.PRODUCT_ID_PLUS,
+            purchaseFlowState = BillingPurchaseFlowState.Error(
+                category = BillingErrorCategory.PROVIDER_UNCONFIGURED,
+                message = "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin.",
+                retryable = true,
+                offerRestoreAction = true
+            )
+        )
+
+        composeRule.setContent {
+            ANLATheme(darkTheme = true) {
+                PremiumPlanScreen(
+                    quotaState = quota,
+                    entitlementState = freeState,
+                    billingState = failedBilling,
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Mevcut Plan: Doğrulama Bekleniyor").assertIsDisplayed()
+        composeRule.onNodeWithText("Mevcut Plan: Ücretsiz").assertDoesNotExist()
+        composeRule.onNodeWithText(
+            "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin."
+        ).assertIsDisplayed()
     }
 
     @Test

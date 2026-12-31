@@ -4,8 +4,10 @@ import {
   GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE,
   GooglePlayDeveloperApiClient,
   GooglePlaySubscriptionV2Result,
+  PlayApiDiagnosticEvent,
   PlaySubscriptionsApiClient,
-  UnconfiguredPlaySubscriptionsApiClient
+  UnconfiguredPlaySubscriptionsApiClient,
+  USER_FACING_BILLING_VERIFY_TEMP_ERROR
 } from "../src/billing/googlePlayDeveloperApiClient";
 import {
   ANLA_ANDROID_PACKAGE_NAME,
@@ -736,10 +738,12 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
     assert.equal(store.entitlements.get("user_up")?.tier, "PRO");
   });
 
-  it("9. Google Play API 401/403/409/429/503 hatalarını ayrıştırır ve ham token/sır sızdırmaz", async () => {
+  it("9. Google Play API 401/403/404/409/429/503 hatalarını iç tanılama kategorilerine ayırır, ham altyapı hatası ve token sızdırmaz", async () => {
+    const capturedEvents: PlayApiDiagnosticEvent[] = [];
     const makeClient = (status: number, body: Record<string, unknown>) =>
       new GooglePlayDeveloperApiClient({
-        accessTokenProvider: async () => "mock_access_token",
+        accessTokenProvider: async () => "mock_access_token_secret_xyz",
+        onDiagnosticEvent: (ev) => capturedEvents.push(ev),
         fetchImpl: (async () =>
           new Response(JSON.stringify(body), {
             status,
@@ -747,7 +751,7 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
           })) as unknown as typeof fetch
       });
 
-    // 401 UNAUTHENTICATED / Play Console permission missing
+    // 401 -> PLAY_API_UNAUTHENTICATED (kullanıcıya temiz Türkçe mesaj, raw infra jargon yok)
     await assert.rejects(
       () =>
         makeClient(401, {
@@ -764,11 +768,16 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
       (err: unknown) =>
         err instanceof GatewayError &&
         err.code === "BILLING_PROVIDER_UNCONFIGURED" &&
-        err.userMessage.includes("erişim yetkisi") &&
+        err.retryable === true &&
+        err.userMessage === USER_FACING_BILLING_VERIFY_TEMP_ERROR &&
+        !err.userMessage.includes("yetki") &&
+        !err.userMessage.includes("401") &&
         !err.userMessage.includes(VALID_TOKEN)
     );
+    assert.equal(capturedEvents[0].diagnosticCategory, "PLAY_API_UNAUTHENTICATED");
+    assert.equal(capturedEvents[0].upstreamReason, "permissionDenied");
 
-    // 403 PERMISSION_DENIED
+    // 403 -> PLAY_API_PERMISSION_DENIED (kullanıcıya temiz Türkçe mesaj)
     await assert.rejects(
       () =>
         makeClient(403, {
@@ -785,8 +794,25 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
       (err: unknown) =>
         err instanceof GatewayError &&
         err.code === "BILLING_PROVIDER_UNCONFIGURED" &&
-        err.userMessage.includes("doğrulama izni")
+        err.retryable === true &&
+        err.userMessage === USER_FACING_BILLING_VERIFY_TEMP_ERROR &&
+        !err.userMessage.includes("izin")
     );
+    assert.equal(capturedEvents[1].diagnosticCategory, "PLAY_API_PERMISSION_DENIED");
+    assert.equal(capturedEvents[1].upstreamReason, "insufficientPermissions");
+
+    // 404 -> PURCHASE_NOT_FOUND
+    await assert.rejects(
+      () =>
+        makeClient(404, { error: { code: 404, status: "NOT_FOUND" } }).getSubscriptionV2({
+          packageName: ANLA_ANDROID_PACKAGE_NAME,
+          purchaseToken: VALID_TOKEN,
+          timeoutMs: 2000
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError && err.code === "BILLING_VERIFICATION_FAILED"
+    );
+    assert.equal(capturedEvents[2].diagnosticCategory, "PURCHASE_NOT_FOUND");
 
     // 409 CONFLICT -> OPERATION_IN_PROGRESS
     await assert.rejects(
@@ -799,6 +825,7 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
       (err: unknown) =>
         err instanceof GatewayError && err.code === "OPERATION_IN_PROGRESS" && err.retryable
     );
+    assert.equal(capturedEvents[3].diagnosticCategory, "OPERATION_CONFLICT");
 
     // 429 RATE_LIMITED
     await assert.rejects(
@@ -811,8 +838,9 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
       (err: unknown) =>
         err instanceof GatewayError && err.code === "RATE_LIMITED" && err.retryable
     );
+    assert.equal(capturedEvents[4].diagnosticCategory, "RATE_LIMITED");
 
-    // 503 PROVIDER_UNAVAILABLE
+    // 503 TRANSIENT_PLAY_ERROR -> PROVIDER_UNAVAILABLE
     await assert.rejects(
       () =>
         makeClient(503, { error: { code: 503, status: "UNAVAILABLE" } }).getSubscriptionV2({
@@ -823,5 +851,127 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
       (err: unknown) =>
         err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE" && err.retryable
     );
+    assert.equal(capturedEvents[5].diagnosticCategory, "TRANSIENT_PLAY_ERROR");
+
+    // Hiçbir tanılama olayında ham purchaseToken veya access token sızmaz
+    const serialized = JSON.stringify(capturedEvents);
+    assert.equal(serialized.includes(VALID_TOKEN), false);
+    assert.equal(serialized.includes("mock_access_token_secret_xyz"), false);
+  });
+
+  it("10. Geçici doğrulama hatası (401/503) mevcut doğrulanmış PLUS/PRO aboneliğini bozmaz; ürün uyuşmazlığı ve unacknowledged retry güvenle işlenir", async () => {
+    const store = new InMemoryBillingVerificationStore(DEFAULT_COST_GUARD_CONFIG);
+    const api = new MockPlaySubscriptionsApiClient(makeSubscriptionV2());
+    const service = new PurchaseVerificationService(store, api, DEFAULT_COST_GUARD_CONFIG, () => NOW);
+
+    // 1. Kullanıcı geçerli PLUS aboneliğine sahip
+    const active = await service.verifyGooglePlayPurchase(
+      { uid: "user_preserve", appCheckVerified: true },
+      {
+        operationId: "bill_preserve_ok_01",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PLUS,
+        purchaseToken: VALID_TOKEN
+      }
+    );
+    assert.equal(active.effectivePlan, "PLUS");
+    assert.equal(store.entitlements.get("user_preserve")?.tier, "PLUS");
+
+    // 2. Sonraki yenileme/kontrol çağrısında geçici 503 veya 401 oluşursa mevcut PLUS yetkisi ASLA FREE'ye düşürülmez!
+    api.nextGetResult = async () => {
+      throw new GatewayError({
+        code: "PROVIDER_UNAVAILABLE",
+        userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+        retryable: true
+      });
+    };
+    await assert.rejects(
+      () =>
+        service.verifyGooglePlayPurchase(
+          { uid: "user_preserve", appCheckVerified: true },
+          {
+            operationId: "bill_preserve_503_1",
+            packageName: ANLA_ANDROID_PACKAGE_NAME,
+            productId: ANLA_PRODUCT_ID_PLUS,
+            purchaseToken: VALID_TOKEN
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE"
+    );
+    assert.equal(store.entitlements.get("user_preserve")?.tier, "PLUS");
+    assert.equal(store.entitlements.get("user_preserve")?.status, "ACTIVE");
+
+    // 3. Ürün kimliği uyuşmazlığı (istemci PRO isterken Play yanıtı PLUS dönerse) -> PRODUCT_MISMATCH reddi
+    api.nextGetResult = makeSubscriptionV2({
+      lineItems: [
+        {
+          productId: ANLA_PRODUCT_ID_PLUS,
+          expiryTimeMs: NOW + 86_400_000,
+          autoRenewing: true,
+          basePlanId: "plus-monthly"
+        }
+      ]
+    });
+    await assert.rejects(
+      () =>
+        service.verifyGooglePlayPurchase(
+          { uid: "user_preserve", appCheckVerified: true },
+          {
+            operationId: "bill_mismatch_pro_1",
+            packageName: ANLA_ANDROID_PACKAGE_NAME,
+            productId: ANLA_PRODUCT_ID_PRO,
+            purchaseToken: "tok_mismatch_1234567890abcdef"
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "BILLING_VERIFICATION_FAILED"
+    );
+
+    // 4. Acknowledge ilk seferde geçici hata verirse sonraki doğrulamada güvenle tamamlanır (çift grant yok)
+    const unackToken = "tok_unack_retry_1234567890ab";
+    api.nextGetResult = makeSubscriptionV2({
+      acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
+      lineItems: [
+        {
+          productId: ANLA_PRODUCT_ID_PRO,
+          expiryTimeMs: NOW + 86_400_000,
+          autoRenewing: true,
+          basePlanId: "pro-monthly"
+        }
+      ]
+    });
+    api.nextAckError = new GatewayError({
+      code: "PROVIDER_UNAVAILABLE",
+      userMessage: USER_FACING_BILLING_VERIFY_TEMP_ERROR,
+      retryable: true
+    });
+    await assert.rejects(
+      () =>
+        service.verifyGooglePlayPurchase(
+          { uid: "user_unack", appCheckVerified: true },
+          {
+            operationId: "bill_unack_try_0001",
+            packageName: ANLA_ANDROID_PACKAGE_NAME,
+            productId: ANLA_PRODUCT_ID_PRO,
+            purchaseToken: unackToken
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PROVIDER_UNAVAILABLE"
+    );
+    assert.equal(store.purchaseTokens.get(sha256BillingHash(unackToken))?.acknowledgedByServer, false);
+
+    // İkinci denemede acknowledge başarılı olur
+    api.nextAckError = null;
+    const retried = await service.verifyGooglePlayPurchase(
+      { uid: "user_unack", appCheckVerified: true },
+      {
+        operationId: "bill_unack_try_0002",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PRO,
+        purchaseToken: unackToken
+      }
+    );
+    assert.equal(retried.effectivePlan, "PRO");
+    assert.equal(retried.acknowledgedByServer, true);
+    assert.equal(store.purchaseTokens.get(sha256BillingHash(unackToken))?.acknowledgedByServer, true);
   });
 });

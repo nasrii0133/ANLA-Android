@@ -70,6 +70,7 @@ import com.nasrii0133.anla.auth.AuthUser
 import com.nasrii0133.anla.quota.DocumentQuotaState
 import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.subscription.PlanTier
+import com.nasrii0133.anla.ui.AuthGoogleButton
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
 import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaDestructiveButton
@@ -454,12 +455,9 @@ private fun GuestAccountCard(
 
         Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
 
-        AnlaSecondaryButton(
-            text = stringResource(R.string.auth_google_continue),
-            onClick = onGoogleSignIn,
-            enabled = !isLoading,
+        AuthGoogleButton(
             isLoading = isLoading,
-            modifier = Modifier.semantics { contentDescription = "Google hesabı ile devam et" }
+            onClick = onGoogleSignIn
         )
     }
 }

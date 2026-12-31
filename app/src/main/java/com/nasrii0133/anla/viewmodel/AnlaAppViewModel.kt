@@ -524,6 +524,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     fun loadSubscriptionCatalog() {
         viewModelScope.launch {
             subscriptionPurchaseCoordinator.loadSubscriptionCatalog()
+            if (currentAuthUser.value != null) {
+                subscriptionPurchaseCoordinator.syncPurchasesIfStale()
+            }
         }
     }
 
