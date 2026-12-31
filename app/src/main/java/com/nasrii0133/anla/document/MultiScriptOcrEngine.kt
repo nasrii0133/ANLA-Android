@@ -10,6 +10,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.nasrii0133.anla.telemetry.AnlaTelemetry
+import com.nasrii0133.anla.telemetry.AnlaTelemetryEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,6 +27,9 @@ import kotlin.coroutines.resumeWithException
  * - Kamera, galeri, dosya seçici görselleri ve taranmış/karma PDF sayfaları aynı motoru kullanır.
  * - EXIF yönlendirme bilgisi (portrait/landscape/90/180/270) ve yüksek çözünürlüklü kamera
  *   fotoğraflarında güvenli örnekleme ile bellek taşmasını (OOM) önler.
+ * - Varsayılan olarak bellek-güvenli SIRALI (sequential) çift tanıma uygular: aynı `InputImage`
+ *   örneğinin iki native ML Kit TFLite iş hattında eşzamanlı paylaşılmasından doğabilecek
+ *   native bellek sıçramasını ve iptal anındaki `Bitmap.recycle()` yarış riskini önler.
  * - Ham OCR metni hiçbir koşulda loglanmaz.
  */
 class MultiScriptOcrEngine(
@@ -33,7 +38,8 @@ class MultiScriptOcrEngine(
     },
     private val japaneseRecognizerFactory: () -> TextRecognizer = {
         TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-    }
+    },
+    private val allowConcurrentDualExecution: Boolean = false
 ) {
 
     suspend fun recognizeFromUri(
@@ -62,34 +68,57 @@ class MultiScriptOcrEngine(
     suspend fun recognizeInputImage(
         image: InputImage
     ): OcrScriptSelectionResult {
+        val startMs = System.currentTimeMillis()
         var latinRecognizer: TextRecognizer? = null
         var japaneseRecognizer: TextRecognizer? = null
 
         return try {
-            val (latinOutcome, japaneseOutcome) = coroutineScope {
-                val latinDeferred = async {
-                    try {
-                        val recognizer = latinRecognizerFactory()
-                        latinRecognizer = recognizer
-                        awaitRecognition(recognizer, image) to null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        null to e
+            val (latinOutcome, japaneseOutcome) = if (allowConcurrentDualExecution) {
+                coroutineScope {
+                    val latinDeferred = async {
+                        try {
+                            val recognizer = latinRecognizerFactory()
+                            latinRecognizer = recognizer
+                            awaitRecognition(recognizer, image) to null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null to e
+                        }
                     }
-                }
-                val japaneseDeferred = async {
-                    try {
-                        val recognizer = japaneseRecognizerFactory()
-                        japaneseRecognizer = recognizer
-                        awaitRecognition(recognizer, image) to null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        null to e
+                    val japaneseDeferred = async {
+                        try {
+                            val recognizer = japaneseRecognizerFactory()
+                            japaneseRecognizer = recognizer
+                            awaitRecognition(recognizer, image) to null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null to e
+                        }
                     }
+                    latinDeferred.await() to japaneseDeferred.await()
                 }
-                latinDeferred.await() to japaneseDeferred.await()
+            } else {
+                val latinRes = try {
+                    val recognizer = latinRecognizerFactory()
+                    latinRecognizer = recognizer
+                    awaitRecognition(recognizer, image) to null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null to e
+                }
+                val japaneseRes = try {
+                    val recognizer = japaneseRecognizerFactory()
+                    japaneseRecognizer = recognizer
+                    awaitRecognition(recognizer, image) to null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null to e
+                }
+                latinRes to japaneseRes
             }
 
             val (latinText, latinError) = latinOutcome
@@ -99,10 +128,18 @@ class MultiScriptOcrEngine(
                 throw (japaneseError ?: latinError ?: IllegalStateException("OCR tanıyıcı başlatılamadı."))
             }
 
-            OcrScriptRouter.selectBestResult(
+            val selection = OcrScriptRouter.selectBestResult(
                 latinRawText = latinText,
                 japaneseRawText = japaneseText
             )
+            AnlaTelemetry.record(
+                event = AnlaTelemetryEvent.OCR_COMPLETED,
+                params = mapOf(
+                    "selectedScript" to selection.selectedScript.name,
+                    "durationMs" to (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                )
+            )
+            selection
         } finally {
             closeSafely(latinRecognizer)
             closeSafely(japaneseRecognizer)
@@ -115,7 +152,8 @@ class MultiScriptOcrEngine(
      */
     fun openSession(): MultiScriptOcrSession = MultiScriptOcrSession(
         latinRecognizerFactory = latinRecognizerFactory,
-        japaneseRecognizerFactory = japaneseRecognizerFactory
+        japaneseRecognizerFactory = japaneseRecognizerFactory,
+        allowConcurrentDualExecution = allowConcurrentDualExecution
     )
 
     private fun loadBoundedImageWithExif(
@@ -205,7 +243,8 @@ class MultiScriptOcrEngine(
 
 class MultiScriptOcrSession internal constructor(
     latinRecognizerFactory: () -> TextRecognizer,
-    japaneseRecognizerFactory: () -> TextRecognizer
+    japaneseRecognizerFactory: () -> TextRecognizer,
+    private val allowConcurrentDualExecution: Boolean = false
 ) : AutoCloseable {
 
     private val latinRecognizer: TextRecognizer? = try {
@@ -221,34 +260,60 @@ class MultiScriptOcrSession internal constructor(
     }
 
     suspend fun recognize(image: InputImage): OcrScriptSelectionResult {
-        val (latinOutcome, japaneseOutcome) = coroutineScope {
-            val latinDeferred = async {
-                if (latinRecognizer != null) {
-                    try {
-                        MultiScriptOcrEngine.awaitRecognition(latinRecognizer, image) to null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        null to e
+        val (latinOutcome, japaneseOutcome) = if (allowConcurrentDualExecution) {
+            coroutineScope {
+                val latinDeferred = async {
+                    if (latinRecognizer != null) {
+                        try {
+                            MultiScriptOcrEngine.awaitRecognition(latinRecognizer, image) to null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null to e
+                        }
+                    } else {
+                        null to null
                     }
-                } else {
-                    null to null
                 }
-            }
-            val japaneseDeferred = async {
-                if (japaneseRecognizer != null) {
-                    try {
-                        MultiScriptOcrEngine.awaitRecognition(japaneseRecognizer, image) to null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        null to e
+                val japaneseDeferred = async {
+                    if (japaneseRecognizer != null) {
+                        try {
+                            MultiScriptOcrEngine.awaitRecognition(japaneseRecognizer, image) to null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null to e
+                        }
+                    } else {
+                        null to null
                     }
-                } else {
-                    null to null
                 }
+                latinDeferred.await() to japaneseDeferred.await()
             }
-            latinDeferred.await() to japaneseDeferred.await()
+        } else {
+            val latinRes = if (latinRecognizer != null) {
+                try {
+                    MultiScriptOcrEngine.awaitRecognition(latinRecognizer, image) to null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null to e
+                }
+            } else {
+                null to null
+            }
+            val japaneseRes = if (japaneseRecognizer != null) {
+                try {
+                    MultiScriptOcrEngine.awaitRecognition(japaneseRecognizer, image) to null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null to e
+                }
+            } else {
+                null to null
+            }
+            latinRes to japaneseRes
         }
 
         val (latinText, latinError) = latinOutcome

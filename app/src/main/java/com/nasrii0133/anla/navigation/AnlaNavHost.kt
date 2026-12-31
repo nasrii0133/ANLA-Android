@@ -94,12 +94,12 @@ fun AnlaAppNavRoot(
             (activeUser.hasGoogleProvider || activeUser.isEmailVerified)
         ) {
             if (viewModel.pendingPurchaseTier.value != null) {
+                viewModel.setReturnToAnalysisAfterAuth(false)
                 navController.navigate(AnlaRoutes.PREMIUM) {
                     popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
                     launchSingleTop = true
                 }
-            } else if (viewModel.returnToAnalysisAfterAuth.value) {
-                viewModel.setReturnToAnalysisAfterAuth(false)
+            } else if (viewModel.consumeReturnToAnalysisAfterAuth()) {
                 navController.navigate(AnlaRoutes.ANALYSIS) {
                     popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
                     launchSingleTop = true
@@ -690,12 +690,19 @@ fun AnlaAppNavRoot(
                         onResendVerification = { viewModel.resendEmailVerification() },
                         onContinueToApp = {
                             viewModel.clearAuthMessages()
-                            navController.popBackStack(
-                                route = AnlaRoutes.PROFILE,
-                                inclusive = false
-                            ).let { popped ->
-                                if (!popped) {
-                                    navController.navigateSingleTopTab(AnlaRoutes.PROFILE)
+                            if (viewModel.consumeReturnToAnalysisAfterAuth()) {
+                                navController.navigate(AnlaRoutes.ANALYSIS) {
+                                    popUpTo(AnlaRoutes.EMAIL_VERIFICATION) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                navController.popBackStack(
+                                    route = AnlaRoutes.PROFILE,
+                                    inclusive = false
+                                ).let { popped ->
+                                    if (!popped) {
+                                        navController.navigateSingleTopTab(AnlaRoutes.PROFILE)
+                                    }
                                 }
                             }
                         },

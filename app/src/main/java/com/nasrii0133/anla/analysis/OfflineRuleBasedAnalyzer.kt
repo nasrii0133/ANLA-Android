@@ -26,25 +26,38 @@ class OfflineRuleBasedAnalyzer : DocumentAnalyzer {
 
         val hasJapanese = OcrScriptRouter.containsJapaneseScript(cleaned)
         if (!hasJapanese) {
-            val sentences = cleaned
+            val sentenceCandidates = cleaned
                 .replace("\n", " ")
                 .replace(MULTI_SPACE_REGEX, " ")
                 .split(SENTENCE_SPLIT_REGEX)
                 .map { it.trim() }
                 .filter { it.length > 20 && !isDecorativeLine(it) }
 
-            if (sentences.isEmpty()) {
-                return "Özet oluşturulamadı."
-            }
-            if (sentences.size <= 3) {
-                return sentences.joinToString("\n\n")
+            // Fatura, dekont, laboratuvar raporu gibi noktasız satır-tabanlı belgelerde
+            // tek dev cümle birleşimini önlemek için satır bazlı bölümlendirmeye geç.
+            val segments = if (sentenceCandidates.size <= 1 && cleaned.contains('\n')) {
+                val lineCandidates = cleaned
+                    .lines()
+                    .map { it.replace(MULTI_SPACE_REGEX, " ").trim() }
+                    .filter { it.length > 14 && !isDecorativeLine(it) }
+                if (lineCandidates.size >= 2) lineCandidates else sentenceCandidates
+            } else {
+                sentenceCandidates
             }
 
-            // Çok cümleli belgelerde antet/giriş yerine tutar, tarih, son süre ve yükümlülük
-            // taşıyan en yüksek bilgi yoğunluklu 3 cümleyi orijinal belge sırasıyla seç.
-            val selectedIndices = sentences
-                .mapIndexed { index, sentence ->
-                    index to scoreSentence(sentence, index)
+            if (segments.isEmpty()) {
+                return "Özet oluşturulamadı."
+            }
+            if (segments.size <= 3) {
+                return segments.joinToString("\n\n")
+            }
+
+            // Çok cümleli/satırlı belgelerde antet/sicil bilgileri yerine tutar, tarih, son süre,
+            // olumsuzluk/istisna ve yükümlülük taşıyan en yüksek bilgi yoğunluklu 3 segmenti
+            // orijinal belge sırasıyla seç.
+            val selectedIndices = segments
+                .mapIndexed { index, segment ->
+                    index to scoreSentence(segment, index)
                 }
                 .sortedWith(
                     compareByDescending<Pair<Int, Int>> { it.second }
@@ -54,7 +67,7 @@ class OfflineRuleBasedAnalyzer : DocumentAnalyzer {
                 .map { it.first }
                 .sorted()
 
-            return selectedIndices.joinToString("\n\n") { sentences[it] }
+            return selectedIndices.joinToString("\n\n") { segments[it] }
         }
 
         // Japonca ve karma CJK+Latin belgelerde boşluksuz 。！？ cümle sonlarını ve satırları koru.
@@ -97,6 +110,17 @@ class OfflineRuleBasedAnalyzer : DocumentAnalyzer {
         }
         score += keywordHits * 3
 
+        // Olumsuzluk ve istisna ifadeleri ("iade edilmez", "hariç", "sorumlu değildir")
+        // yanlış/eksik özet riskini azaltmak için ayrıca önceliklendirilir.
+        if (NEGATION_OR_EXCEPTION_KEYWORDS.any { lower.contains(it) }) {
+            score += 4
+        }
+
+        // Saf kurumsal antet / sicil / iletişim satırlarının gerçek yükümlülüklerin önüne geçmesini önle.
+        if (LETTERHEAD_OR_BOILERPLATE_MARKERS.any { lower.contains(it) }) {
+            score -= 5
+        }
+
         return score
     }
 
@@ -123,8 +147,17 @@ class OfflineRuleBasedAnalyzer : DocumentAnalyzer {
         private val HIGH_SIGNAL_KEYWORDS = listOf(
             "son ödeme", "vade", "ödeme", "tutar", "bedel", "ücret", "toplam", "fatura",
             "ceza", "fesih", "iptal", "ihtar", "tebligat", "yükümlü", "sorumlu", "taahhüt",
-            "sözleşme", "kira", "depozito", "süre", "tarih", "onay", "garanti", "faiz",
+            "sözleşme", "kira", "depozito", "süre", "tarih", "onay", "garanti", "faiz", "cayma",
             "deadline", "payment", "amount", "penalty", "termination", "obligation", "total", "due"
+        )
+        private val NEGATION_OR_EXCEPTION_KEYWORDS = listOf(
+            "değildir", "hariç", "istisna", "kapsam dışı", "iade edilmez", "edilmez",
+            "edilemez", "sorumlu değil", "otomatik yenilen", "geçersiz", "feragat",
+            "except", "unless", "non-refundable", "not responsible", "excluded"
+        )
+        private val LETTERHEAD_OR_BOILERPLATE_MARKERS = listOf(
+            "ticaret sicil", "mersis", "vergi dairesi", "ödenmiş sermaye", "sermaye:",
+            "faks:", "fax:", "www.", "kep adresi"
         )
     }
 }

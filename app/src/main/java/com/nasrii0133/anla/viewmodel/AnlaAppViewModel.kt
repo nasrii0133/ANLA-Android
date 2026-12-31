@@ -83,6 +83,8 @@ import com.nasrii0133.anla.rag.RagAnswerOutcome
 import com.nasrii0133.anla.settings.AppThemeMode
 import com.nasrii0133.anla.settings.PickerDisclosureState
 import com.nasrii0133.anla.settings.ThemePreferenceRepository
+import com.nasrii0133.anla.telemetry.AnlaTelemetry
+import com.nasrii0133.anla.telemetry.AnlaTelemetryEvent
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
 import kotlinx.coroutines.CancellationException
@@ -495,6 +497,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private var compareJob: Job? = null
 
     init {
+        AnlaTelemetry.record(
+            event = AnlaTelemetryEvent.APP_OPENED,
+            params = mapOf("isSignedIn" to (authRepository.getCurrentUser() != null))
+        )
         cleanupStaleTempCacheFiles()
     }
 
@@ -550,6 +556,25 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun setReturnToAnalysisAfterAuth(enabled: Boolean) {
         _returnToAnalysisAfterAuth.value = enabled
+        if (enabled) {
+            AnlaTelemetry.record(
+                event = AnlaTelemetryEvent.GUEST_LOGIN_REQUESTED,
+                params = mapOf("source" to "analysis_ai_error")
+            )
+        }
+    }
+
+    /**
+     * Misafir -> Giriş -> Aynı Belgeye Dönüş bayrağını tek seferlik tüketir.
+     * - OS process death sonrasında bellekte belge kalmadıysa güvenli biçimde false döner (boş ekrana atlamaz).
+     * - Eski misafir AI hata mesajını temizler ancak kullanıcı onayı olmadan ASLA otomatik Gemini çağrısı başlatmaz.
+     */
+    fun consumeReturnToAnalysisAfterAuth(): Boolean {
+        val requested = _returnToAnalysisAfterAuth.value
+        _returnToAnalysisAfterAuth.value = false
+        if (!requested) return false
+        _analysisState.update { it.copy(aiError = null) }
+        return _analysisState.value.recognizedText.isNotBlank()
     }
 
     fun signInWithGoogleForPurchase(activityContext: Context, targetTier: PlanTier) {
@@ -575,6 +600,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadSubscriptionCatalog() {
+        AnlaTelemetry.record(
+            event = AnlaTelemetryEvent.SUBSCRIPTION_SCREEN_OPENED,
+            params = mapOf(
+                "isSignedIn" to (currentAuthUser.value != null),
+                "planTier" to entitlementQuotaState.value.activePlan.name
+            )
+        )
         viewModelScope.launch {
             subscriptionPurchaseCoordinator.loadSubscriptionCatalog()
             if (currentAuthUser.value != null) {
@@ -589,6 +621,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             emitFeedback("Google Play satın alma ekranı için geçerli uygulama penceresi bulunamadı.")
             return
         }
+        AnlaTelemetry.record(
+            event = AnlaTelemetryEvent.PURCHASE_STARTED,
+            params = mapOf("productId" to (targetTier.googlePlayProductId ?: targetTier.name))
+        )
         viewModelScope.launch {
             subscriptionPurchaseCoordinator.startSubscriptionPurchase(activity, targetTier)
         }
@@ -758,6 +794,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         primaryOcrJob?.cancel()
 
         primaryOcrJob = viewModelScope.launch {
+            val scanStartMs = System.currentTimeMillis()
+            AnlaTelemetry.record(
+                event = AnlaTelemetryEvent.DOCUMENT_SCAN_STARTED,
+                params = mapOf(
+                    "source" to source.name,
+                    "isSignedIn" to (currentAuthUser.value != null)
+                )
+            )
             try {
                 val displayName = sourceLabel ?: resolveDocumentDisplayName(appContext, uri)
                 val mimeType = resolveMimeType(appContext, uri)
@@ -951,6 +995,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
                 when (result) {
                     is DocumentProcessingResult.Failure -> {
+                        AnlaTelemetry.record(
+                            event = AnlaTelemetryEvent.DOCUMENT_SCAN_FAILED,
+                            params = mapOf(
+                                "documentType" to docType.name,
+                                "reason" to result.reason.name,
+                                "durationMs" to (System.currentTimeMillis() - scanStartMs).coerceAtLeast(0L)
+                            )
+                        )
                         quotaEntitlementCoordinator.registerDocumentScan(
                             canonicalDocumentId = fileHash,
                             fileHash = fileHash,
@@ -999,6 +1051,17 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             )
                         ) {
                             is QuotaCommitResult.Consumed -> {
+                                AnlaTelemetry.record(
+                                    event = AnlaTelemetryEvent.DOCUMENT_SCAN_COMPLETED,
+                                    params = mapOf(
+                                        "source" to source.name,
+                                        "documentType" to docType.name,
+                                        "extractionMethod" to result.extractionMethod.name,
+                                        "pageCount" to (result.pageCount ?: 1),
+                                        "chunkCount" to computedChunkCount,
+                                        "durationMs" to (System.currentTimeMillis() - scanStartMs).coerceAtLeast(0L)
+                                    )
+                                )
                                 val reachedFreeLimitOnThisScan =
                                     entitlementQuotaState.value.activePlan == PlanTier.FREE &&
                                         commitResult.remainingDocuments == 0
@@ -1054,6 +1117,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             }
 
                             is QuotaCommitResult.LimitReached -> {
+                                AnlaTelemetry.record(
+                                    event = AnlaTelemetryEvent.QUOTA_EXHAUSTED,
+                                    params = mapOf(
+                                        "planTier" to entitlementQuotaState.value.activePlan.name,
+                                        "source" to source.name
+                                    )
+                                )
                                 _analysisState.update {
                                     it.copy(
                                         isProcessingOcr = false,
@@ -1180,6 +1250,15 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         val activePlan = entitlementQuotaState.value.activePlan
         val pageCountSnapshot = current.pageCount
 
+        val aiStartMs = System.currentTimeMillis()
+        AnlaTelemetry.record(
+            event = AnlaTelemetryEvent.AI_ANALYSIS_STARTED,
+            params = mapOf(
+                "operationType" to "DOCUMENT_ANALYSIS",
+                "planTier" to activePlan.name,
+                "pageCount" to (pageCountSnapshot ?: 1)
+            )
+        )
         _analysisState.update {
             it.copy(
                 isAnalyzingAi = true,
@@ -1230,6 +1309,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 ) {
                     is AnalysisOutcome.Success -> {
                         if (activeAiRequestId == requestId) {
+                            AnlaTelemetry.record(
+                                event = AnlaTelemetryEvent.AI_ANALYSIS_COMPLETED,
+                                params = mapOf(
+                                    "operationType" to "DOCUMENT_ANALYSIS",
+                                    "planTier" to activePlan.name,
+                                    "durationMs" to (System.currentTimeMillis() - aiStartMs).coerceAtLeast(0L)
+                                )
+                            )
                             if (!docId.isNullOrBlank()) {
                                 documentRightsRepository.markFeatureUsed(
                                     ownerScope = scope,
@@ -1249,6 +1336,15 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
                     is AnalysisOutcome.Failure -> {
                         if (activeAiRequestId == requestId) {
+                            AnlaTelemetry.record(
+                                event = AnlaTelemetryEvent.AI_ANALYSIS_FAILED,
+                                params = mapOf(
+                                    "operationType" to "DOCUMENT_ANALYSIS",
+                                    "planTier" to activePlan.name,
+                                    "errorType" to outcome.type.name,
+                                    "durationMs" to (System.currentTimeMillis() - aiStartMs).coerceAtLeast(0L)
+                                )
+                            )
                             val friendlyError = if (
                                 outcome.type == com.nasrii0133.anla.analysis.AnalysisErrorType.CONFIGURATION_ERROR ||
                                 outcome.message.contains("bakım", ignoreCase = true) ||
@@ -1668,6 +1764,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val job = viewModelScope.launch {
+            val scanStartMs = System.currentTimeMillis()
+            AnlaTelemetry.record(
+                event = AnlaTelemetryEvent.DOCUMENT_SCAN_STARTED,
+                params = mapOf(
+                    "source" to source.name,
+                    "isSignedIn" to (currentAuthUser.value != null)
+                )
+            )
             try {
                 val displayName = sourceLabel ?: resolveDocumentDisplayName(appContext, uri)
                 val mimeType = resolveMimeType(appContext, uri)
@@ -1836,6 +1940,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
                 when (result) {
                     is DocumentProcessingResult.Failure -> {
+                        AnlaTelemetry.record(
+                            event = AnlaTelemetryEvent.DOCUMENT_SCAN_FAILED,
+                            params = mapOf(
+                                "documentType" to docType.name,
+                                "reason" to result.reason.name,
+                                "durationMs" to (System.currentTimeMillis() - scanStartMs).coerceAtLeast(0L)
+                            )
+                        )
                         quotaEntitlementCoordinator.registerDocumentScan(
                             canonicalDocumentId = fileHash,
                             fileHash = fileHash,
@@ -1874,6 +1986,16 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             )
                         ) {
                             is QuotaCommitResult.Consumed -> {
+                                AnlaTelemetry.record(
+                                    event = AnlaTelemetryEvent.DOCUMENT_SCAN_COMPLETED,
+                                    params = mapOf(
+                                        "source" to source.name,
+                                        "documentType" to docType.name,
+                                        "extractionMethod" to result.extractionMethod.name,
+                                        "pageCount" to (result.pageCount ?: 1),
+                                        "durationMs" to (System.currentTimeMillis() - scanStartMs).coerceAtLeast(0L)
+                                    )
+                                )
                                 updateSlotIfCurrent(
                                     CompareDocumentSlot(
                                         name = displayName,
@@ -1898,6 +2020,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             }
 
                             is QuotaCommitResult.LimitReached -> {
+                                AnlaTelemetry.record(
+                                    event = AnlaTelemetryEvent.QUOTA_EXHAUSTED,
+                                    params = mapOf(
+                                        "planTier" to entitlementQuotaState.value.activePlan.name,
+                                        "source" to source.name
+                                    )
+                                )
                                 updateSlotIfCurrent(
                                     CompareDocumentSlot(
                                         name = displayName,
@@ -2105,13 +2234,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             )
                         }
                         val queuedTier = _pendingPurchaseTier.value
-                        val returnToAnalysis = _returnToAnalysisAfterAuth.value
                         if (queuedTier != null) {
                             _returnToAnalysisAfterAuth.value = false
                             _events.send(AnlaUiEvent.NavigateToPremiumAfterAuth(queuedTier))
-                        } else if (returnToAnalysis) {
-                            _returnToAnalysisAfterAuth.value = false
-                            _analysisState.update { it.copy(aiError = null) }
+                        } else if (consumeReturnToAnalysisAfterAuth()) {
                             _events.send(AnlaUiEvent.NavigateToAnalysisAfterAuth)
                         } else {
                             _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
@@ -2156,13 +2282,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         refreshedAuthUser.value = result.user
                         _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
                         val queuedTier = _pendingPurchaseTier.value
-                        val returnToAnalysis = _returnToAnalysisAfterAuth.value
                         if (queuedTier != null) {
                             _returnToAnalysisAfterAuth.value = false
                             _events.send(AnlaUiEvent.NavigateToPremiumAfterAuth(queuedTier))
-                        } else if (returnToAnalysis) {
-                            _returnToAnalysisAfterAuth.value = false
-                            _analysisState.update { it.copy(aiError = null) }
+                        } else if (consumeReturnToAnalysisAfterAuth()) {
                             _events.send(AnlaUiEvent.NavigateToAnalysisAfterAuth)
                         } else {
                             _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
