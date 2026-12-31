@@ -109,6 +109,59 @@ function withFeatureConsumed(
   };
 }
 
+interface UncertainCostAccounting {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly thinkingTokens: number;
+  readonly totalTokens: number;
+  readonly costUsd: number;
+}
+
+/**
+ * Başlatılmış ancak timeout, iptal, TTL aşımı, MAX_TOKENS veya HTTP 200 bozuk JSON
+ * nedeniyle başarısız olan Gemini çağrıları için muhafazakâr maliyet ve token muhasebesi.
+ * Kullanıcı belge hakkı tüketilmez; ancak global maliyet/token koruması kanıtsız sıfır
+ * maliyet varsayımı yapmaz.
+ */
+function resolveUncertainCostAccounting(
+  op: UserOperationDoc,
+  conservativeUsage?: TokenUsageMetadata | null
+): UncertainCostAccounting {
+  if (conservativeUsage && conservativeUsage.totalTokenCount > 0) {
+    const inputTokens = Math.max(0, Math.floor(conservativeUsage.promptTokenCount));
+    const outputTokens = Math.max(0, Math.floor(conservativeUsage.candidatesTokenCount));
+    const thinkingTokens = Math.max(0, Math.floor(conservativeUsage.thoughtsTokenCount));
+    const totalTokens = Math.max(
+      conservativeUsage.totalTokenCount,
+      inputTokens + outputTokens + thinkingTokens
+    );
+    const costUsd = estimateOperationCostUsd({
+      model: op.model,
+      inputTokens,
+      outputTokens,
+      thinkingTokens
+    });
+    return { inputTokens, outputTokens, thinkingTokens, totalTokens, costUsd };
+  }
+
+  const inputTokens = Math.max(0, Math.floor(op.inputTokenEstimate ?? 0));
+  const outputTokens = Math.max(0, Math.floor(op.reservedOutputTokens ?? 0));
+  const thinkingTokens = Math.max(0, Math.floor(op.reservedThinkingTokens ?? 0));
+  const computedTotal = inputTokens + outputTokens + thinkingTokens;
+  const totalTokens = Math.max(op.reservedTokenBudget ?? 0, computedTotal);
+  const costUsd =
+    typeof op.reservedCostUsd === "number" && op.reservedCostUsd > 0
+      ? op.reservedCostUsd
+      : estimateOperationCostUsd({
+          model: op.model,
+          inputTokens,
+          outputTokens,
+          thinkingTokens
+        });
+
+  return { inputTokens, outputTokens, thinkingTokens, totalTokens, costUsd };
+}
+
 export interface ReserveOperationInput {
   readonly uid: string;
   readonly identityKeys?: ResolvedIdentityKeys;
@@ -163,6 +216,10 @@ export type ReserveOperationResult =
       readonly effectivePlan: PlanTier;
       readonly maxPagesPerDocument: number;
       readonly maxOutputTokens: number;
+      readonly reservedOutputTokens: number;
+      readonly reservedThinkingTokens: number;
+      readonly reservedTokenBudget: number;
+      readonly reservedCostUsd: number;
     }
   | {
       readonly kind: "ALREADY_COMPLETED";
@@ -189,6 +246,8 @@ export interface ReservationStore {
     status: "FAILED" | "CANCELLED" | "EXPIRED";
     errorCategory: GatewayErrorCode | null;
     nowMs: number;
+    incurredUncertainProviderCost?: boolean;
+    conservativeUsage?: TokenUsageMetadata | null;
   }): Promise<void>;
   registerDocumentScanAtomically(
     input: RegisterDocumentScanInput
@@ -1120,10 +1179,13 @@ export class InMemoryReservationStore implements ReservationStore {
       actualOutputTokens: null,
       thinkingTokens: null,
       reservedTokenBudget: evaluation.reservedTokenBudget,
+      reservedOutputTokens: evaluation.reservedOutputTokens,
+      reservedThinkingTokens: evaluation.reservedThinkingTokens,
       reservedCostUsd: evaluation.reservedCostUsd,
       documentGroupId: input.documentGroupId ?? null,
       chunkIndex: input.chunkIndex ?? null,
       totalChunks: input.totalChunks ?? null,
+      isIntermediateChunk: input.isIntermediateChunk === true,
       inputChars: input.totalInputChars ?? 0,
       provider: input.providerName,
       model: input.modelName,
@@ -1178,7 +1240,11 @@ export class InMemoryReservationStore implements ReservationStore {
       operation,
       effectivePlan: evaluation.effectivePlan,
       maxPagesPerDocument: evaluation.maxPagesPerDocument,
-      maxOutputTokens: evaluation.maxOutputTokens
+      maxOutputTokens: evaluation.maxOutputTokens,
+      reservedOutputTokens: evaluation.reservedOutputTokens,
+      reservedThinkingTokens: evaluation.reservedThinkingTokens,
+      reservedTokenBudget: evaluation.reservedTokenBudget,
+      reservedCostUsd: evaluation.reservedCostUsd
     };
   }
 
@@ -1212,11 +1278,14 @@ export class InMemoryReservationStore implements ReservationStore {
         operationId: params.operationId,
         status: "EXPIRED",
         errorCategory: "PROVIDER_TIMEOUT",
-        nowMs: params.nowMs
+        nowMs: params.nowMs,
+        incurredUncertainProviderCost: true,
+        conservativeUsage: params.usage
       });
       throw new GatewayError({
         code: "PROVIDER_TIMEOUT",
-        userMessage: "Rezervasyon süresi dolduğu için geç gelen yanıt iptal edildi."
+        userMessage: "Rezervasyon süresi dolduğu için geç gelen yanıt iptal edildi.",
+        maybeIncurredCost: true
       });
     }
 
@@ -1255,11 +1324,15 @@ export class InMemoryReservationStore implements ReservationStore {
     const consumesFreeSlot = effectivePlan === "FREE" && op.consumesUniqueDocumentSlot;
     const consumesPlusSlot = effectivePlan === "PLUS" && op.consumesUniqueDocumentSlot;
 
-    // Uzun belge ara parçalarında (isIntermediateChunk -> consumesUniqueDocumentSlot=false ve !existingFp)
-    // özellik hakkı yalnızca final sentezde tüketilir; kayıtlı veya tek parça belgede commit anında 1→0 işaretlenir.
+    // Uzun belge ara parçalarında (isIntermediateChunk=true) özellik hakkı asla erken
+    // tüketilmez; yalnızca tek parça analizde veya final sentez tamamlandığında 1→0 işaretlenir.
     const shouldMarkFeatureUsed =
       Boolean(featureKeyToCommit) &&
-      (Boolean(existingFp) || op.consumesUniqueDocumentSlot || op.operationType !== "DOCUMENT_ANALYSIS");
+      op.isIntermediateChunk !== true &&
+      (Boolean(existingFp) ||
+        op.consumesUniqueDocumentSlot ||
+        effectivePlan === "PRO" ||
+        op.operationType !== "DOCUMENT_ANALYSIS");
 
     if (!existingFp && (op.consumesUniqueDocumentSlot || effectivePlan === "PRO")) {
       this.fingerprints.set(fpLookupKey, {
@@ -1437,16 +1510,32 @@ export class InMemoryReservationStore implements ReservationStore {
     status: "FAILED" | "CANCELLED" | "EXPIRED";
     errorCategory: GatewayErrorCode | null;
     nowMs: number;
+    incurredUncertainProviderCost?: boolean;
+    conservativeUsage?: TokenUsageMetadata | null;
   }): Promise<void> {
     const op = this.operations.get(params.operationId);
     if (!op || op.uid !== params.uid) return;
     if (op.status !== "RESERVED" && op.status !== "PROCESSING") return;
 
+    const shouldAccountUncertainCost =
+      params.incurredUncertainProviderCost === true || params.status === "EXPIRED";
+    const uncertainAccounting = shouldAccountUncertainCost
+      ? resolveUncertainCostAccounting(op, params.conservativeUsage)
+      : null;
+
     this.operations.set(params.operationId, {
       ...op,
       status: params.status,
       completedAtMs: params.nowMs,
-      errorCategory: params.errorCategory
+      errorCategory: params.errorCategory,
+      ...(uncertainAccounting
+        ? {
+            actualInputTokens: uncertainAccounting.inputTokens,
+            actualOutputTokens: uncertainAccounting.outputTokens,
+            thinkingTokens: uncertainAccounting.thinkingTokens,
+            incurredUncertainCostUsd: uncertainAccounting.costUsd
+          }
+        : {})
     });
 
     const quota = this.quotas.get(params.uid);
@@ -1478,11 +1567,24 @@ export class InMemoryReservationStore implements ReservationStore {
     if (dayUsage) {
       this.dailyUsage.set(reservedDayKey, {
         ...dayUsage,
+        totalRequests: dayUsage.totalRequests + (uncertainAccounting ? 1 : 0),
         activeReservedRequests: Math.max(0, (dayUsage.activeReservedRequests ?? 0) - 1),
         activeReservedTokens: Math.max(0, (dayUsage.activeReservedTokens ?? 0) - (op.reservedTokenBudget ?? 0)),
         activeReservedCostUsd: Number(
           Math.max(0, (dayUsage.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
         ),
+        totalInputTokens: dayUsage.totalInputTokens + (uncertainAccounting?.inputTokens ?? 0),
+        totalOutputTokens: dayUsage.totalOutputTokens + (uncertainAccounting?.outputTokens ?? 0),
+        totalThinkingTokens: dayUsage.totalThinkingTokens + (uncertainAccounting?.thinkingTokens ?? 0),
+        totalTokens: dayUsage.totalTokens + (uncertainAccounting?.totalTokens ?? 0),
+        totalEstimatedCostUsd: Number(
+          ((dayUsage.totalEstimatedCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+        ),
+        uncertainCostUsd: Number(
+          ((dayUsage.uncertainCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+        ),
+        uncertainCostOperations:
+          (dayUsage.uncertainCostOperations ?? 0) + (uncertainAccounting ? 1 : 0),
         updatedAtMs: params.nowMs
       });
     }
@@ -2420,10 +2522,13 @@ export class FirestoreReservationStore implements ReservationStore {
         actualOutputTokens: null,
         thinkingTokens: null,
         reservedTokenBudget: evaluation.reservedTokenBudget,
+        reservedOutputTokens: evaluation.reservedOutputTokens,
+        reservedThinkingTokens: evaluation.reservedThinkingTokens,
         reservedCostUsd: evaluation.reservedCostUsd,
         documentGroupId: input.documentGroupId ?? null,
         chunkIndex: input.chunkIndex ?? null,
         totalChunks: input.totalChunks ?? null,
+        isIntermediateChunk: input.isIntermediateChunk === true,
         inputChars: input.totalInputChars ?? 0,
         provider: input.providerName,
         model: input.modelName,
@@ -2493,7 +2598,11 @@ export class FirestoreReservationStore implements ReservationStore {
         operation,
         effectivePlan: evaluation.effectivePlan,
         maxPagesPerDocument: evaluation.maxPagesPerDocument,
-        maxOutputTokens: evaluation.maxOutputTokens
+        maxOutputTokens: evaluation.maxOutputTokens,
+        reservedOutputTokens: evaluation.reservedOutputTokens,
+        reservedThinkingTokens: evaluation.reservedThinkingTokens,
+        reservedTokenBudget: evaluation.reservedTokenBudget,
+        reservedCostUsd: evaluation.reservedCostUsd
       };
     });
   }
@@ -2566,10 +2675,15 @@ export class FirestoreReservationStore implements ReservationStore {
             : this.db.collection("systemUsage").doc(reservedDayKey);
         const reservedUsageSnap =
           reservedDayKey === dayKey ? globalSnap : await tx.get(reservedUsageRef);
+        const expiredAccounting = resolveUncertainCostAccounting(op, params.usage);
         tx.update(operationRef, {
           status: "EXPIRED",
           completedAtMs: params.nowMs,
-          errorCategory: "PROVIDER_TIMEOUT"
+          errorCategory: "PROVIDER_TIMEOUT",
+          actualInputTokens: expiredAccounting.inputTokens,
+          actualOutputTokens: expiredAccounting.outputTokens,
+          thinkingTokens: expiredAccounting.thinkingTokens,
+          incurredUncertainCostUsd: expiredAccounting.costUsd
         });
         if (quotaSnap.exists) {
           const q = quotaSnap.data() as UserQuotaDoc;
@@ -2581,17 +2695,30 @@ export class FirestoreReservationStore implements ReservationStore {
         if (reservedUsageSnap.exists) {
           const u = reservedUsageSnap.data() as SystemUsageDailyDoc;
           tx.update(reservedUsageRef, {
+            totalRequests: u.totalRequests + 1,
             activeReservedRequests: Math.max(0, (u.activeReservedRequests ?? 0) - 1),
             activeReservedTokens: Math.max(0, (u.activeReservedTokens ?? 0) - (op.reservedTokenBudget ?? 0)),
             activeReservedCostUsd: Number(
               Math.max(0, (u.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
             ),
+            totalInputTokens: u.totalInputTokens + expiredAccounting.inputTokens,
+            totalOutputTokens: u.totalOutputTokens + expiredAccounting.outputTokens,
+            totalThinkingTokens: u.totalThinkingTokens + expiredAccounting.thinkingTokens,
+            totalTokens: u.totalTokens + expiredAccounting.totalTokens,
+            totalEstimatedCostUsd: Number(
+              ((u.totalEstimatedCostUsd ?? 0) + expiredAccounting.costUsd).toFixed(6)
+            ),
+            uncertainCostUsd: Number(
+              ((u.uncertainCostUsd ?? 0) + expiredAccounting.costUsd).toFixed(6)
+            ),
+            uncertainCostOperations: (u.uncertainCostOperations ?? 0) + 1,
             updatedAtMs: params.nowMs
           });
         }
         throw new GatewayError({
           code: "PROVIDER_TIMEOUT",
-          userMessage: "Rezervasyon süresi dolduğu için geç gelen yanıt iptal edildi."
+          userMessage: "Rezervasyon süresi dolduğu için geç gelen yanıt iptal edildi.",
+          maybeIncurredCost: true
         });
       }
 
@@ -2656,7 +2783,11 @@ export class FirestoreReservationStore implements ReservationStore {
       const featureKeyToCommit = op.featureKey ?? undefined;
       const shouldMarkFeatureUsed =
         Boolean(featureKeyToCommit) &&
-        (fpSnap.exists || op.consumesUniqueDocumentSlot || op.operationType !== "DOCUMENT_ANALYSIS");
+        op.isIntermediateChunk !== true &&
+        (fpSnap.exists ||
+          op.consumesUniqueDocumentSlot ||
+          effectivePlan === "PRO" ||
+          op.operationType !== "DOCUMENT_ANALYSIS");
 
       let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
       let nextPlusUsed =
@@ -2878,6 +3009,8 @@ export class FirestoreReservationStore implements ReservationStore {
     status: "FAILED" | "CANCELLED" | "EXPIRED";
     errorCategory: GatewayErrorCode | null;
     nowMs: number;
+    incurredUncertainProviderCost?: boolean;
+    conservativeUsage?: TokenUsageMetadata | null;
   }): Promise<void> {
     const quotaRef = this.db.collection("userQuotas").doc(params.uid);
     const operationRef = this.db.collection("userOperations").doc(params.operationId);
@@ -2897,11 +3030,24 @@ export class FirestoreReservationStore implements ReservationStore {
       const reservedDayKey = utcDayKey(op.reservedAtMs);
       const reservedUsageRef = this.db.collection("systemUsage").doc(reservedDayKey);
       const reservedUsageSnap = await tx.get(reservedUsageRef);
+      const shouldAccountUncertainCost =
+        params.incurredUncertainProviderCost === true || params.status === "EXPIRED";
+      const uncertainAccounting = shouldAccountUncertainCost
+        ? resolveUncertainCostAccounting(op, params.conservativeUsage)
+        : null;
 
       tx.update(operationRef, {
         status: params.status,
         completedAtMs: params.nowMs,
-        errorCategory: params.errorCategory
+        errorCategory: params.errorCategory,
+        ...(uncertainAccounting
+          ? {
+              actualInputTokens: uncertainAccounting.inputTokens,
+              actualOutputTokens: uncertainAccounting.outputTokens,
+              thinkingTokens: uncertainAccounting.thinkingTokens,
+              incurredUncertainCostUsd: uncertainAccounting.costUsd
+            }
+          : {})
       });
 
       if (quotaSnap.exists) {
@@ -2929,11 +3075,24 @@ export class FirestoreReservationStore implements ReservationStore {
       if (reservedUsageSnap.exists) {
         const u = reservedUsageSnap.data() as SystemUsageDailyDoc;
         tx.update(reservedUsageRef, {
+          totalRequests: u.totalRequests + (uncertainAccounting ? 1 : 0),
           activeReservedRequests: Math.max(0, (u.activeReservedRequests ?? 0) - 1),
           activeReservedTokens: Math.max(0, (u.activeReservedTokens ?? 0) - (op.reservedTokenBudget ?? 0)),
           activeReservedCostUsd: Number(
             Math.max(0, (u.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
           ),
+          totalInputTokens: u.totalInputTokens + (uncertainAccounting?.inputTokens ?? 0),
+          totalOutputTokens: u.totalOutputTokens + (uncertainAccounting?.outputTokens ?? 0),
+          totalThinkingTokens: u.totalThinkingTokens + (uncertainAccounting?.thinkingTokens ?? 0),
+          totalTokens: u.totalTokens + (uncertainAccounting?.totalTokens ?? 0),
+          totalEstimatedCostUsd: Number(
+            ((u.totalEstimatedCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+          ),
+          uncertainCostUsd: Number(
+            ((u.uncertainCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+          ),
+          uncertainCostOperations:
+            (u.uncertainCostOperations ?? 0) + (uncertainAccounting ? 1 : 0),
           updatedAtMs: params.nowMs
         });
       }

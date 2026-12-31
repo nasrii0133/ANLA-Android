@@ -1585,14 +1585,14 @@ describe("6. Production Hardening, Maliyet Tahmini ve Provider Factory GÃ¼venliÄ
     const raceCfg = {
       ...CLOSED_TEST_PRODUCTION_CONFIG,
       maxGlobalDailyRequests: 50,
-      maxGlobalDailyTokens: 2_500,
+      maxGlobalDailyTokens: 5_000,
       maxEstimatedDailyCostUsd: 0.5
     };
     const raceStore = new InMemoryReservationStore(raceCfg, now);
     raceStore.aiControl = {
       ...createDefaultAiControlDoc(now),
       maxGlobalDailyRequests: 50,
-      maxGlobalDailyTokens: 2_500,
+      maxGlobalDailyTokens: 5_000,
       maxGlobalDailyCostUsd: 0.5
     };
     const raceProvider = new MockGeminiProvider("SUCCESS", 15);

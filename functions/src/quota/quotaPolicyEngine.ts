@@ -1,10 +1,9 @@
 import {
   CostGuardConfig,
-  estimateOperationCostUsd,
+  computeWorstCaseReservation,
   isServerVerifiedTestUid,
   maxChunksForPlan,
   maxInputCharsForPlan,
-  maxOutputTokensForPlan,
   maxPagesForPlan,
   maxTotalDocumentCharsForPlan
 } from "../config/costGuardConfig";
@@ -39,6 +38,8 @@ export interface QuotaPolicyEvaluation {
   readonly willConsumeUniqueDocumentSlot: boolean;
   readonly maxPagesPerDocument: number;
   readonly maxOutputTokens: number;
+  readonly reservedOutputTokens: number;
+  readonly reservedThinkingTokens: number;
   readonly reservedTokenBudget: number;
   readonly reservedCostUsd: number;
 }
@@ -318,13 +319,15 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
-  const planMaxOutputTokens = maxOutputTokensForPlan(effectivePlan, config);
-  const reservedTokenBudget = input.estimatedInputTokens;
-  const reservedCostUsd = estimateOperationCostUsd({
+  const worstCase = computeWorstCaseReservation({
     model: config.economicModel,
-    inputTokens: input.estimatedInputTokens,
-    outputTokens: Math.min(planMaxOutputTokens, 2_048)
+    effectivePlan,
+    estimatedInputTokens: input.estimatedInputTokens,
+    config
   });
+  const planMaxOutputTokens = worstCase.reservedOutputTokens;
+  const reservedTokenBudget = worstCase.reservedTokenBudget;
+  const reservedCostUsd = worstCase.reservedCostUsd;
 
   const inFlightGlobalTokens = Math.max(0, globalUsage.activeReservedTokens ?? 0);
   const effectiveGlobalTokenLimit = Math.min(
@@ -464,6 +467,8 @@ export function evaluateServerQuotaPolicy(
     willConsumeUniqueDocumentSlot,
     maxPagesPerDocument,
     maxOutputTokens: planMaxOutputTokens,
+    reservedOutputTokens: worstCase.reservedOutputTokens,
+    reservedThinkingTokens: worstCase.reservedThinkingTokens,
     reservedTokenBudget,
     reservedCostUsd
   };

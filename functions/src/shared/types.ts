@@ -316,10 +316,15 @@ export interface UserOperationDoc {
   thinkingTokens: number | null;
   /** Atomik global token & tahmini maliyet rezervasyonu (rollback / TTL kurtarma için) */
   reservedTokenBudget?: number;
+  reservedOutputTokens?: number;
+  reservedThinkingTokens?: number;
   reservedCostUsd?: number;
+  /** Başlatılan ancak timeout/iptal/bozuk yanıtla biten çağrının muhafazakâr maliyet kaydı */
+  incurredUncertainCostUsd?: number;
   documentGroupId?: string | null;
   chunkIndex?: number | null;
   totalChunks?: number | null;
+  isIntermediateChunk?: boolean;
   inputChars?: number;
   provider: string;
   model: string;
@@ -375,6 +380,9 @@ export interface SystemUsageDailyDoc {
   totalEstimatedCostUsd?: number;
   /** Aktif işlemlerdeki en kötü senaryo tahmini maliyet rezervasyonu (USD) */
   activeReservedCostUsd?: number;
+  /** Timeout/iptal/MAX_TOKENS gibi belirsiz sonuçlanan çağrılardan yazılan muhafazakâr maliyet (USD) */
+  uncertainCostUsd?: number;
+  uncertainCostOperations?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalThinkingTokens: number;

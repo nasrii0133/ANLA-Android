@@ -215,6 +215,66 @@ export function estimateOperationCostUsd(params: {
   return Number(usd.toFixed(6));
 }
 
+/**
+ * Gemini 3 ailesinde `thinkingLevel: "minimal"` gönderildiği ve düşünme tokenları output
+ * katmanından ücretlendirildiği için rezervasyonda muhafazakâr minimal düşünme tamponu ayrılır.
+ */
+export const GEMINI3_MINIMAL_THINKING_RESERVE_TOKENS = 256;
+
+export function reservedThinkingTokensForModel(
+  model: string,
+  config: CostGuardConfig
+): number {
+  const configured = Math.max(0, Math.floor(config.thinkingBudgetTokens));
+  const normalized = model.trim().toLowerCase();
+  if (normalized.startsWith("gemini-3")) {
+    return Math.max(configured, GEMINI3_MINIMAL_THINKING_RESERVE_TOKENS);
+  }
+  return configured;
+}
+
+export interface WorstCaseReservationBudget {
+  readonly reservedInputTokens: number;
+  readonly reservedOutputTokens: number;
+  readonly reservedThinkingTokens: number;
+  readonly reservedTokenBudget: number;
+  readonly reservedCostUsd: number;
+}
+
+/**
+ * Gemini çağrısından ÖNCE Firestore transaction içinde ayrılacak plan-duyarlı en kötü senaryo
+ * token ve maliyet rezervasyonunu hesaplar:
+ * - FREE: 2.048 output token + düşünme tamponu
+ * - PLUS: 4.096 output token + düşünme tamponu
+ * - PRO:  8.192 output token + düşünme tamponu
+ */
+export function computeWorstCaseReservation(params: {
+  readonly model: string;
+  readonly effectivePlan: PlanTier;
+  readonly estimatedInputTokens: number;
+  readonly config: CostGuardConfig;
+}): WorstCaseReservationBudget {
+  const reservedInputTokens = Math.max(0, Math.ceil(params.estimatedInputTokens));
+  const reservedOutputTokens = maxOutputTokensForPlan(params.effectivePlan, params.config);
+  const reservedThinkingTokens = reservedThinkingTokensForModel(params.model, params.config);
+  const reservedTokenBudget =
+    reservedInputTokens + reservedOutputTokens + reservedThinkingTokens;
+  const reservedCostUsd = estimateOperationCostUsd({
+    model: params.model,
+    inputTokens: reservedInputTokens,
+    outputTokens: reservedOutputTokens,
+    thinkingTokens: reservedThinkingTokens
+  });
+
+  return {
+    reservedInputTokens,
+    reservedOutputTokens,
+    reservedThinkingTokens,
+    reservedTokenBudget,
+    reservedCostUsd
+  };
+}
+
 export function createFailClosedAiControlDoc(nowMs: number): SystemAiControlDoc {
   return {
     aiEnabled: false,

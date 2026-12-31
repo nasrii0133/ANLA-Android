@@ -310,7 +310,8 @@ export class LiveGeminiProvider implements ServerAiProvider {
         throw new GatewayError({
           code: "PROVIDER_TIMEOUT",
           userMessage: "Yapay zekâ servisi yanıt süresi aşıldı veya işlem iptal edildi.",
-          retryable: false
+          retryable: false,
+          maybeIncurredCost: true
         });
       }
       this.emitSafeDiagnostic({
@@ -400,7 +401,8 @@ export class LiveGeminiProvider implements ServerAiProvider {
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
         userMessage: "Yapay zekâ yanıtı okunamadı.",
-        retryable: false
+        retryable: false,
+        maybeIncurredCost: true
       });
     }
 
@@ -408,7 +410,8 @@ export class LiveGeminiProvider implements ServerAiProvider {
       throw new GatewayError({
         code: "SAFETY_BLOCKED",
         userMessage: "Belge içeriği güvenlik politikaları nedeniyle analiz edilemedi.",
-        retryable: false
+        retryable: false,
+        maybeIncurredCost: true
       });
     }
 
@@ -418,14 +421,16 @@ export class LiveGeminiProvider implements ServerAiProvider {
       throw new GatewayError({
         code: "SAFETY_BLOCKED",
         userMessage: "Belge yanıtı güvenlik politikaları nedeniyle engellendi.",
-        retryable: false
+        retryable: false,
+        maybeIncurredCost: true
       });
     }
     if (finishReason === "MAX_TOKENS") {
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
         userMessage: "Yapay zekâ yanıtı çıktı sınırına ulaştığı için tamamlanamadı.",
-        retryable: false
+        retryable: false,
+        maybeIncurredCost: true
       });
     }
 

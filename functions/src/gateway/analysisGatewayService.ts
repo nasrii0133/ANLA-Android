@@ -209,7 +209,10 @@ export class AnalysisGatewayService {
       ? sanitizeTextForAiProvider(validated.normalizedQuestion).sanitizedText
       : undefined;
 
+    let providerDispatched = false;
+    let receivedProviderResult: ProviderGenerationResult | null = null;
     try {
+      providerDispatched = true;
       const aiResult = await this.runProviderWithTimeout(
         {
           operationId: validated.operationId,
@@ -229,15 +232,19 @@ export class AnalysisGatewayService {
         },
         this.config.providerTimeoutMs
       );
+      receivedProviderResult = aiResult;
 
-      // Sağlayıcı çıktısı boş veya bozuk JSON ise belge hakkı tüketilmez
+      // Sağlayıcı çıktısı boş veya bozuk JSON ise belge hakkı tüketilmez;
+      // ancak başlatılmış Gemini yanıtı ücretsizmiş gibi sıfırlanmaz.
       this.validateStructuredJsonOutput(validated.operationType, aiResult.structuredJson);
 
-      // usageMetadata eksikse muhafazakâr tahmin kullanılarak token takibi korunur
+      // usageMetadata eksik veya eksik alanlıysa muhafazakâr tahminle başlatılan çağrı ücretsiz sayılmaz
       const effectiveUsage = this.reconcileUsageMetadata(
         aiResult.usage,
         estimatedInputTokens,
-        aiResult.structuredJson.length
+        aiResult.structuredJson.length,
+        reservation.reservedOutputTokens,
+        reservation.reservedThinkingTokens
       );
 
       // 4. Atomik commit: benzersiz belge hakkı (gerekirse) + token/istek sayaçları güncellenir
@@ -282,6 +289,28 @@ export class AnalysisGatewayService {
               userMessage: "Belge analizi sırasında beklenmeyen bir sunucu hatası oluştu."
             });
 
+      // Başlatılan Gemini çağrısı timeout, iptal, MAX_TOKENS, SAFETY_BLOCKED veya HTTP 200 bozuk JSON
+      // ile sonuçlandıysa kullanıcı belge hakkı korunur ancak global maliyet/token koruması
+      // kanıtsız sıfır maliyet varsayımı yapmaz (muhafazakâr maliyet kaydedilir).
+      const incurredUncertainProviderCost =
+        providerDispatched &&
+        (isCancelled ||
+          gatewayErr.maybeIncurredCost ||
+          gatewayErr.code === "PROVIDER_TIMEOUT" ||
+          gatewayErr.code === "SAFETY_BLOCKED" ||
+          receivedProviderResult !== null);
+
+      const conservativeUsage =
+        receivedProviderResult !== null
+          ? this.reconcileUsageMetadata(
+              receivedProviderResult.usage,
+              estimatedInputTokens,
+              receivedProviderResult.structuredJson.length,
+              reservation.reservedOutputTokens,
+              reservation.reservedThinkingTokens
+            )
+          : null;
+
       // Başarısız veya iptal edilen işlemde benzersiz belge hakkı tüketilmez ve kilit serbest bırakılır
       await this.store.releaseFailedOrCancelled({
         uid: auth.uid,
@@ -289,7 +318,9 @@ export class AnalysisGatewayService {
         operationId: validated.operationId,
         status: isCancelled ? "CANCELLED" : "FAILED",
         errorCategory: gatewayErr.code,
-        nowMs: this.clock()
+        nowMs: this.clock(),
+        incurredUncertainProviderCost,
+        conservativeUsage
       });
 
       throw gatewayErr;
@@ -307,7 +338,8 @@ export class AnalysisGatewayService {
           new GatewayError({
             code: "PROVIDER_TIMEOUT",
             userMessage: "Yapay zekâ yanıt süresi aşıldı. Lütfen tekrar deneyin.",
-            retryable: false
+            retryable: false,
+            maybeIncurredCost: true
           })
         );
       }, timeoutMs);
@@ -329,7 +361,8 @@ export class AnalysisGatewayService {
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
         userMessage: "Yapay zekâ servisinden boş yanıt alındı. Lütfen tekrar deneyin.",
-        retryable: true
+        retryable: true,
+        maybeIncurredCost: true
       });
     }
 
@@ -340,7 +373,8 @@ export class AnalysisGatewayService {
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
         userMessage: "Yapay zekâ yanıtı geçerli JSON biçiminde değil. Lütfen tekrar deneyin.",
-        retryable: false
+        retryable: false,
+        maybeIncurredCost: true
       });
     }
 
@@ -348,7 +382,8 @@ export class AnalysisGatewayService {
       throw new GatewayError({
         code: "PROVIDER_UNAVAILABLE",
         userMessage: "Yapay zekâ yanıt şeması beklenen biçimde değil.",
-        retryable: false
+        retryable: false,
+        maybeIncurredCost: true
       });
     }
 
@@ -360,7 +395,8 @@ export class AnalysisGatewayService {
         throw new GatewayError({
           code: "PROVIDER_UNAVAILABLE",
           userMessage: "Yapay zekâ yanıtında zorunlu analiz alanı eksik.",
-          retryable: false
+          retryable: false,
+          maybeIncurredCost: true
         });
       }
     }
@@ -369,17 +405,36 @@ export class AnalysisGatewayService {
   private reconcileUsageMetadata(
     usage: TokenUsageMetadata | null,
     estimatedInputTokens: number,
-    outputCharLength: number
+    outputCharLength: number,
+    reservedMaxOutputTokens: number,
+    reservedThinkingTokens: number
   ): TokenUsageMetadata {
+    const safeEstInput = Math.max(1, Math.ceil(estimatedInputTokens));
     if (usage && usage.totalTokenCount > 0) {
-      return usage;
+      const promptTokens =
+        usage.promptTokenCount > 0 ? usage.promptTokenCount : safeEstInput;
+      const outputTokens = Math.max(0, usage.candidatesTokenCount);
+      const thinkingTokens = Math.max(0, usage.thoughtsTokenCount);
+      const sum = promptTokens + outputTokens + thinkingTokens;
+      return {
+        promptTokenCount: promptTokens,
+        candidatesTokenCount: outputTokens,
+        thoughtsTokenCount: thinkingTokens,
+        totalTokenCount: Math.max(usage.totalTokenCount, sum)
+      };
     }
-    const fallbackOutput = Math.max(50, Math.ceil(outputCharLength / 3.3));
+    // usageMetadata eksikse başlatılan Gemini çağrısı ücretsiz sayılmaz:
+    // muhafazakâr input + çıktı tahmini (en az 512 / plan sınırı) + düşünme tamponu yazılır.
+    const fallbackOutput = Math.max(
+      Math.ceil(outputCharLength / 3.3),
+      Math.min(reservedMaxOutputTokens, 512)
+    );
+    const fallbackThinking = Math.max(0, reservedThinkingTokens);
     return {
-      promptTokenCount: estimatedInputTokens,
+      promptTokenCount: safeEstInput,
       candidatesTokenCount: fallbackOutput,
-      thoughtsTokenCount: 0,
-      totalTokenCount: estimatedInputTokens + fallbackOutput
+      thoughtsTokenCount: fallbackThinking,
+      totalTokenCount: safeEstInput + fallbackOutput + fallbackThinking
     };
   }
 

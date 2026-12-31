@@ -5,12 +5,15 @@ export class GatewayError extends Error {
   public readonly userMessage: string;
   public readonly retryable: boolean;
   public readonly retryAfterSeconds?: number;
+  /** Başlatılmış Gemini çağrısında upstream maliyet oluşmuş olabileceğini işaretler */
+  public readonly maybeIncurredCost: boolean;
 
   constructor(params: {
     code: GatewayErrorCode;
     userMessage: string;
     retryable?: boolean;
     retryAfterSeconds?: number;
+    maybeIncurredCost?: boolean;
   }) {
     super(`${params.code}: ${params.userMessage}`);
     this.name = "GatewayError";
@@ -18,6 +21,7 @@ export class GatewayError extends Error {
     this.userMessage = params.userMessage;
     this.retryable = params.retryable ?? false;
     this.retryAfterSeconds = params.retryAfterSeconds;
+    this.maybeIncurredCost = params.maybeIncurredCost ?? false;
   }
 }
 
