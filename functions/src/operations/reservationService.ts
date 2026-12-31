@@ -246,12 +246,18 @@ export function buildQuotaSnapshot(
       ? "NONE"
       : entitlement.status;
 
+  const planAllowedByControl =
+    aiControl.internalTestOnly === true
+      ? isServerVerifiedTestUid(normalized.uid, aiControl) &&
+        (effectivePlan === "FREE" || aiControl.premiumAnalysisEnabled)
+      : effectivePlan === "FREE"
+        ? aiControl.freeAnalysisEnabled
+        : aiControl.premiumAnalysisEnabled;
+
   const aiAvailableForUser =
     aiControl.aiEnabled &&
     !aiControl.maintenanceMode &&
-    (aiControl.internalTestOnly === true
-      ? isServerVerifiedTestUid(normalized.uid, aiControl)
-      : true);
+    planAllowedByControl;
 
   const knownDocumentFingerprints = knownDocuments
     ? knownDocuments.map((d) => d.fingerprint)
@@ -288,7 +294,10 @@ export function buildQuotaSnapshot(
           ? Math.max(config.maxDailyRequestsPerUser, 150)
           : config.maxDailyRequestsPerUser,
     dailyTokenCount: normalized.dailyTokenCount,
-    dailyTokenLimit: config.maxDailyInputTokensPerUser,
+    dailyTokenLimit:
+      effectivePlan === "PRO"
+        ? Math.max(config.maxDailyInputTokensPerUser, 500_000)
+        : config.maxDailyInputTokensPerUser,
     aiEnabled: aiAvailableForUser,
     verifiedAtMs: nowMs,
     policyVersion: 2,
@@ -1156,11 +1165,23 @@ export class InMemoryReservationStore implements ReservationStore {
     const normalizedQuota = normalizeQuotaWindows(quota, params.nowMs);
     const entitlement =
       this.entitlements.get(params.uid) ?? createDefaultFreeEntitlementDoc(params.uid);
+    const effectivePlan = resolveEffectivePlan(entitlement, params.uid, params.nowMs);
+    const plusLimit =
+      normalizedQuota.plusMonthlyDocumentLimit ?? this.config.plusMonthlyDocumentLimit;
+    const activeCycleId = entitlement.currentCycleId ?? normalizedQuota.plusCycleId ?? null;
+    const currentPlusUsed =
+      effectivePlan === "PLUS" && activeCycleId && normalizedQuota.plusCycleId === activeCycleId
+        ? (normalizedQuota.plusCycleUsedDocuments ?? 0)
+        : 0;
 
     const fpLookupKey = this.fpKey(params.uid, op.documentFingerprint);
     const existingFp = this.fingerprints.get(fpLookupKey);
     const featureKeyToCommit = op.featureKey ?? undefined;
     let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
+    let nextPlusUsed =
+      effectivePlan === "PLUS" ? currentPlusUsed : (normalizedQuota.plusCycleUsedDocuments ?? 0);
+    const consumesFreeSlot = effectivePlan === "FREE" && op.consumesUniqueDocumentSlot;
+    const consumesPlusSlot = effectivePlan === "PLUS" && op.consumesUniqueDocumentSlot;
 
     // Uzun belge ara parçalarında (isIntermediateChunk -> consumesUniqueDocumentSlot=false ve !existingFp)
     // özellik hakkı yalnızca final sentezde tüketilir; kayıtlı veya tek parça belgede commit anında 1→0 işaretlenir.
@@ -1168,7 +1189,7 @@ export class InMemoryReservationStore implements ReservationStore {
       Boolean(featureKeyToCommit) &&
       (Boolean(existingFp) || op.consumesUniqueDocumentSlot || op.operationType !== "DOCUMENT_ANALYSIS");
 
-    if (!existingFp && op.consumesUniqueDocumentSlot) {
+    if (!existingFp && (op.consumesUniqueDocumentSlot || effectivePlan === "PRO")) {
       this.fingerprints.set(fpLookupKey, {
         uid: params.uid,
         fingerprint: op.documentFingerprint,
@@ -1181,10 +1202,14 @@ export class InMemoryReservationStore implements ReservationStore {
           ? withFeatureConsumed(undefined, featureKeyToCommit, params.nowMs)
           : undefined
       });
-      consumedUniqueDocuments = Math.min(
-        normalizedQuota.freeUniqueDocumentLimit,
-        consumedUniqueDocuments + 1
-      );
+      if (consumesFreeSlot) {
+        consumedUniqueDocuments = Math.min(
+          normalizedQuota.freeUniqueDocumentLimit,
+          consumedUniqueDocuments + 1
+        );
+      } else if (consumesPlusSlot) {
+        nextPlusUsed = Math.min(plusLimit, currentPlusUsed + 1);
+      }
     } else if (existingFp) {
       this.fingerprints.set(fpLookupKey, {
         ...existingFp,
@@ -1229,11 +1254,15 @@ export class InMemoryReservationStore implements ReservationStore {
 
     const updatedQuota: UserQuotaDoc = {
       ...normalizedQuota,
+      planTier: effectivePlan,
       consumedUniqueDocuments,
       remainingUniqueDocuments: Math.max(
         0,
         normalizedQuota.freeUniqueDocumentLimit - consumedUniqueDocuments
       ),
+      plusMonthlyDocumentLimit: plusLimit,
+      plusCycleId: effectivePlan === "PLUS" ? activeCycleId : (normalizedQuota.plusCycleId ?? null),
+      plusCycleUsedDocuments: nextPlusUsed,
       activeOperationsCount: Math.max(0, normalizedQuota.activeOperationsCount - 1),
       dailyRequestCount: normalizedQuota.dailyRequestCount + 1,
       dailyTokenCount: normalizedQuota.dailyTokenCount + params.usage.totalTokenCount,
@@ -1243,16 +1272,15 @@ export class InMemoryReservationStore implements ReservationStore {
     };
 
     this.quotas.set(params.uid, updatedQuota);
-    if (params.identityKeys?.canAccessPersistentLedger) {
-      const committedDocToken = op.consumesUniqueDocumentSlot
-        ? (params.identityKeys.deriveDocumentTokens?.(op.documentFingerprint)?.activeToken ?? null)
-        : null;
+    if (consumesFreeSlot && params.identityKeys?.canAccessPersistentLedger) {
+      const committedDocToken =
+        params.identityKeys.deriveDocumentTokens?.(op.documentFingerprint)?.activeToken ?? null;
       this.writeActiveLedgers({
         identityKeys: params.identityKeys,
         uid: params.uid,
         freeLimit: updatedQuota.freeUniqueDocumentLimit,
         consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
-        activeFreeSlotDelta: op.consumesUniqueDocumentSlot ? -1 : 0,
+        activeFreeSlotDelta: -1,
         earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
         mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
         addedDocKeyedHash: committedDocToken,
@@ -2458,13 +2486,27 @@ export class FirestoreReservationStore implements ReservationStore {
         this.config.failClosedOnMissingConfig
       );
 
+      const effectivePlan = resolveEffectivePlan(entitlement, params.uid, params.nowMs);
+      const plusLimit =
+        normalizedQuota.plusMonthlyDocumentLimit ?? this.config.plusMonthlyDocumentLimit;
+      const activeCycleId = entitlement.currentCycleId ?? normalizedQuota.plusCycleId ?? null;
+      const currentPlusUsed =
+        effectivePlan === "PLUS" && activeCycleId && normalizedQuota.plusCycleId === activeCycleId
+          ? (normalizedQuota.plusCycleUsedDocuments ?? 0)
+          : 0;
+
       const featureKeyToCommit = op.featureKey ?? undefined;
       const shouldMarkFeatureUsed =
         Boolean(featureKeyToCommit) &&
         (fpSnap.exists || op.consumesUniqueDocumentSlot || op.operationType !== "DOCUMENT_ANALYSIS");
 
       let consumedUniqueDocuments = normalizedQuota.consumedUniqueDocuments;
-      if (!fpSnap.exists && op.consumesUniqueDocumentSlot) {
+      let nextPlusUsed =
+        effectivePlan === "PLUS" ? currentPlusUsed : (normalizedQuota.plusCycleUsedDocuments ?? 0);
+      const consumesFreeSlot = effectivePlan === "FREE" && op.consumesUniqueDocumentSlot;
+      const consumesPlusSlot = effectivePlan === "PLUS" && op.consumesUniqueDocumentSlot;
+
+      if (!fpSnap.exists && (op.consumesUniqueDocumentSlot || effectivePlan === "PRO")) {
         const fpDoc: DocumentFingerprintDoc = {
           uid: params.uid,
           fingerprint: op.documentFingerprint,
@@ -2478,10 +2520,14 @@ export class FirestoreReservationStore implements ReservationStore {
             : {})
         };
         tx.set(fpRef, fpDoc);
-        consumedUniqueDocuments = Math.min(
-          normalizedQuota.freeUniqueDocumentLimit,
-          consumedUniqueDocuments + 1
-        );
+        if (consumesFreeSlot) {
+          consumedUniqueDocuments = Math.min(
+            normalizedQuota.freeUniqueDocumentLimit,
+            consumedUniqueDocuments + 1
+          );
+        } else if (consumesPlusSlot) {
+          nextPlusUsed = Math.min(plusLimit, currentPlusUsed + 1);
+        }
       } else if (fpSnap.exists) {
         const existingFp = fpSnap.data() as DocumentFingerprintDoc;
         tx.update(fpRef, {
@@ -2529,11 +2575,15 @@ export class FirestoreReservationStore implements ReservationStore {
 
       const updatedQuota: UserQuotaDoc = {
         ...normalizedQuota,
+        planTier: effectivePlan,
         consumedUniqueDocuments,
         remainingUniqueDocuments: Math.max(
           0,
           normalizedQuota.freeUniqueDocumentLimit - consumedUniqueDocuments
         ),
+        plusMonthlyDocumentLimit: plusLimit,
+        plusCycleId: effectivePlan === "PLUS" ? activeCycleId : (normalizedQuota.plusCycleId ?? null),
+        plusCycleUsedDocuments: nextPlusUsed,
         activeOperationsCount: Math.max(0, normalizedQuota.activeOperationsCount - 1),
         dailyRequestCount: normalizedQuota.dailyRequestCount + 1,
         dailyTokenCount: normalizedQuota.dailyTokenCount + params.usage.totalTokenCount,
@@ -2556,33 +2606,34 @@ export class FirestoreReservationStore implements ReservationStore {
           };
 
       tx.set(quotaRef, updatedQuota);
-      const committedDocToken = op.consumesUniqueDocumentSlot
-        ? (params.identityKeys?.deriveDocumentTokens?.(op.documentFingerprint)?.activeToken ?? null)
-        : null;
-      for (const entry of writeEntries) {
-        const existing = existingLedgersById.get(entry.id);
-        tx.set(
-          this.db.collection("quotaIdentityLedger").doc(entry.id),
-          withLedgerExpireAt(
-            buildUpdatedLedgerDoc({
-              existing,
-              identityType: entry.identityType,
-              keyVersion: params.identityKeys?.keyVersion ?? "v1",
-              freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
-              consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
-              activeFreeSlotReservations: Math.max(
-                0,
-                (existing?.activeFreeSlotReservations ?? 0) - (op.consumesUniqueDocumentSlot ? 1 : 0)
-              ),
-              uid: params.uid,
-              nowMs: params.nowMs,
-              config: this.config,
-              earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
-              mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
-              addedDocKeyedHash: committedDocToken
-            })
-          )
-        );
+      if (consumesFreeSlot) {
+        const committedDocToken =
+          params.identityKeys?.deriveDocumentTokens?.(op.documentFingerprint)?.activeToken ?? null;
+        for (const entry of writeEntries) {
+          const existing = existingLedgersById.get(entry.id);
+          tx.set(
+            this.db.collection("quotaIdentityLedger").doc(entry.id),
+            withLedgerExpireAt(
+              buildUpdatedLedgerDoc({
+                existing,
+                identityType: entry.identityType,
+                keyVersion: params.identityKeys?.keyVersion ?? "v1",
+                freeUniqueDocumentLimit: updatedQuota.freeUniqueDocumentLimit,
+                consumedUniqueDocuments: updatedQuota.consumedUniqueDocuments,
+                activeFreeSlotReservations: Math.max(
+                  0,
+                  (existing?.activeFreeSlotReservations ?? 0) - 1
+                ),
+                uid: params.uid,
+                nowMs: params.nowMs,
+                config: this.config,
+                earliestGrantIssuedAtMs: reconciled.earliestGrantIssuedAtMs,
+                mergedDocKeyedHashes: reconciled.mergedDocKeyedHashes,
+                addedDocKeyedHash: committedDocToken
+              })
+            )
+          );
+        }
       }
       tx.update(operationRef, {
         status: "COMPLETED",

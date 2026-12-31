@@ -237,9 +237,14 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
+  const effectiveUserDailyTokenLimit =
+    effectivePlan === "PRO"
+      ? Math.max(config.maxDailyInputTokensPerUser, 500_000)
+      : config.maxDailyInputTokensPerUser;
+
   if (
     normalizedQuota.dailyTokenCount + input.estimatedInputTokens >
-    config.maxDailyInputTokensPerUser
+    effectiveUserDailyTokenLimit
   ) {
     throw new GatewayError({
       code: "TOKEN_BUDGET_EXCEEDED",
