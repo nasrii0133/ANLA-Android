@@ -437,8 +437,8 @@ fun PremiumPlanScreen(
                 // 3. Seçilebilir Karşılaştırmalı Plan Kartları (Plus & Pro — belirgin kademe ayrımı)
                 SelectablePlanRowCard(
                     title = "ANLA Plus",
-                    subtitle = "Ayda ${SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT} benzersiz belge",
-                    highlightNote = "Düzenli belge tarama, özet ve karşılaştırma için",
+                    subtitle = "Ayda ${SubscriptionCatalog.PLUS_MONTHLY_DOCUMENT_LIMIT} benzersiz belge • ${SubscriptionCatalog.PLUS_MAX_PAGES_PER_DOCUMENT} sayfa/belge",
+                    highlightNote = "30 sayfaya kadar belge tarama, bölüm bazlı özet ve karşılaştırma",
                     priceText = plusRawPrice,
                     periodLabel = if (plusIsLive) {
                         stringResource(R.string.premium_period_monthly)
@@ -457,8 +457,8 @@ fun PremiumPlanScreen(
 
                 SelectablePlanRowCard(
                     title = "ANLA Pro",
-                    subtitle = "Sınırsız belge*",
-                    highlightNote = "Yoğun kullanım ve kesintisiz belge akışı için",
+                    subtitle = "Sınırsız belge* • ${SubscriptionCatalog.PRO_MAX_PAGES_PER_DOCUMENT} sayfa/belge",
+                    highlightNote = "100 sayfaya kadar eksiksiz uzun belge analizi ve yoğun kullanım",
                     priceText = proRawPrice,
                     periodLabel = if (proIsLive) {
                         stringResource(R.string.premium_period_monthly)
@@ -604,7 +604,7 @@ fun PremiumPlanScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Toplam ${quotaState.maxFreeDocuments} benzersiz belge tarama hakkı; her belge için bağımsız OCR, Hızlı Özet ve PDF hakları. Aynı belge tekrarında veya hata durumunda hak düşmez.",
+                        text = "Toplam ${quotaState.maxFreeDocuments} benzersiz belge (tek belgede en fazla ${SubscriptionCatalog.FREE_MAX_PAGES_PER_DOCUMENT} sayfa); her belge için bağımsız OCR, Hızlı Özet ve PDF hakları. Aynı belge tekrarında veya hata durumunda hak düşmez.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )

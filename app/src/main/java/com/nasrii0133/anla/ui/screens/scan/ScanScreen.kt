@@ -143,7 +143,21 @@ fun ScanScreen(
             )
         }
 
-        if (analysisState.status.isNotBlank() && !analysisState.isProcessingOcr && analysisState.recognizedText.isBlank()) {
+        analysisState.pageLimitExceededMessage?.let { limitMessage ->
+            val canUpgrade = entitlementState.activePlan != com.nasrii0133.anla.subscription.PlanTier.PRO
+            AnlaErrorState(
+                title = "Belge Sayfa Sınırı Aşıldı",
+                message = limitMessage,
+                actionLabel = if (canUpgrade) "Planları İncele" else null,
+                onAction = if (canUpgrade) onOpenPremium else null
+            )
+        }
+
+        if (analysisState.status.isNotBlank() &&
+            !analysisState.isProcessingOcr &&
+            analysisState.recognizedText.isBlank() &&
+            analysisState.pageLimitExceededMessage == null
+        ) {
             AnlaErrorState(
                 title = "Belge İşleme Durumu",
                 message = analysisState.status
@@ -269,7 +283,14 @@ fun ScanScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("JPG / PNG", "PDF", "DOCX", "TXT", "TR • EN • 日本語").forEach { label ->
+                listOf(
+                    "JPG / PNG",
+                    "PDF",
+                    "DOCX",
+                    "TXT",
+                    "TR • EN • 日本語",
+                    "Tek belge: en fazla ${entitlementState.maxPagesPerDocument} sayfa"
+                ).forEach { label ->
                     AnlaStatusBadge(
                         text = label,
                         tone = AnlaBadgeTone.BRAND

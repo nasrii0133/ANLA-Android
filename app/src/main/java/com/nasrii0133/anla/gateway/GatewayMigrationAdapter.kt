@@ -151,6 +151,7 @@ object GatewayMigrationAdapter {
             GatewayErrorCategory.REQUIRES_RECENT_LOGIN,
             GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED -> AnalysisErrorType.CONFIGURATION_ERROR
             GatewayErrorCategory.INVALID_REQUEST,
+            GatewayErrorCategory.PAGE_LIMIT_EXCEEDED,
             GatewayErrorCategory.IDEMPOTENCY_CONFLICT -> AnalysisErrorType.UNKNOWN
             GatewayErrorCategory.QUOTA_EXHAUSTED,
             GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED,

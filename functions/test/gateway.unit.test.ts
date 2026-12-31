@@ -1106,4 +1106,310 @@ describe("6. Production Hardening, Maliyet Tahmini ve Provider Factory Güvenli�
     );
     assert.equal(store.quotas.get(closedTestProUid)?.activeOperationsCount, 0);
   });
+
+  it("FREE 5 / PLUS 30 / PRO 100 sayfa limitleri, entitlement geçişleri, 100 sayfa PRO sentetik belge, context overflow ve kullanıcı-izole önbellek", async () => {
+    const now = 1_767_000_000_000;
+    const cfg = {
+      ...CLOSED_TEST_PRODUCTION_CONFIG,
+      maxGlobalDailyTokens: 1_500_000,
+      maxGlobalDailyRequests: 100
+    };
+    const store = new InMemoryReservationStore(cfg, now);
+    store.aiControl = {
+      ...createDefaultAiControlDoc(now),
+      premiumAnalysisEnabled: true,
+      maxGlobalDailyTokens: 1_500_000,
+      maxGlobalDailyRequests: 100
+    };
+    const provider = new MockGeminiProvider("SUCCESS");
+    const service = new AnalysisGatewayService(store, provider, cfg, () => now);
+
+    const makePagesText = (pages: number, bodyRepeat = 1): string =>
+      Array.from({ length: pages }, (_, i) => {
+        const body = `Türkçe madde ${i + 1}: Sözleşme koşulları, ödemeler ve yükümlülükler (çğıöşüÇĞİÖŞÜ). `.repeat(
+          bodyRepeat
+        );
+        return `SAYFA ${i + 1}\n${body}`;
+      }).join("\n\n");
+
+    const uidFree = "uid_pages_free_1";
+    const uidPlus = "uid_pages_plus_1";
+    const uidPro = "uid_pages_pro_1";
+    const uidCorrupt = "uid_pages_corrupt_1";
+
+    // 1. FREE: 5 sayfa KABUL, 6 sayfa RED (hem tarama hem AI, 0 kota tüketimi, 0 provider çağrısı)
+    const freeSnap = await service.getQuotaStatus({ uid: uidFree, appCheckVerified: true });
+    assert.equal(freeSnap.maxPagesPerDocument, 5);
+
+    const free5Scan = await service.registerDocumentScan(
+      { uid: uidFree, appCheckVerified: true },
+      {
+        operationId: "op_pg_free_5_scan",
+        documentFingerprint: "a".repeat(64),
+        extractionFeature: "pdfProcessing",
+        pageCount: 5
+      }
+    );
+    assert.equal(free5Scan.status, "CONSUMED");
+    assert.equal(free5Scan.quotaSnapshot.maxPagesPerDocument, 5);
+
+    await assert.rejects(
+      () =>
+        service.registerDocumentScan(
+          { uid: uidFree, appCheckVerified: true },
+          {
+            operationId: "op_pg_free_6_scan",
+            documentFingerprint: "b".repeat(64),
+            extractionFeature: "pdfProcessing",
+            pageCount: 6
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+    assert.equal(store.quotas.get(uidFree)?.consumedUniqueDocuments, 1);
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidFree, appCheckVerified: true },
+          {
+            operationId: "op_pg_free_6_ai01",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(6),
+            pageCount: 6
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+    assert.equal(provider.callCount, 0);
+
+    // 1b. FREE kullanıcı pageCount=1 gönderse bile metinde SAYFA 6 varsa sunucu yakalayıp reddeder!
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidFree, appCheckVerified: true },
+          {
+            operationId: "op_pg_free_spoof1",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(6),
+            pageCount: 1
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // 1c. FREE kullanıcı sahte maxPagesPerDocument / tier alanı enjekte ederse INVALID_REQUEST döner
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidFree, appCheckVerified: true },
+          {
+            operationId: "op_pg_free_spoof2",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(2),
+            maxPagesPerDocument: 100
+          } as unknown as Parameters<typeof service.analyzeDocument>[1]
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
+    );
+    assert.equal(provider.callCount, 0);
+
+    // 2. PLUS: 30 sayfa KABUL, 31 sayfa RED
+    store.entitlements.set(uidPlus, {
+      uid: uidPlus,
+      tier: "PLUS",
+      status: "ACTIVE",
+      source: "SERVER_VERIFIED",
+      verifiedAtMs: now,
+      validUntilMs: now + 86_400_000,
+      provider: "GOOGLE_PLAY",
+      revision: 1,
+      productId: "anla_plus",
+      currentCycleId: "cycle_plus_pages"
+    });
+    const plusSnap = await service.getQuotaStatus({ uid: uidPlus, appCheckVerified: true });
+    assert.equal(plusSnap.maxPagesPerDocument, 30);
+
+    const plus30Ai = await service.analyzeDocument(
+      { uid: uidPlus, appCheckVerified: true },
+      {
+        operationId: "op_pg_plus_30_ai1",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: makePagesText(30),
+        pageCount: 30
+      }
+    );
+    assert.equal(plus30Ai.status, "COMPLETED");
+    assert.equal(plus30Ai.quotaSnapshot.maxPagesPerDocument, 30);
+    assert.equal(plus30Ai.quotaSnapshot.plusCycleUsedDocuments, 1);
+    assert.equal(plus30Ai.quotaSnapshot.consumedUniqueDocuments, 0);
+
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidPlus, appCheckVerified: true },
+          {
+            operationId: "op_pg_plus_31_ai1",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(31),
+            pageCount: 31
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // 3. PRO: 100 sayfa sentetik belge KABUL (tek geçiş + çoklu chunk/sentez), 101 sayfa RED
+    store.entitlements.set(uidPro, {
+      uid: uidPro,
+      tier: "PRO",
+      status: "ACTIVE",
+      source: "SERVER_VERIFIED",
+      verifiedAtMs: now,
+      validUntilMs: now + 86_400_000,
+      provider: "GOOGLE_PLAY",
+      revision: 2,
+      productId: "anla_pro"
+    });
+    const proSnap = await service.getQuotaStatus({ uid: uidPro, appCheckVerified: true });
+    assert.equal(proSnap.maxPagesPerDocument, 100);
+
+    // 100 sayfalık sentetik belge (yaklaşık 180k karakter -> tek çağrıda tamamlanır)
+    const pro100Text = makePagesText(100, 20);
+    assert.ok(pro100Text.length > 100_000 && pro100Text.length <= 220_000);
+    const pro100Res = await service.analyzeDocument(
+      { uid: uidPro, appCheckVerified: true },
+      {
+        operationId: "op_pg_pro_100_ai1",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: pro100Text,
+        pageCount: 100
+      }
+    );
+    assert.equal(pro100Res.status, "COMPLETED");
+    assert.equal(pro100Res.quotaSnapshot.planTier, "PRO");
+    assert.equal(pro100Res.quotaSnapshot.maxPagesPerDocument, 100);
+
+    // 101 sayfa PRO için dahi PAGE_LIMIT_EXCEEDED
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidPro, appCheckVerified: true },
+          {
+            operationId: "op_pg_pro_101_ai1",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(101),
+            pageCount: 101
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // 3b. Context overflow (>220k karakter tek istekte) güvenli biçimde INVALID_REQUEST döner
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidPro, appCheckVerified: true },
+          {
+            operationId: "op_pg_pro_ovf_001",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: "A".repeat(220_500),
+            pageCount: 100
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "INVALID_REQUEST"
+    );
+
+    // 4. Abonelik düşürme / süre dolumu (PRO -> EXPIRED -> FREE): 6 sayfa anında reddedilir
+    store.entitlements.set(uidPro, {
+      uid: uidPro,
+      tier: "PRO",
+      status: "ACTIVE",
+      source: "SERVER_VERIFIED",
+      verifiedAtMs: now - 10_000,
+      validUntilMs: now - 1_000, // Süresi doldu!
+      provider: "GOOGLE_PLAY",
+      revision: 3,
+      productId: "anla_pro"
+    });
+    const expiredSnap = await service.getQuotaStatus({ uid: uidPro, appCheckVerified: true });
+    assert.equal(expiredSnap.planTier, "FREE");
+    assert.equal(expiredSnap.maxPagesPerDocument, 5);
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidPro, appCheckVerified: true },
+          {
+            operationId: "op_pg_exp_6_ai001",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(6),
+            pageCount: 6
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // 5. Bozuk / doğrulanmamış entitlement (LOCAL_FREE source + PRO tier) -> FREE (5 sayfa) kabul edilir
+    store.entitlements.set(uidCorrupt, {
+      uid: uidCorrupt,
+      tier: "PRO",
+      status: "ACTIVE",
+      source: "LOCAL_FREE",
+      verifiedAtMs: null,
+      validUntilMs: null,
+      provider: "NONE",
+      revision: 1
+    });
+    await assert.rejects(
+      () =>
+        service.analyzeDocument(
+          { uid: uidCorrupt, appCheckVerified: true },
+          {
+            operationId: "op_pg_corrupt_001",
+            operationType: "DOCUMENT_ANALYSIS",
+            text: makePagesText(6),
+            pageCount: 6
+          }
+        ),
+      (err: unknown) => err instanceof GatewayError && err.code === "PAGE_LIMIT_EXCEEDED"
+    );
+
+    // 6. Duplicate idempotency & kullanıcılar arası önbellek izolasyonu
+    const callsBeforeReplay = provider.callCount;
+    const replayPlus = await service.analyzeDocument(
+      { uid: uidPlus, appCheckVerified: true },
+      {
+        operationId: "op_pg_plus_30_ai1",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: makePagesText(30),
+        pageCount: 30
+      }
+    );
+    assert.equal(replayPlus.reusedExistingResult, true);
+    assert.equal(provider.callCount, callsBeforeReplay);
+    assert.ok(JSON.parse(replayPlus.structuredJson).summary);
+
+    // Başka kullanıcı (uidFree) aynı 5 sayfalık belgeyi gönderdiğinde kendi bağımsız çağrısını alır, cache paylaşılmaz
+    const sharedDoc = makePagesText(3);
+    const freeShared = await service.analyzeDocument(
+      { uid: uidFree, appCheckVerified: true },
+      {
+        operationId: "op_cache_iso_a001",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: sharedDoc,
+        pageCount: 3
+      }
+    );
+    const plusShared = await service.analyzeDocument(
+      { uid: uidPlus, appCheckVerified: true },
+      {
+        operationId: "op_cache_iso_b001",
+        operationType: "DOCUMENT_ANALYSIS",
+        text: sharedDoc,
+        pageCount: 3
+      }
+    );
+    assert.equal(freeShared.reusedExistingResult, false);
+    assert.equal(plusShared.reusedExistingResult, false);
+    assert.equal(provider.callCount, callsBeforeReplay + 2);
+  });
 });

@@ -62,6 +62,11 @@ object SubscriptionCatalog {
     const val FREE_DOCUMENT_LIMIT: Int = 5
     const val PLUS_MONTHLY_DOCUMENT_LIMIT: Int = 100
 
+    /** Tek belge başına maksimum sayfa limitleri (aylık belge hakkından bağımsızdır). */
+    const val FREE_MAX_PAGES_PER_DOCUMENT: Int = 5
+    const val PLUS_MAX_PAGES_PER_DOCUMENT: Int = 30
+    const val PRO_MAX_PAGES_PER_DOCUMENT: Int = 100
+
     const val PRODUCT_ID_PLUS: String = "anla_plus"
     const val PRODUCT_ID_PRO: String = "anla_pro"
 
@@ -74,6 +79,7 @@ object SubscriptionCatalog {
         val googlePlayProductId: String?,
         val plannedMonthlyPriceLabelTry: String,
         val documentLimit: Int?,
+        val maxPagesPerDocument: Int,
         val requiresAccount: Boolean,
         val isMonthlyCycle: Boolean
     )
@@ -83,6 +89,7 @@ object SubscriptionCatalog {
         googlePlayProductId = null,
         plannedMonthlyPriceLabelTry = PLANNED_FREE_PRICE_LABEL_TRY,
         documentLimit = FREE_DOCUMENT_LIMIT,
+        maxPagesPerDocument = FREE_MAX_PAGES_PER_DOCUMENT,
         requiresAccount = false,
         isMonthlyCycle = false
     )
@@ -92,6 +99,7 @@ object SubscriptionCatalog {
         googlePlayProductId = PRODUCT_ID_PLUS,
         plannedMonthlyPriceLabelTry = PLANNED_PLUS_PRICE_LABEL_TRY,
         documentLimit = PLUS_MONTHLY_DOCUMENT_LIMIT,
+        maxPagesPerDocument = PLUS_MAX_PAGES_PER_DOCUMENT,
         requiresAccount = true,
         isMonthlyCycle = true
     )
@@ -101,6 +109,7 @@ object SubscriptionCatalog {
         googlePlayProductId = PRODUCT_ID_PRO,
         plannedMonthlyPriceLabelTry = PLANNED_PRO_PRICE_LABEL_TRY,
         documentLimit = null,
+        maxPagesPerDocument = PRO_MAX_PAGES_PER_DOCUMENT,
         requiresAccount = true,
         isMonthlyCycle = true
     )
@@ -112,6 +121,8 @@ object SubscriptionCatalog {
         PlanTier.PLUS -> plusPlan
         PlanTier.PRO -> proPlan
     }
+
+    fun maxPagesFor(tier: PlanTier): Int = definitionFor(tier).maxPagesPerDocument
 
     fun tierForProductId(productId: String?): PlanTier? = when (productId?.trim()?.lowercase()) {
         PRODUCT_ID_PLUS -> PlanTier.PLUS

@@ -48,6 +48,7 @@ export function toHttpsErrorCode(
     case "GLOBAL_LIMIT_EXCEEDED":
       return "resource-exhausted";
     case "KILL_SWITCH_ACTIVE":
+    case "PAGE_LIMIT_EXCEEDED":
     case "FEATURE_RIGHT_EXHAUSTED":
     case "EMAIL_VERIFICATION_REQUIRED":
     case "REQUIRES_RECENT_LOGIN":

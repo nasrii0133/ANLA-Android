@@ -131,6 +131,7 @@ data class AnalysisUiState(
     val fileSizeBytes: Long? = null,
     val processingWarnings: List<String> = emptyList(),
     val processingProgress: String = "",
+    val aiProgress: String = "",
     val recognizedText: String = "",
     val summaryText: String = "",
     val status: String = "",
@@ -140,6 +141,9 @@ data class AnalysisUiState(
     val aiError: String? = null,
     val cameraNotice: String? = null,
     val quotaNotice: String? = null,
+    val pageLimitExceededMessage: String? = null,
+    val pageLimitActualPages: Int? = null,
+    val pageLimitAllowedPages: Int? = null,
     val isExportingPdf: Boolean = false
 ) {
     val hasActiveDocument: Boolean
@@ -845,6 +849,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         fileSizeBytes = validDoc.fileSizeBytes,
                         processingWarnings = emptyList(),
                         processingProgress = initialProgress,
+                        aiProgress = "",
                         recognizedText = "",
                         summaryText = "",
                         status = initialProgress,
@@ -853,7 +858,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         aiResult = null,
                         aiError = null,
                         cameraNotice = null,
-                        quotaNotice = null
+                        quotaNotice = null,
+                        pageLimitExceededMessage = null,
+                        pageLimitActualPages = null,
+                        pageLimitAllowedPages = null
                     )
                 }
                 _events.trySend(AnlaUiEvent.NavigateToAnalysis)
@@ -867,9 +875,11 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     fileSizeBytes = validDoc.fileSizeBytes
                 )
 
+                val planMaxPages = entitlementQuotaState.value.maxPagesPerDocument
                 val result = processorRegistry.process(
                     context = appContext,
                     document = selectedDocument,
+                    maxPageLimit = planMaxPages,
                     onProgress = { progressText ->
                         if (activeOcrRequestId == ocrRequestId) {
                             _analysisState.update {
@@ -900,11 +910,16 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             outcome = ProcessingCompletionOutcome.FAILED,
                             skipReason = "Belge işleme başarısız olduğu için kota düşülmedi (${result.reason})."
                         )
+                        val isPageLimitFailure = result.reason == DocumentErrorReason.PAGE_LIMIT_EXCEEDED
                         _analysisState.update {
                             it.copy(
                                 isProcessingOcr = false,
                                 processingProgress = "",
                                 recognizedText = "",
+                                pageCount = result.actualPageCount,
+                                pageLimitExceededMessage = if (isPageLimitFailure) result.message else null,
+                                pageLimitActualPages = if (isPageLimitFailure) result.actualPageCount else null,
+                                pageLimitAllowedPages = if (isPageLimitFailure) result.allowedPageLimit else null,
                                 status = result.message
                             )
                         }
@@ -927,7 +942,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 canonicalDocumentId = canonicalDocId,
                                 fileHash = fileHash,
                                 extractionFeature = extractionFeature,
-                                outcome = ProcessingCompletionOutcome.SUCCEEDED
+                                outcome = ProcessingCompletionOutcome.SUCCEEDED,
+                                pageCount = result.pageCount
                             )
                         ) {
                             is QuotaCommitResult.Consumed -> {
@@ -1098,8 +1114,16 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         val requestId = activeAiRequestId + 1
         activeAiRequestId = requestId
         val textSnapshot = current.recognizedText
+        val activePlan = entitlementQuotaState.value.activePlan
+        val pageCountSnapshot = current.pageCount
 
-        _analysisState.update { it.copy(isAnalyzingAi = true, aiError = null) }
+        _analysisState.update {
+            it.copy(
+                isAnalyzingAi = true,
+                aiProgress = "Yapay zekâ analizi başlatılıyor…",
+                aiError = null
+            )
+        }
         aiJob = viewModelScope.launch {
             try {
                 if (!docId.isNullOrBlank()) {
@@ -1129,7 +1153,18 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                when (val outcome = geminiAnalyzer.analyze(textSnapshot)) {
+                when (
+                    val outcome = geminiAnalyzer.analyze(
+                        text = textSnapshot,
+                        activePlan = activePlan,
+                        pageCount = pageCountSnapshot,
+                        onProgress = { progressMsg ->
+                            if (activeAiRequestId == requestId) {
+                                _analysisState.update { it.copy(aiProgress = progressMsg) }
+                            }
+                        }
+                    )
+                ) {
                     is AnalysisOutcome.Success -> {
                         if (activeAiRequestId == requestId) {
                             if (!docId.isNullOrBlank()) {
@@ -1169,7 +1204,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 }
             } finally {
                 if (activeAiRequestId == requestId) {
-                    _analysisState.update { it.copy(isAnalyzingAi = false) }
+                    _analysisState.update { it.copy(isAnalyzingAi = false, aiProgress = "") }
                     aiJob = null
                 }
             }
@@ -1707,9 +1742,11 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     source = source,
                     fileSizeBytes = validDoc.fileSizeBytes
                 )
+                val comparePlanMaxPages = entitlementQuotaState.value.maxPagesPerDocument
                 val result = processorRegistry.process(
                     context = appContext,
                     document = selectedDoc,
+                    maxPageLimit = comparePlanMaxPages,
                     onProgress = { progressText ->
                         updateSlotIfCurrent(
                             CompareDocumentSlot(
@@ -1769,7 +1806,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 canonicalDocumentId = canonicalDocId,
                                 fileHash = fileHash,
                                 extractionFeature = extractionFeature,
-                                outcome = ProcessingCompletionOutcome.SUCCEEDED
+                                outcome = ProcessingCompletionOutcome.SUCCEEDED,
+                                pageCount = result.pageCount
                             )
                         ) {
                             is QuotaCommitResult.Consumed -> {

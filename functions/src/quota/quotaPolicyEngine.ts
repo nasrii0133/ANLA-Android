@@ -1,4 +1,10 @@
-import { CostGuardConfig, isServerVerifiedTestUid } from "../config/costGuardConfig";
+import {
+  CostGuardConfig,
+  isServerVerifiedTestUid,
+  maxInputCharsForPlan,
+  maxOutputTokensForPlan,
+  maxPagesForPlan
+} from "../config/costGuardConfig";
 import { utcDayKey, utcMonthKey } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import {
@@ -20,11 +26,43 @@ export interface QuotaPolicyCheckInput {
   readonly isKnownDocumentFingerprint: boolean;
   readonly isIntermediateChunk?: boolean;
   readonly estimatedInputTokens: number;
+  readonly totalInputChars?: number;
+  readonly pageCount?: number | null;
 }
 
 export interface QuotaPolicyEvaluation {
   readonly effectivePlan: PlanTier;
   readonly willConsumeUniqueDocumentSlot: boolean;
+  readonly maxPagesPerDocument: number;
+  readonly maxOutputTokens: number;
+}
+
+export function assertPlanPageLimit(
+  effectivePlan: PlanTier,
+  pageCount: number | null | undefined,
+  config: CostGuardConfig
+): number {
+  const maxPages = maxPagesForPlan(effectivePlan, config);
+  if (pageCount !== null && pageCount !== undefined && pageCount > maxPages) {
+    const planLabel =
+      effectivePlan === "PRO"
+        ? "ANLA Pro"
+        : effectivePlan === "PLUS"
+          ? "ANLA Plus"
+          : "Ücretsiz";
+    const upgradeHint =
+      effectivePlan === "FREE"
+        ? " Daha uzun belgeler için ANLA Plus (30 sayfa) veya ANLA Pro (100 sayfa) planlarını inceleyebilirsiniz."
+        : effectivePlan === "PLUS"
+          ? " 100 sayfaya kadar belgeler için ANLA Pro planını inceleyebilirsiniz."
+          : "";
+    throw new GatewayError({
+      code: "PAGE_LIMIT_EXCEEDED",
+      userMessage: `${planLabel} planında tek belgede en fazla ${maxPages} sayfa desteklenmektedir (gönderilen belge: ${pageCount} sayfa).${upgradeHint}`,
+      retryable: false
+    });
+  }
+  return maxPages;
 }
 
 export function createInitialUserQuotaDoc(
@@ -122,6 +160,19 @@ export function evaluateServerQuotaPolicy(
   }
 
   const effectivePlan = resolveEffectivePlan(entitlement, input.uid, nowMs);
+  const maxPagesPerDocument = assertPlanPageLimit(effectivePlan, input.pageCount, config);
+
+  const planMaxChars = maxInputCharsForPlan(effectivePlan, config);
+  if (
+    input.totalInputChars !== undefined &&
+    input.totalInputChars > planMaxChars
+  ) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: `Gönderilen metin aktif planın tek istek sınırını (${planMaxChars} karakter) aşıyor.`
+    });
+  }
+
   const isInternalTestMode = aiControl.internalTestOnly === true;
   const isAllowedTestAccount = isServerVerifiedTestUid(input.uid, aiControl);
 
@@ -205,10 +256,11 @@ export function evaluateServerQuotaPolicy(
   }
 
   // 5. Dakikalık ve günlük hız / token limitleri (aynı belge tekrarında dahi geçerlidir)
-  // PRO kullanıcılar için teknik adil kullanım limitleri (5/dk, 150/gün) belge kotasından ayrı uygulanır.
+  // PRO kullanıcılar için teknik adil kullanım limitleri (10/dk, 150/gün) belge kotasından ayrı uygulanır;
+  // 100 sayfalık uzun belge chunk+sentez akışı (en fazla 5 çağrı) kendi içinde rate-limit'e takılmaz.
   const effectiveMinuteLimit =
     effectivePlan === "PRO"
-      ? Math.max(config.maxRequestsPerMinutePerUser, 5)
+      ? Math.max(config.maxRequestsPerMinutePerUser, 10)
       : config.maxRequestsPerMinutePerUser;
 
   if (normalizedQuota.minuteRequestCount >= effectiveMinuteLimit) {
@@ -293,6 +345,8 @@ export function evaluateServerQuotaPolicy(
 
   return {
     effectivePlan,
-    willConsumeUniqueDocumentSlot
+    willConsumeUniqueDocumentSlot,
+    maxPagesPerDocument,
+    maxOutputTokens: maxOutputTokensForPlan(effectivePlan, config)
   };
 }

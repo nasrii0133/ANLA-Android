@@ -67,6 +67,7 @@ enum class GatewayErrorCategory {
     EMAIL_VERIFICATION_REQUIRED,
     APP_CHECK_FAILED,
     INVALID_REQUEST,
+    PAGE_LIMIT_EXCEEDED,
     QUOTA_EXHAUSTED,
     FEATURE_RIGHT_EXHAUSTED,
     RATE_LIMITED,
@@ -134,6 +135,7 @@ data class RemoteQuotaSnapshot(
     val aiEnabled: Boolean = true,
     val verifiedAtMillis: Long? = null,
     val policyVersion: Int = 2,
+    val maxPagesPerDocument: Int = SubscriptionCatalog.maxPagesFor(plan),
     val emailVerificationRequired: Boolean = false,
     val knownDocumentFingerprints: Set<String> = emptySet(),
     val documentFeatureRights: Map<String, Map<DocumentFeatureType, DocumentFeatureRight>> = emptyMap(),
@@ -161,7 +163,8 @@ data class SecureAnalysisRequest(
     val documentGroupId: String? = null,
     val chunkIndex: Int? = null,
     val totalChunks: Int? = null,
-    val isFinalSynthesis: Boolean? = null
+    val isFinalSynthesis: Boolean? = null,
+    val pageCount: Int? = null
 )
 
 sealed interface GatewayQuotaResult {
@@ -173,7 +176,8 @@ data class RegisterDocumentScanRequest(
     val operationId: OperationId,
     val documentFingerprint: String,
     val sourceFileHash: String? = null,
-    val extractionFeature: DocumentFeatureType
+    val extractionFeature: DocumentFeatureType,
+    val pageCount: Int? = null
 )
 
 sealed interface RegisterDocumentScanResult {
@@ -358,6 +362,7 @@ object GatewayRetryPolicy {
             GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED,
             GatewayErrorCategory.APP_CHECK_FAILED,
             GatewayErrorCategory.INVALID_REQUEST,
+            GatewayErrorCategory.PAGE_LIMIT_EXCEEDED,
             GatewayErrorCategory.NETWORK_OFFLINE,
             GatewayErrorCategory.SAFETY_BLOCKED,
             GatewayErrorCategory.CANCELLED,

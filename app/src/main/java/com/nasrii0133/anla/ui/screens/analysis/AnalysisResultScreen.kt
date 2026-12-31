@@ -188,7 +188,21 @@ fun AnalysisResultScreen(
                 )
             }
 
-            if (analysisState.status.isNotBlank() && !analysisState.isProcessingOcr) {
+            analysisState.pageLimitExceededMessage?.let { limitMsg ->
+                val showUpgrade = (analysisState.pageLimitAllowedPages ?: 0) <
+                    com.nasrii0133.anla.subscription.SubscriptionCatalog.PRO_MAX_PAGES_PER_DOCUMENT
+                AnlaErrorState(
+                    title = "Belge Sayfa Sınırı Aşıldı",
+                    message = limitMsg,
+                    actionLabel = if (showUpgrade) "Planları İncele" else null,
+                    onAction = if (showUpgrade) onOpenPremium else null
+                )
+            }
+
+            if (analysisState.status.isNotBlank() &&
+                !analysisState.isProcessingOcr &&
+                analysisState.pageLimitExceededMessage == null
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AnlaRadius.Md),
@@ -422,7 +436,7 @@ fun AnalysisResultScreen(
                     } else {
                         AnlaPrimaryButton(
                             text = "AI ile Analiz Et",
-                            loadingText = "AI analiz ediyor…",
+                            loadingText = analysisState.aiProgress.ifBlank { "AI analiz ediyor…" },
                             isLoading = analysisState.isAnalyzingAi,
                             onClick = onRunGeminiAnalysis,
                             leadingIcon = Icons.Outlined.AutoAwesome,

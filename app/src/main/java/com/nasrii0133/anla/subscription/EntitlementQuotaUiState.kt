@@ -24,6 +24,10 @@ data class EntitlementQuotaUiState(
     val errorMessage: String? = null,
     val lastDecisionMessage: String? = null
 ) {
+    /** Aktif doğrulanmış pakete göre tek belge maksimum sayfa limiti (FREE=5, PLUS=30, PRO=100). */
+    val maxPagesPerDocument: Int
+        get() = SubscriptionCatalog.maxPagesFor(activePlan)
+
     val progressFraction: Float
         get() = if (totalDocuments <= 0) {
             0f

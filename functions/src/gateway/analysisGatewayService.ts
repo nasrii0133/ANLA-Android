@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { CostGuardConfig } from "../config/costGuardConfig";
 import { estimateInputTokens } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
@@ -38,7 +39,28 @@ const REQUIRED_JSON_KEYS: Record<AnalysisOperationType, readonly string[]> = {
   DOCUMENT_COMPARE: ["generalSummary"]
 };
 
+const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 200;
+
+interface CachedAnalysisEntry {
+  readonly uid: string;
+  readonly structuredJson: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly usage: TokenUsageMetadata;
+  readonly expiresAtMs: number;
+}
+
 export class AnalysisGatewayService {
+  /**
+   * Kullanıcıya özel, TTL sınırlı bellek içi idempotent sonuç önbelleği.
+   * - Önbellek anahtarı HER ZAMAN `uid` içerir; farklı kullanıcılar arasında ASLA paylaşılmaz.
+   * - `operationType`, `effectivePlan`, `documentFingerprint`, `question` ve `chunk` bilgisi
+   *   anahtara dahildir; farklı soru veya analiz türünde yanlış önbellek sonucu dönmez.
+   * - Ham belge metni Firestore'a veya loglara ASLA yazılmaz.
+   */
+  private readonly perUserResultCache = new Map<string, CachedAnalysisEntry>();
+
   constructor(
     private readonly store: ReservationStore,
     private readonly provider: ServerAiProvider,
@@ -68,6 +90,7 @@ export class AnalysisGatewayService {
       documentFingerprint: validated.documentFingerprint,
       sourceFileHash: validated.sourceFileHash,
       extractionFeature: validated.extractionFeature,
+      pageCount: validated.pageCount,
       nowMs
     });
   }
@@ -99,7 +122,11 @@ export class AnalysisGatewayService {
     const nowMs = this.clock();
 
     // 1. İstek doğrulama + sunucu tarafı SHA-256 parmak izi hesaplama
-    const validated = validateAnalysisRequest(auth.uid, payload, this.config);
+    // Not: Kesin plan bazlı karakter sınırı (FREE 20K / PLUS 120K / PRO 220K)
+    // SERVER_VERIFIED entitlement çözüldükten sonra evaluateServerQuotaPolicy içinde uygulanır.
+    const validated = validateAnalysisRequest(auth.uid, payload, this.config, {
+      allowPlanScopedInputCeiling: true
+    });
     const estimatedInputTokens = estimateInputTokens(
       validated.operationType,
       validated.totalInputChars
@@ -120,24 +147,42 @@ export class AnalysisGatewayService {
       secondaryClientReportedHash: validated.secondaryClientReportedHash,
       isIntermediateChunk: validated.isIntermediateChunk,
       estimatedInputTokens,
+      totalInputChars: validated.totalInputChars,
+      pageCount: validated.pageCount,
       providerName: this.provider.providerName,
       modelName: this.config.economicModel,
       nowMs
     });
 
-    // Idempotent tekrar: daha önce tamamlanmış işlem için ikinci Gemini çağrısı yapılmaz
+    const cacheKey = this.buildScopedCacheKey({
+      uid: auth.uid,
+      effectivePlan: reservation.effectivePlan,
+      operationType: validated.operationType,
+      documentFingerprint: validated.serverDocumentFingerprint,
+      secondaryDocumentFingerprint: validated.secondaryServerDocumentFingerprint,
+      question: validated.normalizedQuestion,
+      chunkIndex: validated.chunkIndex,
+      totalChunks: validated.totalChunks,
+      isFinalSynthesis: validated.isFinalSynthesis
+    });
+
+    // Idempotent tekrar: daha önce tamamlanmış işlem için ikinci Gemini çağrısı yapılmaz;
+    // aynı kullanıcıya ait bellek önbelleği varsa gerçek yapılandırılmış JSON döner (kullanıcılar arası paylaşılmaz).
     if (reservation.kind === "ALREADY_COMPLETED") {
+      const cached = this.getValidPerUserCache(cacheKey, auth.uid, nowMs);
       return {
         operationId: reservation.operation.operationId,
         status: "COMPLETED",
-        provider: reservation.operation.provider,
-        model: reservation.operation.model,
+        provider: cached?.provider ?? reservation.operation.provider,
+        model: cached?.model ?? reservation.operation.model,
         documentFingerprint: reservation.operation.documentFingerprint,
         reusedExistingResult: true,
-        structuredJson: JSON.stringify({
-          notice: "Bu işlem kimliği daha önce tamamlandığı için ikinci yapay zekâ çağrısı oluşturulmadı."
-        }),
-        usage: {
+        structuredJson:
+          cached?.structuredJson ??
+          JSON.stringify({
+            notice: "Bu işlem kimliği daha önce tamamlandığı için ikinci yapay zekâ çağrısı oluşturulmadı."
+          }),
+        usage: cached?.usage ?? {
           promptTokenCount: reservation.operation.actualInputTokens ?? 0,
           candidatesTokenCount: reservation.operation.actualOutputTokens ?? 0,
           thoughtsTokenCount: reservation.operation.thinkingTokens ?? 0,
@@ -168,8 +213,13 @@ export class AnalysisGatewayService {
           secondaryText: sanitizedSecondaryText,
           question: sanitizedQuestion,
           model: this.config.economicModel,
-          maxOutputTokens: this.config.maxOutputTokens,
+          maxOutputTokens: reservation.maxOutputTokens,
           thinkingBudgetTokens: this.config.thinkingBudgetTokens,
+          effectivePlan: reservation.effectivePlan,
+          pageCount: validated.pageCount,
+          chunkIndex: validated.chunkIndex,
+          totalChunks: validated.totalChunks,
+          isFinalSynthesis: validated.isFinalSynthesis,
           signal: options?.signal
         },
         this.config.providerTimeoutMs
@@ -186,6 +236,7 @@ export class AnalysisGatewayService {
       );
 
       // 4. Atomik commit: benzersiz belge hakkı (gerekirse) + token/istek sayaçları güncellenir
+      const completedAtMs = this.clock();
       const updatedQuota = await this.store.commitCompleted({
         uid: auth.uid,
         identityKeys: auth.identityKeys,
@@ -193,7 +244,16 @@ export class AnalysisGatewayService {
         usage: effectiveUsage,
         provider: aiResult.provider,
         model: aiResult.model,
-        nowMs: this.clock()
+        nowMs: completedAtMs
+      });
+
+      this.putPerUserCache(cacheKey, {
+        uid: auth.uid,
+        structuredJson: aiResult.structuredJson,
+        provider: aiResult.provider,
+        model: aiResult.model,
+        usage: effectiveUsage,
+        expiresAtMs: completedAtMs + DEFAULT_CACHE_TTL_MS
       });
 
       return {
@@ -331,5 +391,54 @@ export class AnalysisGatewayService {
         userMessage: "Uygulama doğrulaması (App Check) başarısız oldu."
       });
     }
+  }
+
+  private buildScopedCacheKey(params: {
+    uid: string;
+    effectivePlan: string;
+    operationType: AnalysisOperationType;
+    documentFingerprint: string;
+    secondaryDocumentFingerprint?: string;
+    question?: string;
+    chunkIndex?: number;
+    totalChunks?: number;
+    isFinalSynthesis?: boolean;
+  }): string {
+    const raw = [
+      params.uid,
+      params.effectivePlan,
+      params.operationType,
+      params.documentFingerprint,
+      params.secondaryDocumentFingerprint ?? "",
+      params.question ?? "",
+      String(params.chunkIndex ?? -1),
+      String(params.totalChunks ?? 1),
+      params.isFinalSynthesis ? "1" : "0"
+    ].join("|");
+    return createHash("sha256").update(raw).digest("hex");
+  }
+
+  private getValidPerUserCache(
+    key: string,
+    expectedUid: string,
+    nowMs: number
+  ): CachedAnalysisEntry | null {
+    const entry = this.perUserResultCache.get(key);
+    if (!entry) return null;
+    if (entry.uid !== expectedUid || nowMs >= entry.expiresAtMs) {
+      this.perUserResultCache.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  private putPerUserCache(key: string, entry: CachedAnalysisEntry): void {
+    if (this.perUserResultCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = this.perUserResultCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.perUserResultCache.delete(oldestKey);
+      }
+    }
+    this.perUserResultCache.set(key, entry);
   }
 }

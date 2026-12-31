@@ -316,7 +316,8 @@ class QuotaEntitlementCoordinator(
         fileHash: String?,
         extractionFeature: DocumentFeatureType,
         outcome: ProcessingCompletionOutcome,
-        skipReason: String = ""
+        skipReason: String = "",
+        pageCount: Int? = null
     ): QuotaCommitResult {
         if (!policyEvaluator.shouldConsumeQuotaOnCompletion(outcome)) {
             val reason = skipReason.ifBlank {
@@ -347,7 +348,8 @@ class QuotaEntitlementCoordinator(
                     operationId = OperationId.generate("scan"),
                     documentFingerprint = cleanDocId,
                     sourceFileHash = fileHash?.trim()?.lowercase()?.takeIf { it.length == 64 },
-                    extractionFeature = extractionFeature
+                    extractionFeature = extractionFeature,
+                    pageCount = pageCount
                 )
             )
             return when (serverResult) {

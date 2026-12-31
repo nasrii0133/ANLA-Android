@@ -211,6 +211,8 @@ class GeminiResponseParser {
         val rawSummary = json.optCleanString("summary")
         val keyPoints = parseStringList(json.optJSONArray("keyPoints"))
         val difficultTerms = parseDifficultTerms(json.optJSONArray("difficultTerms"))
+        val criticalDetails = parseStringList(json.optJSONArray("criticalDetails"))
+        val coverageNote = json.optCleanString("coverageNote").takeIf { it.isNotBlank() }
 
         val summary = when {
             rawSummary.isNotBlank() -> rawSummary
@@ -233,7 +235,9 @@ class GeminiResponseParser {
                 documentType = documentType,
                 detectedLanguage = detectedLanguage,
                 keyPoints = keyPoints,
-                difficultTerms = difficultTerms
+                difficultTerms = difficultTerms,
+                criticalDetails = criticalDetails,
+                notice = coverageNote
             )
         )
     }

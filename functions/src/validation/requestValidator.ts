@@ -38,7 +38,12 @@ const FORBIDDEN_PRIVILEGE_KEYS = new Set([
   "bypassQuota",
   "forceDuplicate",
   "resetFeature",
-  "featureLimit"
+  "featureLimit",
+  "maxPagesPerDocument",
+  "freeMaxPagesPerDocument",
+  "plusMaxPagesPerDocument",
+  "proMaxPagesPerDocument",
+  "pageLimitOverride"
 ]);
 const ALLOWED_TYPES: ReadonlySet<AnalysisOperationType> = new Set([
   "DOCUMENT_ANALYSIS",
@@ -68,6 +73,10 @@ export interface ValidatedAnalysisRequest {
   readonly requestFingerprint: string;
   readonly totalInputChars: number;
   readonly isIntermediateChunk: boolean;
+  readonly chunkIndex?: number;
+  readonly totalChunks?: number;
+  readonly isFinalSynthesis?: boolean;
+  readonly pageCount: number | null;
 }
 
 export interface ValidatedRegisterDocumentScanRequest {
@@ -76,6 +85,7 @@ export interface ValidatedRegisterDocumentScanRequest {
   readonly sourceFileHash: string | null;
   readonly extractionFeature: LocalDocumentFeatureKey;
   readonly requestFingerprint: string;
+  readonly pageCount: number | null;
 }
 
 export interface ValidatedConsumeDocumentFeatureRequest {
@@ -113,6 +123,43 @@ function assertCleanPayloadAndAuth(uid: string, payload: unknown): string {
   }
 
   return cleanUid;
+}
+
+function parseOptionalPageCount(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (
+    typeof raw !== "number" ||
+    !Number.isInteger(raw) ||
+    raw < 1 ||
+    raw > 10_000
+  ) {
+    throw new GatewayError({
+      code: "INVALID_REQUEST",
+      userMessage: "Geçersiz belge sayfa sayısı gönderildi."
+    });
+  }
+  return raw;
+}
+
+/**
+ * PDF metin katmanı veya OCR çıktısındaki `SAYFA N` işaretlerinden sunucu tarafı
+ * minimum sayfa sayısını çıkarır; böylece istemci `pageCount` değerini düşürerek
+ * veya gizleyerek plan sayfa limitini atlatamaz.
+ */
+export function inferMinimumPageCountFromText(text: string): number {
+  if (!text) return 0;
+  let maxPageNumber = 0;
+  let markerCount = 0;
+  const regex = /(?:^|\n)\s*SAYFA\s+(\d{1,5})\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    markerCount += 1;
+    const parsed = Number.parseInt(match[1], 10);
+    if (Number.isFinite(parsed) && parsed > maxPageNumber && parsed <= 10_000) {
+      maxPageNumber = parsed;
+    }
+  }
+  return Math.max(maxPageNumber, markerCount);
 }
 
 export function validateRegisterDocumentScanRequest(
@@ -155,6 +202,8 @@ export function validateRegisterDocumentScanRequest(
     });
   }
 
+  const pageCount = parseOptionalPageCount(payload.pageCount);
+
   const requestFingerprint = computeCanonicalRequestFingerprint({
     uid: cleanUid,
     operationType: "DOCUMENT_SCAN",
@@ -166,7 +215,8 @@ export function validateRegisterDocumentScanRequest(
     documentFingerprint,
     sourceFileHash,
     extractionFeature: payload.extractionFeature,
-    requestFingerprint
+    requestFingerprint,
+    pageCount
   };
 }
 
@@ -216,7 +266,8 @@ export function validateConsumeDocumentFeatureRequest(
 export function validateAnalysisRequest(
   uid: string,
   payload: AnalysisRequestPayload,
-  config: CostGuardConfig
+  config: CostGuardConfig,
+  options?: { readonly allowPlanScopedInputCeiling?: boolean }
 ): ValidatedAnalysisRequest {
   const cleanUid = assertCleanPayloadAndAuth(uid, payload);
 
@@ -272,10 +323,14 @@ export function validateAnalysisRequest(
     (normalizedSecondaryText?.length ?? 0) +
     (normalizedQuestion?.length ?? 0);
 
-  if (totalInputChars > config.maxInputChars) {
+  const preValidationCharCeiling = options?.allowPlanScopedInputCeiling
+    ? Math.max(config.maxInputChars, config.proMaxInputChars)
+    : config.maxInputChars;
+
+  if (totalInputChars > preValidationCharCeiling) {
     throw new GatewayError({
       code: "INVALID_REQUEST",
-      userMessage: `Gönderilen metin sunucu tek istek sınırını (${config.maxInputChars} karakter) aşıyor.`
+      userMessage: `Gönderilen metin sunucu tek istek sınırını (${preValidationCharCeiling} karakter) aşıyor.`
     });
   }
 
@@ -283,20 +338,23 @@ export function validateAnalysisRequest(
   // ancak her parça ayrı maliyet ve rate limit kontrolünden geçer.
   let isIntermediateChunk = false;
   let effectiveGroupFingerprint: string | null = null;
+  let chunkIndex: number | undefined;
+  let totalChunks: number | undefined;
+  let isFinalSynthesis: boolean | undefined;
   if (payload.documentGroupId !== undefined || payload.totalChunks !== undefined) {
     const groupId =
       typeof payload.documentGroupId === "string" ? payload.documentGroupId.trim().toLowerCase() : "";
-    const totalChunks = payload.totalChunks ?? 1;
-    const chunkIndex = payload.chunkIndex ?? 0;
+    const parsedTotalChunks = payload.totalChunks ?? 1;
+    const parsedChunkIndex = payload.chunkIndex ?? 0;
 
     if (
       !DOCUMENT_GROUP_ID_REGEX.test(groupId) ||
-      !Number.isInteger(totalChunks) ||
-      totalChunks < 1 ||
-      totalChunks > config.maxChunksPerLongDocument ||
-      !Number.isInteger(chunkIndex) ||
-      chunkIndex < 0 ||
-      chunkIndex > totalChunks
+      !Number.isInteger(parsedTotalChunks) ||
+      parsedTotalChunks < 1 ||
+      parsedTotalChunks > config.maxChunksPerLongDocument ||
+      !Number.isInteger(parsedChunkIndex) ||
+      parsedChunkIndex < 0 ||
+      parsedChunkIndex > parsedTotalChunks
     ) {
       throw new GatewayError({
         code: "INVALID_REQUEST",
@@ -304,8 +362,23 @@ export function validateAnalysisRequest(
       });
     }
     effectiveGroupFingerprint = groupId;
-    isIntermediateChunk = totalChunks > 1 && payload.isFinalSynthesis !== true;
+    chunkIndex = parsedChunkIndex;
+    totalChunks = parsedTotalChunks;
+    isFinalSynthesis = payload.isFinalSynthesis === true;
+    isIntermediateChunk = parsedTotalChunks > 1 && payload.isFinalSynthesis !== true;
   }
+
+  const reportedPageCount = parseOptionalPageCount(payload.pageCount);
+  const inferredPrimaryPages = inferMinimumPageCountFromText(normalizedText);
+  const inferredSecondaryPages = normalizedSecondaryText
+    ? inferMinimumPageCountFromText(normalizedSecondaryText)
+    : 0;
+  const maxDetectedPages = Math.max(
+    reportedPageCount ?? 0,
+    inferredPrimaryPages,
+    inferredSecondaryPages
+  );
+  const pageCount = maxDetectedPages > 0 ? maxDetectedPages : null;
 
   const clientReportedHash = isValidSha256Hex(payload.clientDocumentHash)
     ? payload.clientDocumentHash!.trim().toLowerCase()
@@ -354,6 +427,10 @@ export function validateAnalysisRequest(
     secondaryClientReportedHash,
     requestFingerprint,
     totalInputChars,
-    isIntermediateChunk
+    isIntermediateChunk,
+    chunkIndex,
+    totalChunks,
+    isFinalSynthesis,
+    pageCount
   };
 }

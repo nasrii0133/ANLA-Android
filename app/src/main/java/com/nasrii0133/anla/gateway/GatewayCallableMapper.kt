@@ -54,6 +54,7 @@ object GatewayCallableMapper {
         request.chunkIndex?.let { payload["chunkIndex"] = it }
         request.totalChunks?.let { payload["totalChunks"] = it }
         request.isFinalSynthesis?.let { payload["isFinalSynthesis"] = it }
+        request.pageCount?.takeIf { it > 0 }?.let { payload["pageCount"] = it }
         return payload
     }
 
@@ -95,6 +96,9 @@ object GatewayCallableMapper {
         val currentCycleId = map.readNonBlankString("currentCycleId")
         val entitlementRevision = map.readLongOrNull("entitlementRevision") ?: 0L
         val policyVersion = map.readInt("policyVersion", 1)
+        val defaultMaxPages = SubscriptionCatalog.maxPagesFor(safePlan)
+        val maxPagesPerDocument = map.readInt("maxPagesPerDocument", defaultMaxPages)
+            .coerceIn(1, SubscriptionCatalog.PRO_MAX_PAGES_PER_DOCUMENT)
         val emailVerificationRequired = map.readBoolean("emailVerificationRequired", defaultValue = false)
         val knownFingerprints = parseStringSet(map["knownDocumentFingerprints"])
         val docFeatureRights = parseDocumentFeatureRightsByDoc(map["documentFeatureRights"])
@@ -131,6 +135,7 @@ object GatewayCallableMapper {
             aiEnabled = aiEnabled,
             verifiedAtMillis = verifiedAtMs,
             policyVersion = policyVersion,
+            maxPagesPerDocument = maxPagesPerDocument,
             emailVerificationRequired = emailVerificationRequired,
             knownDocumentFingerprints = knownFingerprints,
             documentFeatureRights = docFeatureRights,
@@ -217,6 +222,7 @@ object GatewayCallableMapper {
             payload["sourceFileHash"] = it
         }
         payload["extractionFeature"] = request.extractionFeature.serverKey
+        request.pageCount?.takeIf { it > 0 }?.let { payload["pageCount"] = it }
         return payload
     }
 

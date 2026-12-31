@@ -80,6 +80,7 @@ export type GatewayErrorCode =
   | "EMAIL_VERIFICATION_REQUIRED"
   | "APP_CHECK_FAILED"
   | "INVALID_REQUEST"
+  | "PAGE_LIMIT_EXCEEDED"
   | "QUOTA_EXHAUSTED"
   | "FEATURE_RIGHT_EXHAUSTED"
   | "RATE_LIMITED"
@@ -362,6 +363,8 @@ export interface AnalysisRequestPayload {
   chunkIndex?: number;
   totalChunks?: number;
   isFinalSynthesis?: boolean;
+  /** İstemcinin bildirdiği toplam belge sayfa sayısı (sunucu metin işaretleriyle de çapraz kontrol eder) */
+  pageCount?: number;
 }
 
 export interface RegisterDocumentScanPayload {
@@ -369,6 +372,8 @@ export interface RegisterDocumentScanPayload {
   documentFingerprint: string;
   sourceFileHash?: string;
   extractionFeature: LocalDocumentFeatureKey;
+  /** Belgenin gerçek sayfa sayısı (FREE=5, PLUS=30, PRO=100 sunucu doğrulaması için) */
+  pageCount?: number;
 }
 
 export interface RegisterDocumentScanResponse {
@@ -440,6 +445,8 @@ export interface QuotaSnapshotResponse {
   plusCycleUsedDocuments?: number;
   currentCycleId?: string | null;
   entitlementRevision?: number;
+  /** Aktif sunucu doğrulamalı paketin tek belge maksimum sayfa limiti (FREE=5, PLUS=30, PRO=100) */
+  maxPagesPerDocument?: number;
   /** Normal e-posta hesabında ücretsiz kota erişimi için e-posta doğrulaması bekleniyorsa true */
   emailVerificationRequired?: boolean;
 }

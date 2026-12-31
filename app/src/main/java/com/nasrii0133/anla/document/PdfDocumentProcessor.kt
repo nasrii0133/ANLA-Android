@@ -48,6 +48,18 @@ class PdfDocumentProcessor(
         context: Context,
         document: SelectedDocument,
         onProgress: ((String) -> Unit)?
+    ): DocumentProcessingResult = extractText(
+        context = context,
+        document = document,
+        maxPageLimit = null,
+        onProgress = onProgress
+    )
+
+    override suspend fun extractText(
+        context: Context,
+        document: SelectedDocument,
+        maxPageLimit: Int?,
+        onProgress: ((String) -> Unit)?
     ): DocumentProcessingResult = withContext(Dispatchers.IO) {
         ensurePdfBoxInitialized(context.applicationContext)
         onProgress?.invoke("PDF dosyası hazırlanıyor...")
@@ -77,7 +89,8 @@ class PdfDocumentProcessor(
 
             extractFromLocalFile(
                 pdfFile = tempFile,
-                onProgress = onProgress
+                onProgress = onProgress,
+                effectiveMaxPageCount = maxPageLimit
             )
         } catch (e: CancellationException) {
             throw e
@@ -104,7 +117,8 @@ class PdfDocumentProcessor(
     suspend fun extractFromLocalFile(
         pdfFile: File,
         onProgress: ((String) -> Unit)? = null,
-        ocrFallbackEnabled: Boolean = true
+        ocrFallbackEnabled: Boolean = true,
+        effectiveMaxPageCount: Int? = null
     ): DocumentProcessingResult {
         val pdDocument: PDDocument = try {
             PDDocument.load(pdfFile, MemoryUsageSetting.setupTempFileOnly())
@@ -135,11 +149,10 @@ class PdfDocumentProcessor(
                 )
             }
 
-            if (totalPages > maxPageCount) {
-                return DocumentProcessingResult.Failure(
-                    reason = DocumentErrorReason.PAGE_LIMIT_EXCEEDED,
-                    message = "Belge analiz sınırlarını aşıyor. PDF belgeleri için en fazla $maxPageCount sayfa desteklenmektedir (seçilen belge: $totalPages sayfa)."
-                )
+            val allowedPages = (effectiveMaxPageCount ?: maxPageCount)
+                .coerceIn(1, DocumentLimits.MAX_PDF_PAGES)
+            validatePageLimit(totalPages = totalPages, allowedPages = allowedPages)?.let { limitFailure ->
+                return limitFailure
             }
 
             val pageTexts = arrayOfNulls<String>(totalPages)
@@ -243,6 +256,22 @@ class PdfDocumentProcessor(
             }
 
             val warnings = mutableListOf<String>()
+            if (extractionMethod == ExtractionMethod.OCR_PDF) {
+                when (val ocrQuality = OcrQualityEvaluator.evaluate(finalText)) {
+                    is OcrQualityAssessment.Unreadable -> {
+                        return DocumentProcessingResult.Failure(
+                            reason = DocumentErrorReason.EMPTY_DOCUMENT,
+                            message = ocrQuality.userMessage
+                        )
+                    }
+
+                    is OcrQualityAssessment.LowQualityWarning -> {
+                        warnings.add(ocrQuality.warningMessage)
+                    }
+
+                    OcrQualityAssessment.Acceptable -> Unit
+                }
+            }
             val unreadablePages = totalPages - nonEmptyPages
             if (unreadablePages > 0 && nonEmptyPages > 0) {
                 warnings.add("$totalPages sayfanın $unreadablePages tanesinde okunabilir metin bulunamadı.")
@@ -460,6 +489,25 @@ class PdfDocumentProcessor(
             val outW = (safeW * scale).toInt().coerceIn(64, maxDimension)
             val outH = (safeH * scale).toInt().coerceIn(64, maxDimension)
             return outW to outH
+        }
+
+        internal fun validatePageLimit(
+            totalPages: Int,
+            allowedPages: Int
+        ): DocumentProcessingResult.Failure? {
+            val safeAllowed = allowedPages.coerceIn(1, DocumentLimits.MAX_PDF_PAGES)
+            if (totalPages <= safeAllowed) return null
+            val upgradeNote = when {
+                safeAllowed <= 5 -> " Daha uzun belgeler için ANLA Plus (30 sayfa) veya ANLA Pro (100 sayfa) planlarını inceleyebilirsiniz."
+                safeAllowed <= 30 -> " 100 sayfaya kadar belgeler için ANLA Pro planını inceleyebilirsiniz."
+                else -> ""
+            }
+            return DocumentProcessingResult.Failure(
+                reason = DocumentErrorReason.PAGE_LIMIT_EXCEEDED,
+                message = "Seçilen PDF belgesi $totalPages sayfa içeriyor. Mevcut planınızda tek belge için en fazla $safeAllowed sayfa desteklenmektedir; belge otomatik kırpılmadı.$upgradeNote",
+                actualPageCount = totalPages,
+                allowedPageLimit = safeAllowed
+            )
         }
     }
 }

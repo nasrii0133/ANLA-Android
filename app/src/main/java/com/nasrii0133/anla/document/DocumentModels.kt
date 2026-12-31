@@ -121,6 +121,8 @@ sealed interface DocumentProcessingResult {
 
     data class Failure(
         val reason: DocumentErrorReason,
-        val message: String
+        val message: String,
+        val actualPageCount: Int? = null,
+        val allowedPageLimit: Int? = null
     ) : DocumentProcessingResult
 }

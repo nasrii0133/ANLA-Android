@@ -15,9 +15,9 @@ object DocumentLimits {
     const val MAX_DOCX_ENTRY_COUNT: Int = 500
     const val MAX_DOCX_COMPRESSION_RATIO: Double = 100.0
     const val MAX_PDF_BYTES: Long = 25L * 1024L * 1024L // 25 MB
-    const val MAX_PDF_PAGES: Int = 50
+    const val MAX_PDF_PAGES: Int = 100
     const val MAX_IMAGE_BYTES: Long = 20L * 1024L * 1024L // 20 MB
-    const val MAX_EXTRACTED_TEXT_CHARS: Int = 300_000
+    const val MAX_EXTRACTED_TEXT_CHARS: Int = 600_000
 }
 
 sealed interface DocumentValidationResult {

@@ -16,6 +16,13 @@ interface DocumentProcessor {
         document: SelectedDocument,
         onProgress: ((String) -> Unit)? = null
     ): DocumentProcessingResult
+
+    suspend fun extractText(
+        context: Context,
+        document: SelectedDocument,
+        maxPageLimit: Int?,
+        onProgress: ((String) -> Unit)? = null
+    ): DocumentProcessingResult = extractText(context, document, onProgress)
 }
 
 /**
@@ -53,17 +60,30 @@ class ImageDocumentProcessor(
             val selection = ocrEngine.recognizeFromUri(context, document.uri)
             val extracted = selection.text
 
-            if (extracted.isBlank()) {
-                DocumentProcessingResult.Failure(
-                    reason = DocumentErrorReason.EMPTY_DOCUMENT,
-                    message = "Görselde okunabilir bir yazı bulunamadı. Belgenin net, düz ve aydınlık olduğundan emin olup tekrar deneyin."
-                )
-            } else {
-                DocumentProcessingResult.Extracted(
-                    text = extracted,
-                    extractionMethod = ExtractionMethod.OCR_IMAGE,
-                    pageCount = 1
-                )
+            when (val quality = OcrQualityEvaluator.evaluate(extracted)) {
+                is OcrQualityAssessment.Unreadable -> {
+                    DocumentProcessingResult.Failure(
+                        reason = DocumentErrorReason.EMPTY_DOCUMENT,
+                        message = quality.userMessage
+                    )
+                }
+
+                is OcrQualityAssessment.LowQualityWarning -> {
+                    DocumentProcessingResult.Extracted(
+                        text = extracted,
+                        extractionMethod = ExtractionMethod.OCR_IMAGE,
+                        pageCount = 1,
+                        warnings = listOf(quality.warningMessage)
+                    )
+                }
+
+                OcrQualityAssessment.Acceptable -> {
+                    DocumentProcessingResult.Extracted(
+                        text = extracted,
+                        extractionMethod = ExtractionMethod.OCR_IMAGE,
+                        pageCount = 1
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -110,6 +130,7 @@ class DocumentProcessorRegistry(
     suspend fun process(
         context: Context,
         document: SelectedDocument,
+        maxPageLimit: Int? = null,
         onProgress: ((String) -> Unit)? = null
     ): DocumentProcessingResult {
         val processor = findProcessor(document.type)
@@ -117,6 +138,6 @@ class DocumentProcessorRegistry(
                 reason = DocumentErrorReason.UNSUPPORTED_FORMAT,
                 message = unsupportedMessageFor(document.type)
             )
-        return processor.extractText(context, document, onProgress)
+        return processor.extractText(context, document, maxPageLimit, onProgress)
     }
 }

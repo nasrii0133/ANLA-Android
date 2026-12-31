@@ -3,6 +3,7 @@ import {
   CostGuardConfig,
   createDefaultAiControlDoc,
   isServerVerifiedTestUid,
+  maxPagesForPlan,
   parseSystemAiControlSafely
 } from "../config/costGuardConfig";
 import { utcDayKey } from "../cost/tokenBudget";
@@ -16,6 +17,7 @@ import {
   reconcileQuotaWithLedgers
 } from "../quota/quotaLedgerHelper";
 import {
+  assertPlanPageLimit,
   createDefaultFreeEntitlementDoc,
   createInitialUserQuotaDoc,
   evaluateServerQuotaPolicy,
@@ -35,6 +37,7 @@ import {
   DocumentFingerprintDoc,
   GatewayErrorCode,
   LocalDocumentFeatureKey,
+  PlanTier,
   QuotaIdentityLedgerDoc,
   QuotaSnapshotResponse,
   RegisterDocumentScanResponse,
@@ -116,6 +119,8 @@ export interface ReserveOperationInput {
   readonly secondaryClientReportedHash?: string | null;
   readonly isIntermediateChunk?: boolean;
   readonly estimatedInputTokens: number;
+  readonly totalInputChars?: number;
+  readonly pageCount?: number | null;
   readonly providerName: string;
   readonly modelName: string;
   readonly nowMs: number;
@@ -129,6 +134,7 @@ export interface RegisterDocumentScanInput {
   readonly documentFingerprint: string;
   readonly sourceFileHash: string | null;
   readonly extractionFeature: LocalDocumentFeatureKey;
+  readonly pageCount?: number | null;
   readonly nowMs: number;
 }
 
@@ -146,10 +152,14 @@ export type ReserveOperationResult =
   | {
       readonly kind: "RESERVED";
       readonly operation: UserOperationDoc;
+      readonly effectivePlan: PlanTier;
+      readonly maxPagesPerDocument: number;
+      readonly maxOutputTokens: number;
     }
   | {
       readonly kind: "ALREADY_COMPLETED";
       readonly operation: UserOperationDoc;
+      readonly effectivePlan: PlanTier;
       readonly quotaSnapshot: QuotaSnapshotResponse;
     };
 
@@ -308,6 +318,7 @@ export function buildQuotaSnapshot(
     plusCycleUsedDocuments: plusUsed,
     currentCycleId: effectivePlan === "PLUS" ? (entitlement.currentCycleId ?? normalized.plusCycleId ?? null) : null,
     entitlementRevision: entitlement.revision ?? 1,
+    maxPagesPerDocument: maxPagesForPlan(effectivePlan, config),
     ...(knownDocumentFingerprints ? { knownDocumentFingerprints } : {}),
     ...(documentFeatureRights ? { documentFeatureRights } : {})
   };
@@ -516,6 +527,7 @@ export class InMemoryReservationStore implements ReservationStore {
       this.entitlements.get(uid) ?? createDefaultFreeEntitlementDoc(uid);
     const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
     assertVerifiedEmailForFreeQuotaIfRequired(identityKeys, effectivePlan, this.config);
+    assertPlanPageLimit(effectivePlan, input.pageCount, this.config);
 
     const matchingLedgers = this.readMatchingLedgers(identityKeys);
     const reconciled = reconcileQuotaWithLedgers({
@@ -945,6 +957,7 @@ export class InMemoryReservationStore implements ReservationStore {
         return {
           kind: "ALREADY_COMPLETED",
           operation: existingOp,
+          effectivePlan: effectivePlanForVerify,
           quotaSnapshot: buildQuotaSnapshot(
             currentQuota,
             entitlement,
@@ -1014,7 +1027,9 @@ export class InMemoryReservationStore implements ReservationStore {
       entitlement,
       isKnownDocumentFingerprint: isKnownDocument,
       isIntermediateChunk: input.isIntermediateChunk,
-      estimatedInputTokens: input.estimatedInputTokens
+      estimatedInputTokens: input.estimatedInputTokens,
+      totalInputChars: input.totalInputChars,
+      pageCount: input.pageCount
     });
 
     if (
@@ -1107,7 +1122,13 @@ export class InMemoryReservationStore implements ReservationStore {
       });
     }
 
-    return { kind: "RESERVED", operation };
+    return {
+      kind: "RESERVED",
+      operation,
+      effectivePlan: evaluation.effectivePlan,
+      maxPagesPerDocument: evaluation.maxPagesPerDocument,
+      maxOutputTokens: evaluation.maxOutputTokens
+    };
   }
 
   async commitCompleted(params: {
@@ -1578,6 +1599,7 @@ export class FirestoreReservationStore implements ReservationStore {
         : createDefaultFreeEntitlementDoc(uid);
       const effectivePlan = resolveEffectivePlan(entitlement, uid, nowMs);
       assertVerifiedEmailForFreeQuotaIfRequired(identityKeys, effectivePlan, this.config);
+      assertPlanPageLimit(effectivePlan, input.pageCount, this.config);
 
       const existingLedgersById = new Map<string, QuotaIdentityLedgerDoc>();
       const allLedgers: QuotaIdentityLedgerDoc[] = [];
@@ -2175,6 +2197,7 @@ export class FirestoreReservationStore implements ReservationStore {
           return {
             kind: "ALREADY_COMPLETED" as const,
             operation: existingOp,
+            effectivePlan: effectivePlanForVerify,
             quotaSnapshot: buildQuotaSnapshot(
               quota,
               entitlement,
@@ -2236,7 +2259,9 @@ export class FirestoreReservationStore implements ReservationStore {
         entitlement,
         isKnownDocumentFingerprint: isKnownDocument,
         isIntermediateChunk: input.isIntermediateChunk,
-        estimatedInputTokens: input.estimatedInputTokens
+        estimatedInputTokens: input.estimatedInputTokens,
+        totalInputChars: input.totalInputChars,
+        pageCount: input.pageCount
       });
 
       if (
@@ -2340,7 +2365,13 @@ export class FirestoreReservationStore implements ReservationStore {
         }
       }
 
-      return { kind: "RESERVED" as const, operation };
+      return {
+        kind: "RESERVED" as const,
+        operation,
+        effectivePlan: evaluation.effectivePlan,
+        maxPagesPerDocument: evaluation.maxPagesPerDocument,
+        maxOutputTokens: evaluation.maxOutputTokens
+      };
     });
   }
 

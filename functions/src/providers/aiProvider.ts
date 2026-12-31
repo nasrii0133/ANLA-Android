@@ -3,6 +3,7 @@ import { GatewayError } from "../errors/gatewayErrors";
 import {
   AnalysisOperationType,
   GatewayErrorCode,
+  PlanTier,
   TokenUsageMetadata
 } from "../shared/types";
 
@@ -15,6 +16,11 @@ export interface ProviderGenerationRequest {
   readonly model: string;
   readonly maxOutputTokens: number;
   readonly thinkingBudgetTokens: number;
+  readonly effectivePlan?: PlanTier;
+  readonly pageCount?: number | null;
+  readonly chunkIndex?: number;
+  readonly totalChunks?: number;
+  readonly isFinalSynthesis?: boolean;
   readonly signal?: AbortSignal;
 }
 

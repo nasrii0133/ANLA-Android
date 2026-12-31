@@ -138,6 +138,7 @@ object FirebaseFunctionsErrorMapper {
         "EMAIL_VERIFICATION_REQUIRED" -> GatewayErrorCategory.EMAIL_VERIFICATION_REQUIRED
         "APP_CHECK_FAILED" -> GatewayErrorCategory.APP_CHECK_FAILED
         "INVALID_REQUEST" -> GatewayErrorCategory.INVALID_REQUEST
+        "PAGE_LIMIT_EXCEEDED" -> GatewayErrorCategory.PAGE_LIMIT_EXCEEDED
         "QUOTA_EXHAUSTED" -> GatewayErrorCategory.QUOTA_EXHAUSTED
         "FEATURE_RIGHT_EXHAUSTED" -> GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED
         "RATE_LIMITED" -> GatewayErrorCategory.RATE_LIMITED
@@ -194,6 +195,8 @@ object FirebaseFunctionsErrorMapper {
             "Uygulama bütünlüğü (App Check) doğrulanamadı. Lütfen uygulamayı Google Play üzerinden güncelleyip tekrar dene."
         GatewayErrorCategory.INVALID_REQUEST ->
             "Gönderilen istek geçersiz veya sunucu metin sınırını aşıyor."
+        GatewayErrorCategory.PAGE_LIMIT_EXCEEDED ->
+            "Seçilen belge mevcut planınızın tek belge sayfa sınırını aşıyor."
         GatewayErrorCategory.QUOTA_EXHAUSTED ->
             "Ücretsiz plandaki 5 benzersiz belge tarama hakkın doldu. Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
         GatewayErrorCategory.FEATURE_RIGHT_EXHAUSTED ->

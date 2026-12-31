@@ -1,4 +1,4 @@
-import { SystemAiControlDoc } from "../shared/types";
+import { PlanTier, SystemAiControlDoc } from "../shared/types";
 
 /**
  * ANLA Cloud Functions 2nd Gen maliyet koruma (Cost Guard) ve kaynak yapılandırması.
@@ -18,6 +18,15 @@ export interface CostGuardConfig {
   readonly enforceAppCheck: boolean;
   readonly freeUniqueDocumentLimit: number;
   readonly plusMonthlyDocumentLimit: number;
+  readonly freeMaxPagesPerDocument: number;
+  readonly plusMaxPagesPerDocument: number;
+  readonly proMaxPagesPerDocument: number;
+  readonly freeMaxInputChars: number;
+  readonly plusMaxInputChars: number;
+  readonly proMaxInputChars: number;
+  readonly freeMaxOutputTokens: number;
+  readonly plusMaxOutputTokens: number;
+  readonly proMaxOutputTokens: number;
   readonly maxConcurrentPerUser: number;
   readonly maxRequestsPerMinutePerUser: number;
   readonly maxDailyRequestsPerUser: number;
@@ -56,6 +65,15 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   enforceAppCheck: true,
   freeUniqueDocumentLimit: 5,
   plusMonthlyDocumentLimit: 100,
+  freeMaxPagesPerDocument: 5,
+  plusMaxPagesPerDocument: 30,
+  proMaxPagesPerDocument: 100,
+  freeMaxInputChars: 20_000,
+  plusMaxInputChars: 120_000,
+  proMaxInputChars: 220_000,
+  freeMaxOutputTokens: 2_048,
+  plusMaxOutputTokens: 4_096,
+  proMaxOutputTokens: 8_192,
   maxConcurrentPerUser: 1,
   maxRequestsPerMinutePerUser: 3,
   maxDailyRequestsPerUser: 20,
@@ -63,7 +81,7 @@ export const DEFAULT_COST_GUARD_CONFIG: CostGuardConfig = {
   maxDailyInputTokensPerUser: 100_000,
   maxGlobalDailyRequests: 100,
   maxGlobalDailyTokens: 500_000,
-  maxOutputTokens: 2_048,
+  maxOutputTokens: 8_192,
   thinkingBudgetTokens: 0,
   providerTimeoutMs: 50_000,
   reservationTtlMs: 90_000,
@@ -95,6 +113,42 @@ export const CLOSED_TEST_PRODUCTION_CONFIG: CostGuardConfig = {
   maxEstimatedDailyCostUsd: 0.15,
   failClosedOnMissingConfig: true
 };
+
+export function maxPagesForPlan(plan: PlanTier, config: CostGuardConfig): number {
+  switch (plan) {
+    case "PRO":
+      return config.proMaxPagesPerDocument;
+    case "PLUS":
+      return config.plusMaxPagesPerDocument;
+    case "FREE":
+    default:
+      return config.freeMaxPagesPerDocument;
+  }
+}
+
+export function maxInputCharsForPlan(plan: PlanTier, config: CostGuardConfig): number {
+  switch (plan) {
+    case "PRO":
+      return config.proMaxInputChars;
+    case "PLUS":
+      return config.plusMaxInputChars;
+    case "FREE":
+    default:
+      return config.freeMaxInputChars;
+  }
+}
+
+export function maxOutputTokensForPlan(plan: PlanTier, config: CostGuardConfig): number {
+  switch (plan) {
+    case "PRO":
+      return Math.min(config.proMaxOutputTokens, config.maxOutputTokens);
+    case "PLUS":
+      return Math.min(config.plusMaxOutputTokens, config.maxOutputTokens);
+    case "FREE":
+    default:
+      return Math.min(config.freeMaxOutputTokens, config.maxOutputTokens);
+  }
+}
 
 interface ModelRatePerMillionUsd {
   readonly inputUsd: number;
