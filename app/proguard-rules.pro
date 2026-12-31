@@ -1,21 +1,40 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ANLA Production R8 / ProGuard Keep Rules
+# Hazırlık kural seti: Bir sonraki Play Store sürümünde `isMinifyEnabled = true`
+# ve fiziksel cihaz R8 QA doğrulaması sonrasında aktive edilmek üzere hazırlanmıştır.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Crash/tanı yığın izlerini okunabilir tut (satır numaraları mapping dosyasıyla eşleşir)
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Kotlin Metadata & Coroutines
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Room Entities, DAOs ve Database sınıfları
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+
+# Credential Manager & Google Identity Services (Google Sign-In)
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# Firebase Auth / Functions / App Check (Play Integrity)
+-keep class com.google.firebase.functions.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.android.play.core.integrity.** { *; }
+
+# Google Play Billing Library
+-keep class com.android.billingclient.api.** { *; }
+
+# ML Kit On-Device Text Recognition (Latin + Japanese)
+-keep class com.google.mlkit.vision.text.** { *; }
+
+# PDFBox-Android (font/encoding reflection koruması)
+-keep class com.tom_roush.pdfbox.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn org.bouncycastle.**
+
+# ANLA Gateway / Model sınıfları (callable Map/JSON yansımaları için)
+-keep class com.nasrii0133.anla.gateway.** { *; }
+-keep class com.nasrii0133.anla.analysis.DocumentAnalysisResult { *; }
+-keep class com.nasrii0133.anla.compare.DocumentComparisonResult { *; }

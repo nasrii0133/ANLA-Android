@@ -12,6 +12,8 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -62,29 +64,36 @@ class MultiScriptOcrEngine(
     ): OcrScriptSelectionResult {
         var latinRecognizer: TextRecognizer? = null
         var japaneseRecognizer: TextRecognizer? = null
-        var latinError: Exception? = null
-        var japaneseError: Exception? = null
 
         return try {
-            val latinText = try {
-                latinRecognizer = latinRecognizerFactory()
-                awaitRecognition(latinRecognizer, image)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                latinError = e
-                null
+            val (latinOutcome, japaneseOutcome) = coroutineScope {
+                val latinDeferred = async {
+                    try {
+                        val recognizer = latinRecognizerFactory()
+                        latinRecognizer = recognizer
+                        awaitRecognition(recognizer, image) to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null to e
+                    }
+                }
+                val japaneseDeferred = async {
+                    try {
+                        val recognizer = japaneseRecognizerFactory()
+                        japaneseRecognizer = recognizer
+                        awaitRecognition(recognizer, image) to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null to e
+                    }
+                }
+                latinDeferred.await() to japaneseDeferred.await()
             }
 
-            val japaneseText = try {
-                japaneseRecognizer = japaneseRecognizerFactory()
-                awaitRecognition(japaneseRecognizer, image)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                japaneseError = e
-                null
-            }
+            val (latinText, latinError) = latinOutcome
+            val (japaneseText, japaneseError) = japaneseOutcome
 
             if (latinText == null && japaneseText == null) {
                 throw (japaneseError ?: latinError ?: IllegalStateException("OCR tanıyıcı başlatılamadı."))
@@ -212,34 +221,38 @@ class MultiScriptOcrSession internal constructor(
     }
 
     suspend fun recognize(image: InputImage): OcrScriptSelectionResult {
-        var latinError: Exception? = null
-        var japaneseError: Exception? = null
-
-        val latinText = if (latinRecognizer != null) {
-            try {
-                MultiScriptOcrEngine.awaitRecognition(latinRecognizer, image)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                latinError = e
-                null
+        val (latinOutcome, japaneseOutcome) = coroutineScope {
+            val latinDeferred = async {
+                if (latinRecognizer != null) {
+                    try {
+                        MultiScriptOcrEngine.awaitRecognition(latinRecognizer, image) to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null to e
+                    }
+                } else {
+                    null to null
+                }
             }
-        } else {
-            null
+            val japaneseDeferred = async {
+                if (japaneseRecognizer != null) {
+                    try {
+                        MultiScriptOcrEngine.awaitRecognition(japaneseRecognizer, image) to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null to e
+                    }
+                } else {
+                    null to null
+                }
+            }
+            latinDeferred.await() to japaneseDeferred.await()
         }
 
-        val japaneseText = if (japaneseRecognizer != null) {
-            try {
-                MultiScriptOcrEngine.awaitRecognition(japaneseRecognizer, image)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                japaneseError = e
-                null
-            }
-        } else {
-            null
-        }
+        val (latinText, latinError) = latinOutcome
+        val (japaneseText, japaneseError) = japaneseOutcome
 
         if (latinText == null && japaneseText == null) {
             throw (japaneseError ?: latinError ?: IllegalStateException("OCR tanıyıcı başlatılamadı."))

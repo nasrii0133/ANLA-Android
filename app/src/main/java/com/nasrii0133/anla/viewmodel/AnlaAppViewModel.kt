@@ -134,6 +134,7 @@ data class AnalysisUiState(
     val processingProgress: String = "",
     val aiProgress: String = "",
     val recognizedText: String = "",
+    val chunkCount: Int = 0,
     val summaryText: String = "",
     val status: String = "",
     val isProcessingOcr: Boolean = false,
@@ -150,9 +151,6 @@ data class AnalysisUiState(
 ) {
     val hasActiveDocument: Boolean
         get() = recognizedText.isNotBlank() || isProcessingOcr
-
-    val chunkCount: Int
-        get() = if (recognizedText.isBlank()) 0 else DocumentChunker.chunkDocument(recognizedText).size
 
     val formattedTypeSummary: String
         get() {
@@ -193,6 +191,7 @@ sealed interface AnlaUiEvent {
     data object NavigateToAnalysis : AnlaUiEvent
     data object NavigateToPremium : AnlaUiEvent
     data class NavigateToPremiumAfterAuth(val selectedTier: PlanTier) : AnlaUiEvent
+    data object NavigateToAnalysisAfterAuth : AnlaUiEvent
     data object NavigateBackFromHistoryDetail : AnlaUiEvent
     data object NavigateAfterAuthSuccess : AnlaUiEvent
     data object NavigateToEmailVerification : AnlaUiEvent
@@ -468,6 +467,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingPurchaseTier = MutableStateFlow<PlanTier?>(null)
     val pendingPurchaseTier: StateFlow<PlanTier?> = _pendingPurchaseTier.asStateFlow()
 
+    private val _returnToAnalysisAfterAuth = MutableStateFlow(false)
+    val returnToAnalysisAfterAuth: StateFlow<Boolean> = _returnToAnalysisAfterAuth.asStateFlow()
+
     // Tek seferlik navigasyon ve geri bildirim olayları için tamponlu Channel:
     // Activity yeniden oluşturma / Compose recomposition sırasında toplayıcı geçici olarak
     // ayrıldığında dahi NavigateAfterAuthSuccess gibi kritik olayların kaybolmasını önler.
@@ -544,6 +546,10 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearPendingPurchaseTier() {
         _pendingPurchaseTier.value = null
+    }
+
+    fun setReturnToAnalysisAfterAuth(enabled: Boolean) {
+        _returnToAnalysisAfterAuth.value = enabled
     }
 
     fun signInWithGoogleForPurchase(activityContext: Context, targetTier: PlanTier) {
@@ -891,6 +897,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         processingProgress = initialProgress,
                         aiProgress = "",
                         recognizedText = "",
+                        chunkCount = 0,
                         summaryText = "",
                         status = initialProgress,
                         isProcessingOcr = true,
@@ -957,6 +964,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 isProcessingOcr = false,
                                 processingProgress = "",
                                 recognizedText = "",
+                                chunkCount = 0,
                                 pageCount = result.actualPageCount,
                                 pageLimitExceededMessage = if (isPageLimitFailure) result.message else null,
                                 pageLimitActualPages = if (isPageLimitFailure) result.actualPageCount else null,
@@ -967,6 +975,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is DocumentProcessingResult.Extracted -> {
+                        val computedChunkCount = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                            if (result.text.isBlank()) 0 else DocumentChunker.chunkDocument(result.text).size
+                        }
                         val identity = DocumentIdentityResolver.resolveIdentity(
                             fileHash = fileHash,
                             extractedText = result.text
@@ -997,6 +1008,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = result.text,
+                                        chunkCount = computedChunkCount,
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
@@ -1028,6 +1040,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = result.text,
+                                        chunkCount = computedChunkCount,
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
@@ -1046,6 +1059,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = "",
+                                        chunkCount = 0,
                                         status = "",
                                         quotaNotice = "Tarama hakkın kalmadı (${commitResult.maxDocuments}/${commitResult.maxDocuments}). " +
                                             "Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin."
@@ -1060,6 +1074,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                         isProcessingOcr = false,
                                         processingProgress = "",
                                         recognizedText = result.text,
+                                        chunkCount = computedChunkCount,
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
@@ -2090,8 +2105,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             )
                         }
                         val queuedTier = _pendingPurchaseTier.value
+                        val returnToAnalysis = _returnToAnalysisAfterAuth.value
                         if (queuedTier != null) {
+                            _returnToAnalysisAfterAuth.value = false
                             _events.send(AnlaUiEvent.NavigateToPremiumAfterAuth(queuedTier))
+                        } else if (returnToAnalysis) {
+                            _returnToAnalysisAfterAuth.value = false
+                            _analysisState.update { it.copy(aiError = null) }
+                            _events.send(AnlaUiEvent.NavigateToAnalysisAfterAuth)
                         } else {
                             _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
                         }
@@ -2135,8 +2156,14 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         refreshedAuthUser.value = result.user
                         _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
                         val queuedTier = _pendingPurchaseTier.value
+                        val returnToAnalysis = _returnToAnalysisAfterAuth.value
                         if (queuedTier != null) {
+                            _returnToAnalysisAfterAuth.value = false
                             _events.send(AnlaUiEvent.NavigateToPremiumAfterAuth(queuedTier))
+                        } else if (returnToAnalysis) {
+                            _returnToAnalysisAfterAuth.value = false
+                            _analysisState.update { it.copy(aiError = null) }
+                            _events.send(AnlaUiEvent.NavigateToAnalysisAfterAuth)
                         } else {
                             _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
                         }

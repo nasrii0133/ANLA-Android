@@ -5,11 +5,16 @@
         <exclude domain="database" path="anla_document_history.db" />
         <exclude domain="database" path="anla_document_history.db-wal" />
         <exclude domain="database" path="anla_document_history.db-shm" />
+        <!-- Belge hakları, kayıtlı Soru-Cevap / Karşılaştırma özetleri ve kota DataStore dosyaları bulut yedeğine dahil edilmez -->
+        <exclude domain="file" path="datastore/anla_document_rights.preferences_pb" />
+        <exclude domain="file" path="datastore/anla_document_quota.preferences_pb" />
     </cloud-backup>
     <device-transfer>
         <!-- Kullanıcılar arası hassas veri taşınmasını önlemek için cihaz aktarımından hariç tutulur -->
         <exclude domain="database" path="anla_document_history.db" />
         <exclude domain="database" path="anla_document_history.db-wal" />
         <exclude domain="database" path="anla_document_history.db-shm" />
+        <exclude domain="file" path="datastore/anla_document_rights.preferences_pb" />
+        <exclude domain="file" path="datastore/anla_document_quota.preferences_pb" />
     </device-transfer>
 </data-extraction-rules>

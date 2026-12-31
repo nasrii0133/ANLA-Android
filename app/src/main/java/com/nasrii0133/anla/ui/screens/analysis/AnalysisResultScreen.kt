@@ -98,7 +98,9 @@ fun AnalysisResultScreen(
     onOpenPremium: () -> Unit,
     onDismissFifthScanPaywall: () -> Unit = {},
     featureRightsSnapshot: DocumentFeatureRightsSnapshot = DocumentFeatureRightsSnapshot(),
-    aiMaintenanceActive: Boolean = false
+    aiMaintenanceActive: Boolean = false,
+    isSignedIn: Boolean = true,
+    onOpenSignInForAi: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
@@ -115,7 +117,7 @@ fun AnalysisResultScreen(
                     body = "İnternet veya AI beklemeden belgenin ana noktalarını cihazında özetler."
                 ),
                 AnlaHelpItem(
-                    title = "AI Analizi (Plus / Pro)",
+                    title = "AI Analizi (Sunucu Korumalı)",
                     body = "Yalnızca metin güvenli sunucuya gönderilir; kişisel veriler (TC, IBAN, kart vb.) gönderim öncesi maskelenir."
                 ),
                 AnlaHelpItem(
@@ -567,9 +569,24 @@ fun AnalysisResultScreen(
 
             // Gemini AI Hata / Bakım Yanıtı Kartı
             if (analysisState.aiError != null) {
+                val isGuestSignInRequired = !isSignedIn && onOpenSignInForAi != null
+                val canRetryTransientAiError = !isGuestSignInRequired &&
+                    !analysisState.isAnalyzingAi &&
+                    !aiMaintenanceActive &&
+                    !analysisState.aiError.contains("hakkı (1/1)", ignoreCase = true)
                 AnlaErrorState(
-                    title = "AI Analizi Tamamlanamadı",
-                    message = analysisState.aiError
+                    title = if (isGuestSignInRequired) "AI Analizi İçin Giriş Gerekli" else "AI Analizi Tamamlanamadı",
+                    message = analysisState.aiError,
+                    actionLabel = when {
+                        isGuestSignInRequired -> "Giriş Yap"
+                        canRetryTransientAiError -> "Tekrar Dene"
+                        else -> null
+                    },
+                    onAction = when {
+                        isGuestSignInRequired -> onOpenSignInForAi
+                        canRetryTransientAiError -> onRunGeminiAnalysis
+                        else -> null
+                    }
                 )
             }
 

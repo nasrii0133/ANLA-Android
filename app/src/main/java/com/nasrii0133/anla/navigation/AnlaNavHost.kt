@@ -98,6 +98,12 @@ fun AnlaAppNavRoot(
                     popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
                     launchSingleTop = true
                 }
+            } else if (viewModel.returnToAnalysisAfterAuth.value) {
+                viewModel.setReturnToAnalysisAfterAuth(false)
+                navController.navigate(AnlaRoutes.ANALYSIS) {
+                    popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
+                    launchSingleTop = true
+                }
             } else {
                 navController.navigate(AnlaRoutes.HOME) {
                     popUpTo(navController.graph.findStartDestination().id) {
@@ -147,6 +153,15 @@ fun AnlaAppNavRoot(
                 is AnlaUiEvent.NavigateToPremiumAfterAuth -> {
                     if (navController.currentDestination?.route != AnlaRoutes.PREMIUM) {
                         navController.navigate(AnlaRoutes.PREMIUM) {
+                            popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    }
+                }
+
+                AnlaUiEvent.NavigateToAnalysisAfterAuth -> {
+                    if (navController.currentDestination?.route != AnlaRoutes.ANALYSIS) {
+                        navController.navigate(AnlaRoutes.ANALYSIS) {
                             popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
                             launchSingleTop = true
                         }
@@ -435,7 +450,13 @@ fun AnlaAppNavRoot(
                     onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
                     onDismissFifthScanPaywall = { viewModel.dismissFifthScanPaywallCard() },
                     featureRightsSnapshot = activeDocumentFeatureRights,
-                    aiMaintenanceActive = aiMaintenanceActive
+                    aiMaintenanceActive = aiMaintenanceActive,
+                    isSignedIn = currentUser != null,
+                    onOpenSignInForAi = {
+                        viewModel.setReturnToAnalysisAfterAuth(true)
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.LOGIN)
+                    }
                 )
             }
 
@@ -596,11 +617,13 @@ fun AnlaAppNavRoot(
                         }
                     },
                     onContinueAsGuest = {
+                        viewModel.setReturnToAnalysisAfterAuth(false)
                         viewModel.clearAuthMessages()
                         navController.popBackStack()
                     },
                     onBack = {
                         if (!authUiState.isLoading) {
+                            viewModel.setReturnToAnalysisAfterAuth(false)
                             viewModel.clearAuthMessages()
                             navController.popBackStack()
                         }
