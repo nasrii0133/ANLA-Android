@@ -135,11 +135,6 @@ fun SettingsScreen(
                     color = colorScheme.onBackground,
                     modifier = Modifier.semantics { heading() }
                 )
-                Text(
-                    text = "Tema tercihiniz cihazınızda saklanır ve uygulamayı yeniden açtığınızda korunur.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant
-                )
 
                 ThemeSelectionCard(
                     label = stringResource(R.string.settings_theme_system),
@@ -211,7 +206,7 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(AnlaSpacing.Xs))
                 Text(
-                    text = "ANLA gizlilik politikası resmî GitHub Pages bağlantısı üzerinden güvenli tarayıcıda açılır.",
+                    text = "Resmî gizlilik politikasını tarayıcıda aç.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onSurfaceVariant
                 )

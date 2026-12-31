@@ -12,8 +12,19 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -21,7 +32,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -70,6 +84,7 @@ private fun AnlaApplicationHost(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val pickerDisclosureState by viewModel.pickerDisclosureState.collectAsStateWithLifecycle()
 
     val systemDarkTheme = isSystemInDarkTheme()
     val darkTheme = resolveDarkTheme(
@@ -109,6 +124,8 @@ private fun AnlaApplicationHost(
     var activeCaptureTargetName by rememberSaveable { mutableStateOf(CaptureTarget.PRIMARY.name) }
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDisclosureKind by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDisclosureTargetName by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -167,7 +184,15 @@ private fun AnlaApplicationHost(
         viewModel.completePdfExport(uri)
     }
 
-    val imagePickerLauncher = rememberLauncherForActivityResult(
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            routeCapturedDocument(uri = uri, source = DocumentSource.GALLERY)
+        }
+    }
+
+    val legacyImagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
@@ -291,19 +316,38 @@ private fun AnlaApplicationHost(
         }
     }
 
-    fun startGalleryPick(target: CaptureTarget) {
+    fun launchGalleryPickerNow(target: CaptureTarget) {
         activeCaptureTargetName = target.name
         viewModel.setCameraNotice(null)
         try {
-            imagePickerLauncher.launch("image/*")
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
         } catch (_: ActivityNotFoundException) {
-            viewModel.emitFeedback("Cihazda galeri seçici açılamadı. Dosya Seç seçeneğini deneyebilirsiniz.")
+            try {
+                legacyImagePickerLauncher.launch("image/*")
+            } catch (_: Exception) {
+                viewModel.emitFeedback("Cihazda fotoğraf seçici açılamadı. Dosya Seç seçeneğini deneyebilirsiniz.")
+            }
         } catch (_: Exception) {
-            viewModel.emitFeedback("Galeri seçici başlatılamadı.")
+            try {
+                legacyImagePickerLauncher.launch("image/*")
+            } catch (_: Exception) {
+                viewModel.emitFeedback("Fotoğraf seçici başlatılamadı.")
+            }
         }
     }
 
-    fun startFilePick(target: CaptureTarget) {
+    fun startGalleryPick(target: CaptureTarget) {
+        if (!pickerDisclosureState.hasSeenPhotoPickerInfo) {
+            pendingDisclosureKind = "PHOTO"
+            pendingDisclosureTargetName = target.name
+            return
+        }
+        launchGalleryPickerNow(target)
+    }
+
+    fun launchFilePickerNow(target: CaptureTarget) {
         activeCaptureTargetName = target.name
         viewModel.setCameraNotice(null)
         try {
@@ -314,6 +358,15 @@ private fun AnlaApplicationHost(
         } catch (_: Exception) {
             viewModel.emitFeedback("Dosya seçici başlatılamadı.")
         }
+    }
+
+    fun startFilePick(target: CaptureTarget) {
+        if (!pickerDisclosureState.hasSeenFilePickerInfo) {
+            pendingDisclosureKind = "FILE"
+            pendingDisclosureTargetName = target.name
+            return
+        }
+        launchFilePickerNow(target)
     }
 
     fun startPdfExport(filePrefix: String, title: String, content: String) {
@@ -331,6 +384,83 @@ private fun AnlaApplicationHost(
     }
 
     ANLATheme(darkTheme = darkTheme) {
+        val activeDisclosure = pendingDisclosureKind
+        if (activeDisclosure != null) {
+            val isPhoto = activeDisclosure == "PHOTO"
+            AlertDialog(
+                onDismissRequest = {
+                    pendingDisclosureKind = null
+                    pendingDisclosureTargetName = null
+                },
+                title = {
+                    Text(
+                        text = if (isPhoto) "Fotoğraf Seç" else "Dosya Seç",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (isPhoto) {
+                                "Yalnızca seçtiğin fotoğraf işlenir."
+                            } else {
+                                "Yalnızca seçtiğin dosya işlenir."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isPhoto) {
+                                "Seçtiğin fotoğraf metin çıkarmak için kullanılır. AI analizi seçersen gerekli içerik güvenli analiz akışına gönderilir."
+                            } else {
+                                "Belgenin metni cihazında çıkarılır. AI analizi seçersen gerekli metin analiz için sunucuya gönderilir."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val target = try {
+                                CaptureTarget.valueOf(pendingDisclosureTargetName ?: CaptureTarget.PRIMARY.name)
+                            } catch (_: Exception) {
+                                CaptureTarget.PRIMARY
+                            }
+                            pendingDisclosureKind = null
+                            pendingDisclosureTargetName = null
+                            if (isPhoto) {
+                                viewModel.markPhotoPickerInfoSeen()
+                                launchGalleryPickerNow(target)
+                            } else {
+                                viewModel.markFilePickerInfoSeen()
+                                launchFilePickerNow(target)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text("Devam Et")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingDisclosureKind = null
+                            pendingDisclosureTargetName = null
+                        }
+                    ) {
+                        Text("Vazgeç")
+                    }
+                }
+            )
+        }
+
         AnlaAppNavRoot(
             viewModel = viewModel,
             onStartCameraScan = ::startCameraScan,

@@ -93,8 +93,8 @@ fun DocumentCompareScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             AnlaTopBar(
-                title = "İki Belgeyi Karşılaştır",
-                subtitle = "Farklılıkları, tarihleri ve ücret değişikliklerini gör",
+                title = "Belge Karşılaştır",
+                subtitle = "İki belge arasındaki farkları gör",
                 onBack = onBack
             )
         }
@@ -201,7 +201,7 @@ fun DocumentCompareScreen(
 
             if (doc1.text.isBlank() || doc2.text.isBlank()) {
                 Text(
-                    text = "Karşılaştırmayı başlatmak için her iki belgeyi de tarayın veya galeriden/dosyalardan seçin.",
+                    text = "Başlamak için iki belge seç.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onSurfaceVariant
                 )

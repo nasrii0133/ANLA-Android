@@ -78,6 +78,7 @@ fun AnlaAppNavRoot(
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val activeDocumentFeatureRights by viewModel.activeDocumentFeatureRights.collectAsStateWithLifecycle()
     val aiMaintenanceActive by viewModel.aiMaintenanceActive.collectAsStateWithLifecycle()
+    val pendingPurchaseTier by viewModel.pendingPurchaseTier.collectAsStateWithLifecycle()
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -92,13 +93,20 @@ fun AnlaAppNavRoot(
             (currentRoute == AnlaRoutes.LOGIN || currentRoute == AnlaRoutes.REGISTER) &&
             (activeUser.hasGoogleProvider || activeUser.isEmailVerified)
         ) {
-            navController.navigate(AnlaRoutes.HOME) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    inclusive = false
-                    saveState = false
+            if (viewModel.pendingPurchaseTier.value != null) {
+                navController.navigate(AnlaRoutes.PREMIUM) {
+                    popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
+                    launchSingleTop = true
                 }
-                launchSingleTop = true
-                restoreState = false
+            } else {
+                navController.navigate(AnlaRoutes.HOME) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        inclusive = false
+                        saveState = false
+                    }
+                    launchSingleTop = true
+                    restoreState = false
+                }
             }
         }
     }
@@ -123,6 +131,23 @@ fun AnlaAppNavRoot(
                 AnlaUiEvent.NavigateToAnalysis -> {
                     if (navController.currentDestination?.route != AnlaRoutes.ANALYSIS) {
                         navController.navigate(AnlaRoutes.ANALYSIS) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+
+                AnlaUiEvent.NavigateToPremium -> {
+                    if (navController.currentDestination?.route != AnlaRoutes.PREMIUM) {
+                        navController.navigate(AnlaRoutes.PREMIUM) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+
+                is AnlaUiEvent.NavigateToPremiumAfterAuth -> {
+                    if (navController.currentDestination?.route != AnlaRoutes.PREMIUM) {
+                        navController.navigate(AnlaRoutes.PREMIUM) {
+                            popUpTo(AnlaRoutes.LOGIN) { inclusive = true }
                             launchSingleTop = true
                         }
                     }
@@ -408,6 +433,7 @@ fun AnlaAppNavRoot(
                     onResumeTts = { viewModel.resumeTts() },
                     onStopTts = { viewModel.stopTts() },
                     onOpenPremium = { navigateToSingleTop(AnlaRoutes.PREMIUM) },
+                    onDismissFifthScanPaywall = { viewModel.dismissFifthScanPaywallCard() },
                     featureRightsSnapshot = activeDocumentFeatureRights,
                     aiMaintenanceActive = aiMaintenanceActive
                 )
@@ -511,8 +537,22 @@ fun AnlaAppNavRoot(
                     entitlementState = entitlementQuotaState,
                     billingState = billingUiState,
                     isSignedIn = currentUser != null,
+                    isAuthLoading = authUiState.isLoading,
+                    pendingPurchaseTier = pendingPurchaseTier,
                     onLoadCatalog = { viewModel.loadSubscriptionCatalog() },
                     onPurchasePlan = { tier -> viewModel.purchaseSubscription(context, tier) },
+                    onSignInWithGoogleForPurchase = { tier ->
+                        viewModel.signInWithGoogleForPurchase(context, tier)
+                    },
+                    onSignInWithEmailForPurchase = { tier ->
+                        viewModel.setPendingPurchaseTier(tier)
+                        viewModel.clearAuthMessages()
+                        navigateToSingleTop(AnlaRoutes.LOGIN)
+                    },
+                    onConsumePendingPurchase = { tier ->
+                        viewModel.clearPendingPurchaseTier()
+                        viewModel.purchaseSubscription(context, tier)
+                    },
                     onRestorePurchases = { viewModel.restoreSubscriptions(userInitiated = true) },
                     onManageSubscriptions = {
                         openExternalUrl(
@@ -527,7 +567,10 @@ fun AnlaAppNavRoot(
                         navigateToSingleTop(AnlaRoutes.LOGIN)
                     },
                     onClearBillingFeedback = { viewModel.clearBillingFeedback() },
-                    onBack = { navController.popBackStack() }
+                    onBack = {
+                        viewModel.clearPendingPurchaseTier()
+                        navController.popBackStack()
+                    }
                 )
             }
 

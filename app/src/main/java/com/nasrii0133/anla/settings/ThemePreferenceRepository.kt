@@ -3,6 +3,7 @@ package com.nasrii0133.anla.settings
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -22,6 +23,11 @@ enum class AppThemeMode(val storageValue: String) {
         }
     }
 }
+
+data class PickerDisclosureState(
+    val hasSeenPhotoPickerInfo: Boolean = false,
+    val hasSeenFilePickerInfo: Boolean = false
+)
 
 private val Context.anlaSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "anla_app_settings"
@@ -43,14 +49,43 @@ class ThemePreferenceRepository internal constructor(
             AppThemeMode.fromStorage(prefs[KEY_THEME_MODE])
         }
 
+    val pickerDisclosureFlow: Flow<PickerDisclosureState> = dataStore.data
+        .catch { error ->
+            if (error is IOException) {
+                emit(androidx.datastore.preferences.core.emptyPreferences())
+            } else {
+                throw error
+            }
+        }
+        .map { prefs ->
+            PickerDisclosureState(
+                hasSeenPhotoPickerInfo = prefs[KEY_PHOTO_DISCLOSURE_SEEN] ?: false,
+                hasSeenFilePickerInfo = prefs[KEY_FILE_DISCLOSURE_SEEN] ?: false
+            )
+        }
+
     suspend fun setThemeMode(mode: AppThemeMode) {
         dataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = mode.storageValue
         }
     }
 
+    suspend fun markPhotoPickerInfoSeen() {
+        dataStore.edit { prefs ->
+            prefs[KEY_PHOTO_DISCLOSURE_SEEN] = true
+        }
+    }
+
+    suspend fun markFilePickerInfoSeen() {
+        dataStore.edit { prefs ->
+            prefs[KEY_FILE_DISCLOSURE_SEEN] = true
+        }
+    }
+
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        private val KEY_PHOTO_DISCLOSURE_SEEN = booleanPreferencesKey("picker_disclosure_photo_seen")
+        private val KEY_FILE_DISCLOSURE_SEEN = booleanPreferencesKey("picker_disclosure_file_seen")
 
         fun create(context: Context): ThemePreferenceRepository {
             return ThemePreferenceRepository(context.applicationContext.anlaSettingsDataStore)

@@ -23,10 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -34,6 +32,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,7 +49,9 @@ import com.nasrii0133.anla.subscription.EntitlementQuotaUiState
 import com.nasrii0133.anla.ui.components.AnlaActionCard
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
 import com.nasrii0133.anla.ui.components.AnlaErrorState
-import com.nasrii0133.anla.ui.components.AnlaGuestSignInBanner
+import com.nasrii0133.anla.ui.components.AnlaHelpBottomSheet
+import com.nasrii0133.anla.ui.components.AnlaHelpIconButton
+import com.nasrii0133.anla.ui.components.AnlaHelpItem
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaPermissionRationaleCard
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
@@ -76,6 +80,28 @@ fun ScanScreen(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
+    var showScanHelp by rememberSaveable { mutableStateOf(false) }
+
+    if (showScanHelp) {
+        AnlaHelpBottomSheet(
+            title = "Tarama ve Desteklenen Biçimler",
+            items = listOf(
+                AnlaHelpItem(
+                    title = "Desteklenen Dosyalar",
+                    body = "JPG, PNG, PDF (dijital ve taranmış), Word (DOCX) ve TXT. Eski .doc ve şifre korumalı dosyalar desteklenmez."
+                ),
+                AnlaHelpItem(
+                    title = "Fotoğraf ve Dosya Gizliliği",
+                    body = "Yalnızca seçtiğin fotoğraf veya dosya işlenir. Galeri veya depolama için genel izin istenmez."
+                ),
+                AnlaHelpItem(
+                    title = "Sayfa Sınırları",
+                    body = "Ücretsiz: 5 sayfa • Plus: 30 sayfa • Pro: 100 sayfa. Başarısız taramalarda hakkın düşmez."
+                )
+            ),
+            onDismiss = { showScanHelp = false }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -85,26 +111,30 @@ fun ScanScreen(
             .padding(horizontal = AnlaSpacing.Lg, vertical = AnlaSpacing.Md),
         verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Lg)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Xs)) {
-            Text(
-                text = stringResource(R.string.scan_title),
-                style = MaterialTheme.typography.headlineMedium,
-                color = colorScheme.onBackground,
-                modifier = Modifier.semantics { heading() }
-            )
-            Text(
-                text = stringResource(R.string.scan_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colorScheme.onSurfaceVariant
-            )
-        }
-
-        if (entitlementState.isGuest && onOpenSignIn != null) {
-            AnlaGuestSignInBanner(
-                title = stringResource(R.string.guest_scan_banner_title),
-                description = stringResource(R.string.guest_scan_banner_desc),
-                ctaLabel = stringResource(R.string.guest_scan_banner_cta),
-                onSignIn = onOpenSignIn
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(AnlaSpacing.Xs)
+            ) {
+                Text(
+                    text = stringResource(R.string.scan_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colorScheme.onBackground,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Text(
+                    text = stringResource(R.string.scan_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+            AnlaHelpIconButton(
+                onClick = { showScanHelp = true },
+                contentDescriptionText = "Tarama yardımı"
             )
         }
 
@@ -269,7 +299,7 @@ fun ScanScreen(
             )
         }
 
-        // Desteklenen belge biçimleri (dürüst kapsam beyanı + çoklu dil rozetleri)
+        // Desteklenen biçimler — kompakt rozet özeti (ayrıntılar ? yardımında)
         AnlaSurfaceCard {
             Text(
                 text = stringResource(R.string.scan_formats_title),
@@ -289,51 +319,13 @@ fun ScanScreen(
                     "DOCX",
                     "TXT",
                     "TR • EN • 日本語",
-                    "Tek belge: en fazla ${entitlementState.maxPagesPerDocument} sayfa"
+                    "Maks. ${entitlementState.maxPagesPerDocument} sayfa"
                 ).forEach { label ->
                     AnlaStatusBadge(
                         text = label,
                         tone = AnlaBadgeTone.BRAND
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(AnlaSpacing.Md))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm),
-                verticalAlignment = Alignment.Top
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
-                    contentDescription = null,
-                    tint = ext.success,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = stringResource(R.string.scan_formats_supported),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurface
-                )
-            }
-
-            Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm),
-                verticalAlignment = Alignment.Top
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Schedule,
-                    contentDescription = null,
-                    tint = colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = stringResource(R.string.scan_formats_upcoming),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant
-                )
             }
         }
 

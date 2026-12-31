@@ -43,6 +43,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,9 +69,10 @@ import com.nasrii0133.anla.ui.components.AnlaBrandLogoMark
 import com.nasrii0133.anla.ui.components.AnlaCompactFeatureTile
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
-import com.nasrii0133.anla.ui.components.AnlaGuestSignInBanner
+import com.nasrii0133.anla.ui.components.AnlaHelpBottomSheet
+import com.nasrii0133.anla.ui.components.AnlaHelpIconButton
+import com.nasrii0133.anla.ui.components.AnlaHelpItem
 import com.nasrii0133.anla.ui.components.AnlaHeroDocumentIllustration
-import com.nasrii0133.anla.ui.components.AnlaInfoBanner
 import com.nasrii0133.anla.ui.components.AnlaPermissionRationaleCard
 import com.nasrii0133.anla.ui.components.AnlaQuotaCard
 import com.nasrii0133.anla.ui.components.AnlaSectionHeader
@@ -100,6 +105,28 @@ fun HomeScreen(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
+    var showHomeHelp by rememberSaveable { mutableStateOf(false) }
+
+    if (showHomeHelp) {
+        AnlaHelpBottomSheet(
+            title = "ANLA Nasıl Çalışır?",
+            items = listOf(
+                AnlaHelpItem(
+                    title = "Cihaz İçi Okuma",
+                    body = "Fotoğraf, PDF, Word (DOCX) ve TXT belgelerinin metni doğrudan cihazında çıkarılır."
+                ),
+                AnlaHelpItem(
+                    title = "Hızlı Özet ve AI Analiz",
+                    body = "Hızlı özet çevrimdışı çalışır. AI analizi seçersen yalnızca gerekli metin güvenli sunucuya gönderilir."
+                ),
+                AnlaHelpItem(
+                    title = "Ücretsiz ve Ücretli Planlar",
+                    body = "Ücretsiz planda 5 belge (5 sayfa/belge), Plus'ta 100 belge/ay (30 sayfa), Pro'da sınırsız belge (100 sayfa) sunulur."
+                )
+            ),
+            onDismiss = { showHomeHelp = false }
+        )
+    }
     val greetingName = currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() }
     val greetingText = if (greetingName != null) {
         "${stringResource(R.string.home_greeting)}, $greetingName"
@@ -167,22 +194,39 @@ fun HomeScreen(
                 }
             }
 
-            Surface(
-                shape = CircleShape,
-                color = colorScheme.surface,
-                border = BorderStroke(1.dp, ext.subtleBorder)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Xs),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics { contentDescription = "Uygulama ayarlarını aç" }
+                Surface(
+                    shape = CircleShape,
+                    color = colorScheme.surface,
+                    border = BorderStroke(1.dp, ext.subtleBorder)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = stringResource(R.string.action_settings),
-                        tint = colorScheme.onBackground
+                    AnlaHelpIconButton(
+                        onClick = { showHomeHelp = true },
+                        tint = colorScheme.onBackground,
+                        contentDescriptionText = "ANLA nasıl çalışır"
                     )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = colorScheme.surface,
+                    border = BorderStroke(1.dp, ext.subtleBorder)
+                ) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics { contentDescription = "Uygulama ayarlarını aç" }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = stringResource(R.string.action_settings),
+                            tint = colorScheme.onBackground
+                        )
+                    }
                 }
             }
         }
@@ -427,16 +471,7 @@ fun HomeScreen(
             }
         }
 
-        // 3. Misafir Güvenli Başlangıç veya Reaktif Kota Göstergesi
-        if (currentUser == null && onOpenSignIn != null) {
-            AnlaGuestSignInBanner(
-                title = stringResource(R.string.guest_scan_banner_title),
-                description = stringResource(R.string.guest_scan_banner_desc),
-                ctaLabel = stringResource(R.string.guest_scan_banner_cta),
-                onSignIn = onOpenSignIn
-            )
-        }
-
+        // 3. Reaktif Kota Göstergesi (giriş zorunluluğu olmadan 5 ücretsiz tarama)
         AnlaQuotaCard(
             quotaState = quotaState,
             entitlementState = entitlementState,
@@ -559,12 +594,6 @@ fun HomeScreen(
                 }
             }
         }
-
-        // 6. Kompakt Bilgi Kartı
-        AnlaInfoBanner(
-            title = stringResource(R.string.home_info_title),
-            message = stringResource(R.string.home_info_desc)
-        )
 
         Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
     }

@@ -65,9 +65,9 @@ class GeminiDocumentAnalyzer(
         if (cleanedInput.length <= singlePassLimit) {
             onProgress?.invoke(
                 if (pageCount != null && pageCount > 1) {
-                    "$pageCount sayfalık belge tek seferde bütüncül analiz ediliyor…"
+                    "AI analiz ediyor… ($pageCount sayfa)"
                 } else {
-                    "Belge yapay zekâ ile analiz ediliyor…"
+                    "AI analiz ediyor…"
                 }
             )
             val request = SecureAnalysisRequest(
@@ -99,7 +99,7 @@ class GeminiDocumentAnalyzer(
 
         val partialResults = mutableListOf<DocumentAnalysisResult>()
         for ((index, chunk) in chunks.withIndex()) {
-            onProgress?.invoke("Uzun belge analiz ediliyor… (Bölüm ${index + 1} / ${chunks.size})")
+            onProgress?.invoke("AI analiz ediyor… (Bölüm ${index + 1} / ${chunks.size})")
             val partRequest = SecureAnalysisRequest(
                 operationId = OperationId.generate("docp"),
                 operationType = GatewayOperationType.DOCUMENT_ANALYSIS,
@@ -117,7 +117,7 @@ class GeminiDocumentAnalyzer(
             }
         }
 
-        onProgress?.invoke("Tüm bölümler (${chunks.size}/${chunks.size}) bütünleştiriliyor…")
+        onProgress?.invoke("Sonuç hazırlanıyor… (${chunks.size}/${chunks.size} bölüm bütünleştiriliyor)")
         val synthesisInput = buildString {
             val pageHeader = if (pageCount != null && pageCount > 1) " ($pageCount sayfa)" else ""
             appendLine("Uzun belgenin$pageHeader ${partialResults.size} bölümüne ait eksiksiz ara analiz özeti (başlangıç, orta ve son bölümler):")

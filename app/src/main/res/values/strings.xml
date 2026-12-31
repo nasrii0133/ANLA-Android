@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">ANLA</string>
-    <string name="app_tagline">Belgelerinizi yapay zekâ ile anlayın.</string>
-    <string name="app_subtitle">Tarayın, analiz edin ve kolayca özetleyin.</string>
+    <string name="app_tagline">Belgelerini hızla anla</string>
+    <string name="app_subtitle">Tara, özetle, soru sor.</string>
 
     <!-- Alt gezinme çubuğu -->
     <string name="nav_home">Ana Sayfa</string>
@@ -12,11 +12,11 @@
     <!-- Ortak navigasyon ve butonlar -->
     <string name="action_back">Geri</string>
     <string name="action_settings">Ayarlar</string>
-    <string name="action_scan_camera">Kamera ile Tara</string>
-    <string name="action_pick_gallery">Galeriden Seç</string>
+    <string name="action_scan_camera">Kamera</string>
+    <string name="action_pick_gallery">Fotoğraf Seç</string>
     <string name="action_pick_file">Dosya Seç</string>
-    <string name="action_compare_documents">Belge Karşılaştır</string>
-    <string name="action_view_analysis">Son Analiz Sonucunu Gör</string>
+    <string name="action_compare_documents">Karşılaştır</string>
+    <string name="action_view_analysis">Son Analizi Aç</string>
     <string name="action_scan_document_cta">Belge Tara</string>
     <string name="action_inspect_premium">Planları Gör</string>
 
@@ -24,29 +24,29 @@
     <string name="home_greeting">Merhaba</string>
     <string name="home_quick_actions_title">Hızlı İşlemler</string>
     <string name="home_recent_docs_title">Son Belgeler</string>
-    <string name="home_recent_docs_empty_title">Henüz analiz edilmiş bir belge bulunmuyor.</string>
-    <string name="home_recent_docs_empty_desc">Fotoğraf, PDF, Word (.docx) veya metin (.txt) belgesi seçtiğinizde analiz sonucunu burada görebileceksiniz.</string>
+    <string name="home_recent_docs_empty_title">Henüz belge yok</string>
+    <string name="home_recent_docs_empty_desc">İlk belgeni tara veya seç.</string>
     <string name="home_info_title">ANLA nasıl çalışır?</string>
-    <string name="home_info_desc">Görsellerdeki yazılar cihaz içinde OCR ile, PDF, Word (.docx) ve TXT belgeleri ise cihaz içi belge motorlarıyla okunur. İsterseniz çevrimdışı hızlı özet alabilir, isterseniz Gemini AI ile sade Türkçe açıklama, soru-cevap ve belge karşılaştırma yapabilirsiniz.</string>
+    <string name="home_info_desc">Metin çıkarma cihazında yapılır. AI analizi seçersen yalnızca gerekli metin güvenli analiz akışına gönderilir.</string>
 
     <!-- Tara Ekranı -->
-    <string name="scan_title">Belgenizi seçin</string>
-    <string name="scan_subtitle">Fotoğraf, PDF, Word veya metin belgelerinizi yapay zekâ ile analiz edin.</string>
-    <string name="scan_camera_desc">Fiziksel belgenin fotoğrafını çekip anında metne çevirin</string>
-    <string name="scan_gallery_title">Galeriden Fotoğraf Seç</string>
-    <string name="scan_gallery_desc">Cihaz galerinizdeki kayıtlı belge fotoğrafını yükleyin</string>
-    <string name="scan_file_title">Cihazdan Dosya Seç</string>
-    <string name="scan_file_desc">İndirilenler veya Dosyalar\'dan JPG, PNG, PDF, DOCX ya da TXT seçin</string>
-    <string name="scan_formats_title">Desteklenen Belge Biçimleri</string>
-    <string name="scan_formats_supported">Aktif: JPG / JPEG, PNG, PDF (dijital ve taranmış), Microsoft Word (DOCX) ve Metin (TXT).</string>
-    <string name="scan_formats_upcoming">Sınırlar: Eski .doc, şifre korumalı belgeler ve Word içi gömülü görsel OCR desteklenmez.</string>
+    <string name="scan_title">Belge Tara</string>
+    <string name="scan_subtitle">Kamera, fotoğraf veya dosya seç.</string>
+    <string name="scan_camera_desc">Fotoğraf çek, anında metne çevir</string>
+    <string name="scan_gallery_title">Fotoğraf Seç</string>
+    <string name="scan_gallery_desc">Yalnızca seçtiğin fotoğraf işlenir</string>
+    <string name="scan_file_title">Dosya Seç</string>
+    <string name="scan_file_desc">PDF, DOCX, TXT veya görsel</string>
+    <string name="scan_formats_title">Desteklenen Biçimler</string>
+    <string name="scan_formats_supported">JPG, PNG, PDF, DOCX ve TXT desteklenir.</string>
+    <string name="scan_formats_upcoming">Eski .doc ve şifre korumalı dosyalar desteklenmez.</string>
 
     <!-- Belgeler Ekranı -->
     <string name="documents_title">Belgelerim</string>
-    <string name="documents_subtitle">Analiz edilen belgeleriniz cihazınızda saklanır</string>
-    <string name="documents_count_subtitle">%1$d kayıtlı belge • Çevrimdışı erişilebilir</string>
-    <string name="documents_empty_title">Henüz kayıtlı belgeniz yok.</string>
-    <string name="documents_empty_desc">Bir belgeyi analiz ettiğinizde veya hızlı özet oluşturduğunuzda sonucu burada kalıcı olarak saklanır ve çevrimdışı görüntülenebilir.</string>
+    <string name="documents_subtitle">Cihazında kayıtlı belgeler</string>
+    <string name="documents_count_subtitle">%1$d belge • Çevrimdışı</string>
+    <string name="documents_empty_title">Kayıtlı belge yok</string>
+    <string name="documents_empty_desc">Özet veya analiz yaptığında burada görünür.</string>
     <string name="documents_search_placeholder">Belge adına göre ara…</string>
     <string name="documents_search_clear">Aramayı temizle</string>
     <string name="documents_no_results_title">Eşleşen belge bulunamadı</string>
@@ -80,9 +80,9 @@
     <string name="history_detail_not_found_desc">Bu belge geçmişten silinmiş veya farklı bir kullanıcı hesabına ait olabilir.</string>
     <string name="history_detail_back_to_list">Belgelerime Dön</string>
     <string name="history_detail_analyzed_at">Analiz tarihi: %1$s</string>
-    <string name="history_detail_offline_badge">Cihazda kayıtlı • Çevrimdışı görüntülenir (ek kota veya AI isteği kullanmaz)</string>
-    <string name="history_detail_privacy_title">Gizlilik ve Kaynak Belge Notu</string>
-    <string name="history_detail_privacy_desc">ANLA, gizliliğinizi korumak amacıyla ham belge dosyasını, taranmış fotoğrafı ve tam OCR metnini veritabanında saklamaz. Kayıtlı özeti dinleyebilir, kopyalayabilir veya PDF olarak dışa aktarabilirsiniz; belge içi soru-cevap (RAG) veya yeniden tarama için orijinal belgeyi Tara ekranından yeniden seçebilirsiniz.</string>
+    <string name="history_detail_offline_badge">Cihazda kayıtlı • Çevrimdışı</string>
+    <string name="history_detail_privacy_title">Gizlilik Notu</string>
+    <string name="history_detail_privacy_desc">Ham dosya saklanmaz; yalnızca özet ve analiz sonuçları bu cihazda tutulur.</string>
     <string name="history_detail_delete_cta">Geçmişten Sil</string>
 
     <!-- Ana Sayfa Son Belgeler -->
@@ -90,17 +90,17 @@
 
     <!-- Ayarlar Geçmiş Yönetimi -->
     <string name="settings_history_title">Yerel Belge Geçmişi</string>
-    <string name="settings_history_desc">Analiz özetleri yalnızca bu cihazda saklanır ve bulut yedeğine dahil edilmez. Aktif oturum kapsamındaki tüm yerel geçmiş kayıtlarını buradan temizleyebilirsiniz.</string>
+    <string name="settings_history_desc">Analiz özetleri yalnızca bu cihazda saklanır.</string>
     <string name="settings_history_count">Kayıtlı belge sayısı: %1$d</string>
     <string name="settings_history_clear_cta">Tüm Belge Geçmişini Temizle</string>
     <string name="settings_history_empty_note">Aktif oturumda temizlenecek kayıtlı belge bulunmuyor.</string>
 
     <!-- Profil Ekranı -->
     <string name="profile_title">Profil</string>
-    <string name="profile_subtitle">Hesap, ücretsiz kota ve uygulama ayarları</string>
+    <string name="profile_subtitle">Hesap, plan ve ayarlar</string>
     <string name="profile_guest_title">ANLA\'ya Hoş Geldin</string>
-    <string name="profile_guest_subtitle">Misafir olarak devam ediyorsun.</string>
-    <string name="profile_guest_desc">Hesap oluşturmadan 5 ücretsiz belge hakkınızı kullanabilirsiniz. İsterseniz isteğe bağlı ANLA hesabınızla profil deneyiminizi kişiselleştirebilirsiniz.</string>
+    <string name="profile_guest_subtitle">Misafir oturumu</string>
+    <string name="profile_guest_desc">5 ücretsiz belge hakkın hazır. Abonelik ve yapay zekâ için giriş yapabilirsin.</string>
     <string name="profile_section_account">Hesap</string>
     <string name="profile_section_quota">Ücretsiz Kullanım Hakkı</string>
     <string name="profile_section_premium">Premium</string>
@@ -141,7 +141,7 @@
     <string name="auth_no_account_register">Hesabın yok mu? Kayıt Ol</string>
     <string name="auth_have_account_login">Zaten hesabın var mı? Giriş Yap</string>
     <string name="auth_continue_guest">Misafir olarak devam et</string>
-    <string name="auth_guest_quota_note">Misafir olarak uygulamayı inceleyebilirsiniz. 5 ücretsiz belge tarama hakkını güvenle kullanmak için Google veya doğrulanmış e-posta hesabınızla giriş yapın.</string>
+    <string name="auth_guest_quota_note">Giriş yapmadan 5 ücretsiz belge tarayabilirsin. Abonelik ve AI analizi için hesap gerekir.</string>
     <string name="auth_register_quota_note">Kayıt sonrası e-posta adresinizi doğrulamanız için doğrulama bağlantısı gönderilir. Mevcut ücretsiz belge kotanız sıfırlanmaz.</string>
     <string name="auth_send_reset_link">Sıfırlama Bağlantısı Gönder</string>
     <string name="auth_sending">Gönderiliyor…</string>
@@ -189,10 +189,10 @@
     <string name="quota_loading_hint">Kullanım hakkınız kontrol ediliyor.</string>
     <string name="quota_unverified_title">Kota sunucudan doğrulanamadı</string>
     <string name="quota_retry_action">Tekrar Dene</string>
-    <string name="quota_same_doc_hint">Her yeni benzersiz belge 1 tarama hakkı kullanır. Daha önce taranan belgeler tekrar hak tüketmez.</string>
-    <string name="quota_exhausted_hint">Tarama hakkın kalmadı. Mevcut belgelerinin kullanılmamış özelliklerini kullanmaya devam edebilirsin.</string>
+    <string name="quota_same_doc_hint">Aynı belge tekrar hak tüketmez.</string>
+    <string name="quota_exhausted_hint">Ücretsiz hakkın doldu. Planları inceleyebilirsin.</string>
     <string name="feature_rights_card_title">Belge Özellik Hakları</string>
-    <string name="feature_rights_card_subtitle">Her özellik bu belge için 1 başarılı yeni işlem hakkına sahiptir; ana tarama kotanı tüketmez.</string>
+    <string name="feature_rights_card_subtitle">Her özellik bu belge için 1 kez geçerlidir.</string>
 
     <!-- Üyelik / ANLA Premium -->
     <string name="premium_hero_title">ANLA\nPremium</string>
@@ -205,8 +205,8 @@
     <string name="premium_continue_free">Ücretsiz devam et</string>
     <string name="premium_auto_renew_note">Her ay yenilenir, istediğin zaman Google Play üzerinden iptal edebilirsin.\n*Pro planında teknik adil kullanım koşulları geçerlidir.</string>
     <string name="premium_period_monthly">aylık</string>
-    <string name="guest_scan_banner_title">5 ücretsiz belge tarama hakkın seni bekliyor</string>
-    <string name="guest_scan_banner_desc">Ücretsiz tarama haklarını güvenle kullanmak ve belge geçmişini korumak için Google veya doğrulanmış e-posta hesabınla giriş yap.</string>
+    <string name="guest_scan_banner_title">5 ücretsiz tarama hazır</string>
+    <string name="guest_scan_banner_desc">Giriş yapmadan hemen belge tarayabilirsin.</string>
     <string name="guest_scan_banner_cta">Giriş Yap</string>
     <string name="home_hero_ocr_badge">TR • EN • 日本語 OCR</string>
 </resources>

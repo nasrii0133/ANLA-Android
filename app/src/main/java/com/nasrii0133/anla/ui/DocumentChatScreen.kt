@@ -189,13 +189,13 @@ fun DocumentChatScreen(
                         borderColor = colorScheme.primary.copy(alpha = 0.25f)
                     ) {
                         Text(
-                            text = "Belge Odaklı Akıllı Soru-Cevap",
+                            text = "Belgeye Soru Sor",
                             style = MaterialTheme.typography.titleMedium,
                             color = colorScheme.onPrimaryContainer
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Sorunuzla en alakalı belge bölümleri yerel olarak seçilir ve yanıt yalnızca bu belge içeriğine göre üretilir. Belgede yer almayan bilgiler açıkça belirtilir.",
+                            text = "Yanıtlar yalnızca bu belgenin içeriğine göre üretilir.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onPrimaryContainer
                         )

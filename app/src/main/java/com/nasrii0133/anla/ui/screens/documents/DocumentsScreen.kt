@@ -44,7 +44,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +69,9 @@ import com.nasrii0133.anla.history.HistoryUiState
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
+import com.nasrii0133.anla.ui.components.AnlaHelpBottomSheet
+import com.nasrii0133.anla.ui.components.AnlaHelpIconButton
+import com.nasrii0133.anla.ui.components.AnlaHelpItem
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
 import com.nasrii0133.anla.ui.components.AnlaSpacing
@@ -98,6 +105,28 @@ fun DocumentsScreen(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
+    var showDocumentsHelp by rememberSaveable { mutableStateOf(false) }
+
+    if (showDocumentsHelp) {
+        AnlaHelpBottomSheet(
+            title = "Belgelerim ve Gizlilik",
+            items = listOf(
+                AnlaHelpItem(
+                    title = "Yalnızca Cihazda Saklanır",
+                    body = if (historyState.isGuestScope) {
+                        "Misafir oturumu geçmişi yalnızca bu cihazda tutulur."
+                    } else {
+                        "Hesabına ait analiz özetleri yalnızca bu cihazda tutulur; buluta yedeklenmez."
+                    }
+                ),
+                AnlaHelpItem(
+                    title = "Ham Dosyalar Kaydedilmez",
+                    body = "Gizlilik için fotoğraf veya PDF dosyalarının kendisi değil, yalnızca özet ve analiz sonuçları saklanır."
+                )
+            ),
+            onDismiss = { showDocumentsHelp = false }
+        )
+    }
 
     // Tek belge silme onay penceresi
     historyState.pendingDeleteItem?.let { pending ->
@@ -211,30 +240,27 @@ fun DocumentsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        text = if (historyState.isGuestScope) {
-                            stringResource(R.string.documents_guest_scope_note)
-                        } else {
-                            stringResource(R.string.documents_account_scope_note)
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                    )
                 }
 
-                if (historyState.totalCountForOwner > 0) {
-                    TextButton(
-                        onClick = onRequestClearAll,
-                        enabled = !historyState.isDeleting,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("documents_clear_all_button"),
-                        colors = ButtonDefaults.textButtonColors(contentColor = colorScheme.error)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.documents_clear_all_action),
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AnlaHelpIconButton(
+                        onClick = { showDocumentsHelp = true },
+                        contentDescriptionText = "Belgelerim yardımı"
+                    )
+                    if (historyState.totalCountForOwner > 0) {
+                        TextButton(
+                            onClick = onRequestClearAll,
+                            enabled = !historyState.isDeleting,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("documents_clear_all_button"),
+                            colors = ButtonDefaults.textButtonColors(contentColor = colorScheme.error)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.documents_clear_all_action),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
             }

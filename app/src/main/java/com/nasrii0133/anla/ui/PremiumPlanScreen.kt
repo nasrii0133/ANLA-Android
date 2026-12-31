@@ -31,6 +31,9 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +74,9 @@ import com.nasrii0133.anla.subscription.PlanTier
 import com.nasrii0133.anla.subscription.SubscriptionCatalog
 import com.nasrii0133.anla.subscription.SubscriptionStatus
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
+import com.nasrii0133.anla.ui.components.AnlaHelpBottomSheet
+import com.nasrii0133.anla.ui.components.AnlaHelpIconButton
+import com.nasrii0133.anla.ui.components.AnlaHelpItem
 import com.nasrii0133.anla.ui.components.AnlaHeroDocumentIllustration
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
 import com.nasrii0133.anla.ui.components.AnlaSecondaryButton
@@ -97,8 +103,13 @@ fun PremiumPlanScreen(
     entitlementState: EntitlementQuotaUiState = EntitlementQuotaUiState.fromLegacyQuotaState(quotaState),
     billingState: BillingUiState = BillingUiState(),
     isSignedIn: Boolean = !entitlementState.isGuest,
+    isAuthLoading: Boolean = false,
+    pendingPurchaseTier: PlanTier? = null,
     onLoadCatalog: () -> Unit = {},
     onPurchasePlan: (PlanTier) -> Unit = {},
+    onSignInWithGoogleForPurchase: (PlanTier) -> Unit = {},
+    onSignInWithEmailForPurchase: (PlanTier) -> Unit = {},
+    onConsumePendingPurchase: (PlanTier) -> Unit = {},
     onRestorePurchases: () -> Unit = {},
     onManageSubscriptions: () -> Unit = {},
     onOpenSignIn: () -> Unit = {},
@@ -106,12 +117,14 @@ fun PremiumPlanScreen(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
+    var showLoginRequiredDialog by rememberSaveable { mutableStateOf(false) }
+    var showPremiumHelp by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         onLoadCatalog()
     }
 
-    val defaultSelectedTier = if (entitlementState.activePlan == PlanTier.PLUS) {
+    val defaultSelectedTier = pendingPurchaseTier ?: if (entitlementState.activePlan == PlanTier.PLUS) {
         PlanTier.PRO
     } else {
         PlanTier.PLUS
@@ -119,7 +132,102 @@ fun PremiumPlanScreen(
     var selectedTierName by rememberSaveable(entitlementState.activePlan) {
         mutableStateOf(defaultSelectedTier.name)
     }
+    LaunchedEffect(pendingPurchaseTier) {
+        if (pendingPurchaseTier != null) {
+            selectedTierName = pendingPurchaseTier.name
+        }
+    }
     val selectedTier = if (selectedTierName == PlanTier.PRO.name) PlanTier.PRO else PlanTier.PLUS
+
+    // Giriş sonrası bekleyen satın alma planını otomatik koruyup devam ettir
+    LaunchedEffect(isSignedIn, pendingPurchaseTier, billingState.isLoadingProducts, billingState.isBusy) {
+        val target = pendingPurchaseTier
+        if (isSignedIn && target != null && !billingState.isLoadingProducts && !billingState.isBusy) {
+            selectedTierName = target.name
+            if (billingState.isLiveStorePrice(target)) {
+                onConsumePendingPurchase(target)
+            }
+        }
+    }
+
+    if (showLoginRequiredDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isAuthLoading) showLoginRequiredDialog = false },
+            title = {
+                Text(
+                    text = "Giriş yapmanız gerekiyor",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Aboneliğinizi hesabınıza bağlamak için Google ile giriş yapın.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurface
+                    )
+                    TextButton(
+                        onClick = {
+                            showLoginRequiredDialog = false
+                            onSignInWithEmailForPurchase(selectedTier)
+                        },
+                        enabled = !isAuthLoading
+                    ) {
+                        Text("E-posta ile giriş yap", color = colorScheme.primary)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLoginRequiredDialog = false
+                        onSignInWithGoogleForPurchase(selectedTier)
+                    },
+                    enabled = !isAuthLoading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
+                    )
+                ) {
+                    Text("Google ile giriş yap")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLoginRequiredDialog = false },
+                    enabled = !isAuthLoading
+                ) {
+                    Text("Şimdi değil")
+                }
+            }
+        )
+    }
+
+    if (showPremiumHelp) {
+        AnlaHelpBottomSheet(
+            title = "ANLA Planları",
+            items = listOf(
+                AnlaHelpItem(
+                    title = "Ücretsiz",
+                    body = "Toplam 5 benzersiz belge, tek belgede en fazla 5 sayfa. Cihaz içi OCR, Hızlı Özet ve PDF."
+                ),
+                AnlaHelpItem(
+                    title = "ANLA Plus (39,99 TL/ay)",
+                    body = "Ayda 100 benzersiz belge, tek belgede en fazla 30 sayfa, AI analizi, soru-cevap ve karşılaştırma."
+                ),
+                AnlaHelpItem(
+                    title = "ANLA Pro (79,99 TL/ay)",
+                    body = "Sınırsız belge (adil kullanım koşulları geçerli), tek belgede 100 sayfaya kadar eksiksiz uzun belge AI analizi."
+                ),
+                AnlaHelpItem(
+                    title = "İptal ve Yönetim",
+                    body = "Abonelikler Google Play üzerinden yönetilir ve istediğin zaman iptal edilebilir."
+                )
+            ),
+            onDismiss = { showPremiumHelp = false }
+        )
+    }
 
     val displayState = resolvePremiumPlanDisplayState(
         entitlementState = entitlementState,
@@ -174,16 +282,16 @@ fun PremiumPlanScreen(
 
     val selectedIsCurrent = entitlementState.activePlan == selectedTier
     val selectedIsLive = if (selectedTier == PlanTier.PRO) proIsLive else plusIsLive
-    val primaryActionEnabled = !selectedIsCurrent && !billingState.isBusy && (!isSignedIn || selectedIsLive)
+    val primaryActionEnabled = !selectedIsCurrent && !billingState.isBusy && !isAuthLoading && (!isSignedIn || selectedIsLive)
     val primaryCtaLabel = when {
-        selectedIsCurrent -> "Mevcut Aktif Planınız"
-        !isSignedIn && selectedTier == PlanTier.PLUS -> "Giriş Yap ve Plus'a Geç"
-        !isSignedIn && selectedTier == PlanTier.PRO -> "Giriş Yap ve Pro'ya Geç"
-        !selectedIsLive -> "Google Play'de Henüz Aktif Değil"
+        selectedIsCurrent -> "Mevcut Planınız"
+        !isSignedIn && selectedTier == PlanTier.PLUS -> "Plus'a geç"
+        !isSignedIn && selectedTier == PlanTier.PRO -> "Pro'ya geç"
+        !selectedIsLive -> "Henüz Aktif Değil"
         selectedTier == PlanTier.PRO &&
             (entitlementState.activePlan == PlanTier.PLUS || detectedPlayTier == PlanTier.PLUS) -> "Pro'ya Yükselt"
         selectedTier == PlanTier.PRO -> "Pro'ya geç"
-        entitlementState.activePlan == PlanTier.PRO || detectedPlayTier == PlanTier.PRO -> "Plus Planına Geç"
+        entitlementState.activePlan == PlanTier.PRO || detectedPlayTier == PlanTier.PRO -> "Plus'a Geç"
         else -> "Plus'a geç"
     }
 
@@ -232,9 +340,17 @@ fun PremiumPlanScreen(
                             fontWeight = FontWeight.Bold,
                             color = ext.onHeroBackground,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
+                    AnlaHelpIconButton(
+                        onClick = { showPremiumHelp = true },
+                        tint = ext.onHeroBackground,
+                        contentDescriptionText = "Plan bilgileri"
+                    )
                 }
             }
         }
@@ -547,12 +663,17 @@ fun PremiumPlanScreen(
                 AnlaPrimaryButton(
                     text = primaryCtaLabel,
                     onClick = {
-                        if (!isSignedIn) onOpenSignIn() else onPurchasePlan(selectedTier)
+                        if (!isSignedIn) {
+                            showLoginRequiredDialog = true
+                        } else {
+                            onPurchasePlan(selectedTier)
+                        }
                     },
                     enabled = primaryActionEnabled,
-                    isLoading = billingState.purchaseFlowState is BillingPurchaseFlowState.Launching ||
+                    isLoading = isAuthLoading ||
+                        billingState.purchaseFlowState is BillingPurchaseFlowState.Launching ||
                         billingState.purchaseFlowState is BillingPurchaseFlowState.VerifyingWithServer,
-                    loadingText = "İşleniyor…",
+                    loadingText = if (isAuthLoading) "Giriş yapılıyor…" else "İşleniyor…",
                     pill = true
                 )
 
@@ -604,7 +725,7 @@ fun PremiumPlanScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Toplam ${quotaState.maxFreeDocuments} benzersiz belge (tek belgede en fazla ${SubscriptionCatalog.FREE_MAX_PAGES_PER_DOCUMENT} sayfa); her belge için bağımsız OCR, Hızlı Özet ve PDF hakları. Aynı belge tekrarında veya hata durumunda hak düşmez.",
+                        text = "${quotaState.maxFreeDocuments} belge • en fazla ${SubscriptionCatalog.FREE_MAX_PAGES_PER_DOCUMENT} sayfa/belge • cihaz içi OCR, Hızlı Özet ve PDF.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )

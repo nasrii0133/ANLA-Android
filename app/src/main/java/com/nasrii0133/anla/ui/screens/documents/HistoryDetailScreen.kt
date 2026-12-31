@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +48,9 @@ import com.nasrii0133.anla.quota.DocumentFeatureRightsSnapshot
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.ui.components.AnlaDestructiveButton
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
-import com.nasrii0133.anla.ui.components.AnlaInfoBanner
+import com.nasrii0133.anla.ui.components.AnlaHelpBottomSheet
+import com.nasrii0133.anla.ui.components.AnlaHelpIconButton
+import com.nasrii0133.anla.ui.components.AnlaHelpItem
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaSpacing
 import com.nasrii0133.anla.ui.components.AnlaSurfaceCard
@@ -80,6 +83,24 @@ fun HistoryDetailScreen(
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showHistoryHelp by rememberSaveable { mutableStateOf(false) }
+
+    if (showHistoryHelp) {
+        AnlaHelpBottomSheet(
+            title = stringResource(R.string.history_detail_privacy_title),
+            items = listOf(
+                AnlaHelpItem(
+                    title = "Cihazda Çevrimdışı",
+                    body = stringResource(R.string.history_detail_privacy_desc)
+                ),
+                AnlaHelpItem(
+                    title = "Tekrar Soru Sorma veya Yeniden Tarama",
+                    body = "Orijinal belgeyi Tara ekranından yeniden seçtiğinde yeni tarama hakkı düşmez."
+                )
+            ),
+            onDismiss = { showHistoryHelp = false }
+        )
+    }
 
     if (showDeleteDialog && item != null) {
         AlertDialog(
@@ -132,7 +153,13 @@ fun HistoryDetailScreen(
             AnlaTopBar(
                 title = stringResource(R.string.history_detail_title),
                 subtitle = item?.displayName ?: stringResource(R.string.documents_title),
-                onBack = onBack
+                onBack = onBack,
+                trailingContent = {
+                    AnlaHelpIconButton(
+                        onClick = { showHistoryHelp = true },
+                        contentDescriptionText = "Gizlilik bilgisi"
+                    )
+                }
             )
         }
     ) { innerPadding ->
@@ -290,12 +317,6 @@ fun HistoryDetailScreen(
                             onStopTts = onStopTts
                         )
                     }
-
-                    // Gizlilik bilgilendirmesi
-                    AnlaInfoBanner(
-                        title = stringResource(R.string.history_detail_privacy_title),
-                        message = stringResource(R.string.history_detail_privacy_desc)
-                    )
 
                     // Tek belge silme butonu
                     AnlaDestructiveButton(

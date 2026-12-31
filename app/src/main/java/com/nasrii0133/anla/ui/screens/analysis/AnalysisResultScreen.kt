@@ -58,6 +58,9 @@ import com.nasrii0133.anla.tts.TurkishTtsController
 import com.nasrii0133.anla.ui.components.AnlaBadgeTone
 import com.nasrii0133.anla.ui.components.AnlaEmptyState
 import com.nasrii0133.anla.ui.components.AnlaErrorState
+import com.nasrii0133.anla.ui.components.AnlaHelpBottomSheet
+import com.nasrii0133.anla.ui.components.AnlaHelpIconButton
+import com.nasrii0133.anla.ui.components.AnlaHelpItem
 import com.nasrii0133.anla.ui.components.AnlaLoadingState
 import com.nasrii0133.anla.ui.components.AnlaMaintenanceBanner
 import com.nasrii0133.anla.ui.components.AnlaPrimaryButton
@@ -93,12 +96,36 @@ fun AnalysisResultScreen(
     onResumeTts: () -> Unit,
     onStopTts: () -> Unit,
     onOpenPremium: () -> Unit,
+    onDismissFifthScanPaywall: () -> Unit = {},
     featureRightsSnapshot: DocumentFeatureRightsSnapshot = DocumentFeatureRightsSnapshot(),
     aiMaintenanceActive: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val ext = AnlaThemeTokens.colors
     var isOcrTextExpanded by rememberSaveable { mutableStateOf(true) }
+    var showFeatureRights by rememberSaveable { mutableStateOf(false) }
+    var showAnalysisHelp by rememberSaveable { mutableStateOf(false) }
+
+    if (showAnalysisHelp) {
+        AnlaHelpBottomSheet(
+            title = "Analiz ve Gizlilik",
+            items = listOf(
+                AnlaHelpItem(
+                    title = "Hızlı Özet (Cihaz İçi)",
+                    body = "İnternet veya AI beklemeden belgenin ana noktalarını cihazında özetler."
+                ),
+                AnlaHelpItem(
+                    title = "AI Analizi (Plus / Pro)",
+                    body = "Yalnızca metin güvenli sunucuya gönderilir; kişisel veriler (TC, IBAN, kart vb.) gönderim öncesi maskelenir."
+                ),
+                AnlaHelpItem(
+                    title = "Belge Hakları",
+                    body = "Her belge için Hızlı Özet, AI Analizi, Soru Sor, Karşılaştır ve PDF özellikleri 1 kez geçerlidir."
+                )
+            ),
+            onDismiss = { showAnalysisHelp = false }
+        )
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -108,7 +135,13 @@ fun AnalysisResultScreen(
             AnlaTopBar(
                 title = stringResource(R.string.analysis_title),
                 subtitle = "${analysisState.documentDisplayName} • ${analysisState.formattedTypeSummary}",
-                onBack = onBack
+                onBack = onBack,
+                trailingContent = {
+                    AnlaHelpIconButton(
+                        onClick = { showAnalysisHelp = true },
+                        contentDescriptionText = "Analiz yardımı"
+                    )
+                }
             )
         }
     ) { innerPadding ->
@@ -123,7 +156,8 @@ fun AnalysisResultScreen(
         ) {
             if (analysisState.isProcessingOcr) {
                 AnlaLoadingState(
-                    message = analysisState.processingProgress.ifBlank { "Belge içeriği çıkarılıyor…" }
+                    message = analysisState.processingProgress.ifBlank { "Belge okunuyor…" },
+                    subtitle = "Metin hazırlanıyor…"
                 )
             }
 
@@ -197,6 +231,50 @@ fun AnalysisResultScreen(
                     actionLabel = if (showUpgrade) "Planları İncele" else null,
                     onAction = if (showUpgrade) onOpenPremium else null
                 )
+            }
+
+            if (analysisState.showFifthScanPaywallCard && !analysisState.isProcessingOcr) {
+                AnlaSurfaceCard(
+                    containerColor = ext.proContainer,
+                    borderColor = ext.proAccent.copy(alpha = 0.45f)
+                ) {
+                    Text(
+                        text = "5 ücretsiz tarama hakkın tamamlandı",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ext.onProContainer
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Bu belgenin sonucunu inceleyebilir, devam etmek için Plus veya Pro'ya geçebilirsin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.onProContainer.copy(alpha = 0.9f)
+                    )
+                    Spacer(modifier = Modifier.height(AnlaSpacing.Sm))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(AnlaSpacing.Sm)
+                    ) {
+                        Button(
+                            onClick = onOpenPremium,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(AnlaRadius.Pill),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colorScheme.primary,
+                                contentColor = colorScheme.onPrimary
+                            )
+                        ) {
+                            Text("Planları Gör", style = MaterialTheme.typography.labelLarge)
+                        }
+                        TextButton(
+                            onClick = onDismissFifthScanPaywall,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Kapat", color = ext.onProContainer)
+                        }
+                    }
+                }
             }
 
             if (analysisState.status.isNotBlank() &&
@@ -294,12 +372,6 @@ fun AnalysisResultScreen(
                             tone = AnlaBadgeTone.SUCCESS
                         )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "İnternet veya sunucu AI beklemeden belgenin ana noktalarını cihazınızda anında özetleyin.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colorScheme.onSurfaceVariant
-                    )
                     Spacer(modifier = Modifier.height(AnlaSpacing.Md))
 
                     Button(
@@ -320,7 +392,7 @@ fun AnalysisResultScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Hızlı Özet Oluştur",
+                            text = "Hızlı Özet",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -468,16 +540,28 @@ fun AnalysisResultScreen(
                     }
                 }
 
-                // Belge Başına Bağımsız Özellik Hakları
+                // Belge Başına Bağımsız Özellik Hakları (istek üzerine açılır — ekranı sade tutar)
                 if (!analysisState.documentHash.isNullOrBlank()) {
-                    DocumentFeatureRightsCard(
-                        snapshot = featureRightsSnapshot,
-                        documentType = analysisState.documentType,
-                        extractionMethod = analysisState.extractionMethod,
-                        aiMaintenanceActive = aiMaintenanceActive,
-                        hasSavedQuickSummary = analysisState.summaryText.isNotBlank(),
-                        hasSavedAiAnalysis = analysisState.aiResult != null
-                    )
+                    TextButton(
+                        onClick = { showFeatureRights = !showFeatureRights },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = if (showFeatureRights) "Belge haklarını gizle" else "Belge haklarını gör",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colorScheme.primary
+                        )
+                    }
+                    if (showFeatureRights) {
+                        DocumentFeatureRightsCard(
+                            snapshot = featureRightsSnapshot,
+                            documentType = analysisState.documentType,
+                            extractionMethod = analysisState.extractionMethod,
+                            aiMaintenanceActive = aiMaintenanceActive,
+                            hasSavedQuickSummary = analysisState.summaryText.isNotBlank(),
+                            hasSavedAiAnalysis = analysisState.aiResult != null
+                        )
+                    }
                 }
             }
 

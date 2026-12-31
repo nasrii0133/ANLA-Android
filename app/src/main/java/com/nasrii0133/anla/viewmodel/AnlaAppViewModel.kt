@@ -81,6 +81,7 @@ import com.nasrii0133.anla.rag.DocumentChunker
 import com.nasrii0133.anla.rag.DocumentQaService
 import com.nasrii0133.anla.rag.RagAnswerOutcome
 import com.nasrii0133.anla.settings.AppThemeMode
+import com.nasrii0133.anla.settings.PickerDisclosureState
 import com.nasrii0133.anla.settings.ThemePreferenceRepository
 import com.nasrii0133.anla.tts.TtsUiState
 import com.nasrii0133.anla.tts.TurkishTtsController
@@ -144,6 +145,7 @@ data class AnalysisUiState(
     val pageLimitExceededMessage: String? = null,
     val pageLimitActualPages: Int? = null,
     val pageLimitAllowedPages: Int? = null,
+    val showFifthScanPaywallCard: Boolean = false,
     val isExportingPdf: Boolean = false
 ) {
     val hasActiveDocument: Boolean
@@ -189,6 +191,8 @@ data class AuthUiState(
 sealed interface AnlaUiEvent {
     data class ShowFeedback(val message: String) : AnlaUiEvent
     data object NavigateToAnalysis : AnlaUiEvent
+    data object NavigateToPremium : AnlaUiEvent
+    data class NavigateToPremiumAfterAuth(val selectedTier: PlanTier) : AnlaUiEvent
     data object NavigateBackFromHistoryDetail : AnlaUiEvent
     data object NavigateAfterAuthSuccess : AnlaUiEvent
     data object NavigateToEmailVerification : AnlaUiEvent
@@ -240,6 +244,13 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
             initialValue = AppThemeMode.SYSTEM
         )
 
+    val pickerDisclosureState: StateFlow<PickerDisclosureState> = themeRepository.pickerDisclosureFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = PickerDisclosureState()
+        )
+
     val ttsState: StateFlow<TtsUiState> = ttsController.uiState
 
     private val refreshedAuthUser = MutableStateFlow<AuthUser?>(null)
@@ -274,7 +285,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         policyEvaluator = quotaPolicyEvaluator,
         documentRightsRepository = documentRightsRepository,
         documentScanRegistrar = { request -> secureAnalysisGateway.registerDocumentScan(request) },
-        requireAuthenticatedAccountForRealScans = true
+        requireAuthenticatedAccountForRealScans = false
     )
 
     private val billingClientGateway = GooglePlayBillingClientGateway(appContext)
@@ -454,6 +465,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
     private val _authUiState = MutableStateFlow(AuthUiState())
     val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
 
+    private val _pendingPurchaseTier = MutableStateFlow<PlanTier?>(null)
+    val pendingPurchaseTier: StateFlow<PlanTier?> = _pendingPurchaseTier.asStateFlow()
+
     // Tek seferlik navigasyon ve geri bildirim olayları için tamponlu Channel:
     // Activity yeniden oluşturma / Compose recomposition sırasında toplayıcı geçici olarak
     // ayrıldığında dahi NavigateAfterAuthSuccess gibi kritik olayların kaybolmasını önler.
@@ -506,6 +520,35 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             themeRepository.setThemeMode(mode)
         }
+    }
+
+    fun markPhotoPickerInfoSeen() {
+        viewModelScope.launch {
+            themeRepository.markPhotoPickerInfoSeen()
+        }
+    }
+
+    fun markFilePickerInfoSeen() {
+        viewModelScope.launch {
+            themeRepository.markFilePickerInfoSeen()
+        }
+    }
+
+    fun dismissFifthScanPaywallCard() {
+        _analysisState.update { it.copy(showFifthScanPaywallCard = false) }
+    }
+
+    fun setPendingPurchaseTier(tier: PlanTier?) {
+        _pendingPurchaseTier.value = tier
+    }
+
+    fun clearPendingPurchaseTier() {
+        _pendingPurchaseTier.value = null
+    }
+
+    fun signInWithGoogleForPurchase(activityContext: Context, targetTier: PlanTier) {
+        _pendingPurchaseTier.value = targetTier
+        signInWithGoogle(activityContext)
     }
 
     fun emitFeedback(message: String) {
@@ -573,9 +616,11 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         if (!allowed) {
             val latestQuota = quotaManager.getCurrentState()
             val message = quotaEntitlementCoordinator.uiState.value.lastDecisionMessage
-                ?: ("Ücretsiz plandaki ${latestQuota.maxFreeDocuments} farklı belge işleme hakkınız doldu. " +
-                    "Yeni kamera taraması yerine daha önce işlediğiniz belgeleri galeriden tekrar açabilir veya planlanan paket seçeneklerini inceleyebilirsiniz.")
+                ?: "Ücretsiz ${latestQuota.maxFreeDocuments} belge hakkınız doldu. Planları inceleyebilirsiniz."
             _analysisState.update { it.copy(quotaNotice = message) }
+            if (entitlementQuotaState.value.isQuotaExhausted) {
+                _events.trySend(AnlaUiEvent.NavigateToPremium)
+            }
             return false
         }
         _analysisState.update { it.copy(quotaNotice = null) }
@@ -830,12 +875,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                 _chatState.value = ChatUiState()
                 ttsController.stop()
 
-                val initialProgress = when (docType) {
-                    DocumentType.PDF -> "PDF belgesi okunuyor..."
-                    DocumentType.DOCX -> "Word belgesi okunuyor..."
-                    DocumentType.TXT -> "Metin dosyası okunuyor..."
-                    else -> "Belge inceleniyor..."
-                }
+                val initialProgress = "Belge okunuyor…"
 
                 _analysisState.update {
                     it.copy(
@@ -861,7 +901,8 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                         quotaNotice = null,
                         pageLimitExceededMessage = null,
                         pageLimitActualPages = null,
-                        pageLimitAllowedPages = null
+                        pageLimitAllowedPages = null,
+                        showFifthScanPaywallCard = false
                     )
                 }
                 _events.trySend(AnlaUiEvent.NavigateToAnalysis)
@@ -947,6 +988,9 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                             )
                         ) {
                             is QuotaCommitResult.Consumed -> {
+                                val reachedFreeLimitOnThisScan =
+                                    entitlementQuotaState.value.activePlan == PlanTier.FREE &&
+                                        commitResult.remainingDocuments == 0
                                 _analysisState.update {
                                     it.copy(
                                         documentHash = commitResult.documentHash,
@@ -956,8 +1000,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                         extractionMethod = result.extractionMethod,
                                         pageCount = result.pageCount,
                                         processingWarnings = result.warnings,
-                                        status = "Yeni belge başarıyla tarandı. " +
-                                            "(Tarama hakkın: ${commitResult.remainingDocuments}/$maxDocs)"
+                                        showFifthScanPaywallCard = reachedFreeLimitOnThisScan,
+                                        status = if (reachedFreeLimitOnThisScan) {
+                                            "Tamamlandı • Son ücretsiz tarama hakkınız kullanıldı."
+                                        } else {
+                                            "Tamamlandı • Kalan hak: ${commitResult.remainingDocuments}/$maxDocs"
+                                        }
                                     )
                                 }
                             }
@@ -1120,7 +1168,7 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
         _analysisState.update {
             it.copy(
                 isAnalyzingAi = true,
-                aiProgress = "Yapay zekâ analizi başlatılıyor…",
+                aiProgress = "AI analiz ediyor…",
                 aiError = null
             )
         }
@@ -2041,7 +2089,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                                 infoMessage = outcome.accountInitWarning
                             )
                         }
-                        _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        val queuedTier = _pendingPurchaseTier.value
+                        if (queuedTier != null) {
+                            _events.send(AnlaUiEvent.NavigateToPremiumAfterAuth(queuedTier))
+                        } else {
+                            _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        }
                         emitFeedback(
                             outcome.accountInitWarning ?: "Google hesabıyla giriş yapıldı."
                         )
@@ -2081,7 +2134,12 @@ class AnlaAppViewModel(application: Application) : AndroidViewModel(application)
                     is AuthUserActionResult.Success -> {
                         refreshedAuthUser.value = result.user
                         _authUiState.update { it.copy(errorMessage = null, infoMessage = null) }
-                        _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        val queuedTier = _pendingPurchaseTier.value
+                        if (queuedTier != null) {
+                            _events.send(AnlaUiEvent.NavigateToPremiumAfterAuth(queuedTier))
+                        } else {
+                            _events.send(AnlaUiEvent.NavigateAfterAuthSuccess)
+                        }
                         emitFeedback("Giriş yapıldı.")
                     }
 
