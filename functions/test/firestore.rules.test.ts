@@ -323,4 +323,32 @@ describe("ANLA Firestore Security Rules — 16 Senaryo (Gerçek Emülatör)", ()
       await assertFails(deleteDoc(doc(dbCtx, "deletedAccounts/alice")));
     }
   });
+
+  it("20. userDocumentGroups manifest kayıtları tüm istemci okuma/yazma/listeleme işlemlerine kapalıdır", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, "userDocumentGroups/alice_group_hash_1"), {
+        uid: "alice",
+        groupId: "group_hash_1",
+        effectivePlan: "PRO",
+        cumulativeContentChars: 120_000,
+        seenChunkIndices: [0]
+      });
+    });
+
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const guestDb = testEnv.unauthenticatedContext().firestore();
+
+    for (const dbCtx of [aliceDb, bobDb, guestDb]) {
+      await assertFails(getDoc(doc(dbCtx, "userDocumentGroups/alice_group_hash_1")));
+      await assertFails(getDocs(collection(dbCtx, "userDocumentGroups")));
+      await assertFails(
+        setDoc(doc(dbCtx, "userDocumentGroups/alice_group_hash_1"), {
+          cumulativeContentChars: 0
+        })
+      );
+      await assertFails(deleteDoc(doc(dbCtx, "userDocumentGroups/alice_group_hash_1")));
+    }
+  });
 });

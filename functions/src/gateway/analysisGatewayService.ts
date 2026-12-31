@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import { CostGuardConfig } from "../config/costGuardConfig";
+import { optimizeTextForAiProvider } from "../cost/ocrTextOptimizer";
 import { estimateInputTokens } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
 import { ReservationStore } from "../operations/reservationService";
@@ -200,10 +201,14 @@ export class AnalysisGatewayService {
       };
     }
 
-    // 3. Transaction DIŞINDA Privacy Shield savunma katmanı + AI sağlayıcı çağrısı (timeout + iptal destekli)
-    const sanitizedText = sanitizeTextForAiProvider(validated.normalizedText).sanitizedText;
+    // 3. Transaction DIŞINDA Privacy Shield + anlam-korumalı OCR girdi optimizasyonu
+    const sanitizedText = optimizeTextForAiProvider(
+      sanitizeTextForAiProvider(validated.normalizedText).sanitizedText
+    ).optimizedText;
     const sanitizedSecondaryText = validated.normalizedSecondaryText
-      ? sanitizeTextForAiProvider(validated.normalizedSecondaryText).sanitizedText
+      ? optimizeTextForAiProvider(
+          sanitizeTextForAiProvider(validated.normalizedSecondaryText).sanitizedText
+        ).optimizedText
       : undefined;
     const sanitizedQuestion = validated.normalizedQuestion
       ? sanitizeTextForAiProvider(validated.normalizedQuestion).sanitizedText

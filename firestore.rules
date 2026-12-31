@@ -100,6 +100,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Uzun belge çoklu parça manifest kayıtları (kümülatif karakter ve parça sınırı):
+    // İstemci erişimine tamamen kapalıdır; yalnızca Admin SDK erişir.
+    match /userDocumentGroups/{groupId} {
+      allow read, write: if false;
+    }
+
     // Varsayılan reddetme kuralı: Açıkça izin verilmeyen her yol kapalıdır.
     match /{document=**} {
       allow read, write: if false;
