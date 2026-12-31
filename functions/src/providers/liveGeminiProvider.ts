@@ -121,7 +121,7 @@ const ALLOWED_UPSTREAM_REASONS: ReadonlySet<SafeUpstreamErrorReason> = new Set([
 interface GeminiApiResponseShape {
   candidates?: Array<{
     content?: {
-      parts?: Array<{ text?: string }>;
+      parts?: Array<{ text?: string; thought?: boolean }>;
     };
     finishReason?: string;
   }>;
@@ -435,8 +435,10 @@ export class LiveGeminiProvider implements ServerAiProvider {
       });
     }
 
+    // Gemini 3 ailesinde `thought: true` parçaları nihai JSON çıktısına karıştırılmaz.
     const text = firstCandidate?.content?.parts
-      ?.map((p) => (typeof p.text === "string" ? p.text : ""))
+      ?.filter((p) => p.thought !== true && typeof p.text === "string")
+      .map((p) => p.text as string)
       .join("")
       .trim() ?? "";
 
@@ -499,7 +501,7 @@ function buildResponseSchema(request: ProviderGenerationRequest): Record<string,
         "criticalDetails"
       ];
       if (effectivePlan !== "FREE" || request.isFinalSynthesis) {
-        properties.coverageNote = { type: "STRING" };
+        properties.coverageNote = { type: "STRING", nullable: true };
         required.push("coverageNote");
       }
       return { type: "OBJECT", properties, required };
@@ -511,7 +513,7 @@ function buildResponseSchema(request: ProviderGenerationRequest): Record<string,
           foundInDocument: { type: "BOOLEAN" },
           answer: { type: "STRING" },
           citedSections: { type: "ARRAY", items: { type: "STRING" } },
-          generalInfoNote: { type: "STRING" }
+          generalInfoNote: { type: "STRING", nullable: true }
         },
         required: ["foundInDocument", "answer", "citedSections", "generalInfoNote"]
       };
@@ -561,19 +563,19 @@ function buildSystemInstruction(request: ProviderGenerationRequest): string {
       if (effectivePlan === "PRO") {
         const chunkNote =
           (request.totalChunks ?? 1) > 1 && request.chunkIndex !== undefined
-            ? ` Bölüm ${request.chunkIndex + 1}/${request.totalChunks}: tüm kritik madde, tarih, tutar ve çelişkileri çıkar.`
+            ? ` Bölüm ${request.chunkIndex + 1}/${request.totalChunks}: tüm kritik madde, tarih, tutar, çelişki ve sayfa referanslarını çıkar.`
             : "";
-        return `${baseGuard}${pageHint}${chunkNote} Kapsamlı Pro analiz üret: bütüncül özet, önemli maddeler, riskli ifadeler, zor terimler ve doğrulanmış sayfa referansları.`;
+        return `${baseGuard}${pageHint}${chunkNote} Kapsamlı Pro analiz üret: bütüncül özet, bölüm bazlı önemli maddeler, bölümler arası ilişki ve çelişkiler, riskli ifadeler ve yükümlülükler (criticalDetails), zor terimler ve doğrulanmış sayfa referansları.`;
       }
       if (effectivePlan === "PLUS") {
-        return `${baseGuard}${pageHint} Detaylı Plus analiz üret: net özet, bölüm bazlı önemli maddeler, riskler ve zor terimler.`;
+        return `${baseGuard}${pageHint} Detaylı Plus analiz üret: net özet, bölüm bazlı önemli maddeler, riskli ifadeler ve yükümlülükler (criticalDetails), zor terimler ve metinde mevcutsa sayfa referansları.`;
       }
-      return `${baseGuard} Kısa ve net temel analiz üret: özet, önemli noktalar, kritik detaylar ve zor terimler.`;
+      return `${baseGuard} Kısa ve net temel analiz üret: özet, önemli noktalar, kritik detaylar ve yükümlülükler (criticalDetails) ile zor terimler.`;
     }
     case "DOCUMENT_RAG":
-      return `${baseGuard} Yalnızca verilen belge parçalarına göre yanıtla; bilgi yoksa foundInDocument=false yap ve açıkça belirt. Varsa 'SAYFA N' bilgisini citedSections'a ekle.`;
+      return `${baseGuard} Yalnızca verilen belge parçalarına göre yanıtla; bilgi belgede varsa generalInfoNote alanını null bırak; bilgi yoksa foundInDocument=false yap ve açıkça belirt. Varsa 'SAYFA N' bilgisini citedSections'a ekle.`;
     case "DOCUMENT_COMPARE":
-      return `${baseGuard} İki belgeyi karıştırmadan karşılaştır; farklılık, değişen tarih, tutar ve yükümlülükleri net maddelerle yaz.`;
+      return `${baseGuard} İki belgeyi karıştırmadan karşılaştır; farklılık, çelişki, değişen tarih, tutar ve yükümlülükleri net maddelerle yaz ve metinde mevcutsa 'SAYFA N' referansı ver.`;
   }
 }
 

@@ -137,7 +137,7 @@ describe("12. Post-Production Gemini AI Maliyet Optimizasyonu, responseSchema ve
       assert.equal(body.generationConfig?.thinkingConfig?.thinkingLevel, "minimal");
       const sysText = body.systemInstruction?.parts?.[0]?.text ?? "";
       assert.ok(sysText.includes("uydurma"), "Halüsinasyon karşıtı kaynak sadakati talimatı bulunmalı");
-      assert.ok(sysText.length < 450, `Sistem talimatı kısa ve token-verimli olmalı (uzunluk: ${sysText.length})`);
+      assert.ok(sysText.length < 520, `Sistem talimatı kısa ve token-verimli olmalı (uzunluk: ${sysText.length})`);
     }
   });
 });

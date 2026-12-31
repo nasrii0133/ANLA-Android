@@ -393,6 +393,30 @@ export function parseSystemAiControlSafely(
     maxGlobalDailyCostUsd = Number(rec.maxGlobalDailyCostUsd.toFixed(6));
   }
 
+  let maxFreeGlobalDailyRequests: number | undefined;
+  if (rec.maxFreeGlobalDailyRequests !== undefined) {
+    if (
+      typeof rec.maxFreeGlobalDailyRequests !== "number" ||
+      !Number.isFinite(rec.maxFreeGlobalDailyRequests) ||
+      rec.maxFreeGlobalDailyRequests < 0
+    ) {
+      return createFailClosedAiControlDoc(nowMs);
+    }
+    maxFreeGlobalDailyRequests = Math.floor(rec.maxFreeGlobalDailyRequests);
+  }
+
+  let maxFreeGlobalDailyCostUsd: number | undefined;
+  if (rec.maxFreeGlobalDailyCostUsd !== undefined) {
+    if (
+      typeof rec.maxFreeGlobalDailyCostUsd !== "number" ||
+      !Number.isFinite(rec.maxFreeGlobalDailyCostUsd) ||
+      rec.maxFreeGlobalDailyCostUsd < 0
+    ) {
+      return createFailClosedAiControlDoc(nowMs);
+    }
+    maxFreeGlobalDailyCostUsd = Number(rec.maxFreeGlobalDailyCostUsd.toFixed(6));
+  }
+
   return {
     aiEnabled: rec.aiEnabled as boolean,
     freeAnalysisEnabled: rec.freeAnalysisEnabled as boolean,
@@ -401,6 +425,8 @@ export function parseSystemAiControlSafely(
     maxGlobalDailyRequests: Math.floor(rec.maxGlobalDailyRequests as number),
     maxGlobalDailyTokens: Math.floor(rec.maxGlobalDailyTokens as number),
     ...(maxGlobalDailyCostUsd !== undefined ? { maxGlobalDailyCostUsd } : {}),
+    ...(maxFreeGlobalDailyRequests !== undefined ? { maxFreeGlobalDailyRequests } : {}),
+    ...(maxFreeGlobalDailyCostUsd !== undefined ? { maxFreeGlobalDailyCostUsd } : {}),
     updatedAtMs:
       typeof rec.updatedAtMs === "number" && Number.isFinite(rec.updatedAtMs)
         ? (rec.updatedAtMs as number)

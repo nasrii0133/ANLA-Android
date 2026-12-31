@@ -321,6 +321,8 @@ export interface UserOperationDoc {
   reservedCostUsd?: number;
   /** Başlatılan ancak timeout/iptal/bozuk yanıtla biten çağrının muhafazakâr maliyet kaydı */
   incurredUncertainCostUsd?: number;
+  /** Rezervasyon anındaki sunucu doğrulamalı plan (FREE vs PREMIUM sayaç geri alımı için) */
+  effectivePlan?: PlanTier;
   documentGroupId?: string | null;
   chunkIndex?: number | null;
   totalChunks?: number | null;
@@ -358,6 +360,9 @@ export interface SystemAiControlDoc {
   maxGlobalDailyTokens: number;
   /** Opsiyonel canlı Firestore günlük tahmini maliyet üst sınırı (USD) */
   maxGlobalDailyCostUsd?: number;
+  /** Opsiyonel Premium kapasite koruması: FREE trafiğin tüketebileceği günlük istek/maliyet üst sınırı */
+  maxFreeGlobalDailyRequests?: number;
+  maxFreeGlobalDailyCostUsd?: number;
   updatedAtMs: number;
   /**
    * Kontrollü dahili test izolasyonu (GATE 10):
@@ -383,6 +388,13 @@ export interface SystemUsageDailyDoc {
   /** Timeout/iptal/MAX_TOKENS gibi belirsiz sonuçlanan çağrılardan yazılan muhafazakâr maliyet (USD) */
   uncertainCostUsd?: number;
   uncertainCostOperations?: number;
+  /** Ücretsiz vs ücretli trafik ayrımı (Premium kapasite koruması ve gözlemlenebilirlik) */
+  freeRequests?: number;
+  freeActiveReservedRequests?: number;
+  freeEstimatedCostUsd?: number;
+  freeActiveReservedCostUsd?: number;
+  premiumRequests?: number;
+  premiumEstimatedCostUsd?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalThinkingTokens: number;

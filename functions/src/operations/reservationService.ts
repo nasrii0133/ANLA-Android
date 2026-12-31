@@ -554,6 +554,7 @@ export class InMemoryReservationStore implements ReservationStore {
         const reservedDayKey = utcDayKey(op.reservedAtMs);
         const dayUsage = this.dailyUsage.get(reservedDayKey);
         if (dayUsage) {
+          const isFreeOp = (op.effectivePlan ?? "FREE") === "FREE";
           this.dailyUsage.set(reservedDayKey, {
             ...dayUsage,
             activeReservedRequests: Math.max(0, (dayUsage.activeReservedRequests ?? 0) - 1),
@@ -561,6 +562,14 @@ export class InMemoryReservationStore implements ReservationStore {
             activeReservedCostUsd: Number(
               Math.max(0, (dayUsage.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
             ),
+            ...(isFreeOp
+              ? {
+                  freeActiveReservedRequests: Math.max(0, (dayUsage.freeActiveReservedRequests ?? 0) - 1),
+                  freeActiveReservedCostUsd: Number(
+                    Math.max(0, (dayUsage.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
+                  )
+                }
+              : {}),
             updatedAtMs: nowMs
           });
         }
@@ -1182,6 +1191,7 @@ export class InMemoryReservationStore implements ReservationStore {
       reservedOutputTokens: evaluation.reservedOutputTokens,
       reservedThinkingTokens: evaluation.reservedThinkingTokens,
       reservedCostUsd: evaluation.reservedCostUsd,
+      effectivePlan: evaluation.effectivePlan,
       documentGroupId: input.documentGroupId ?? null,
       chunkIndex: input.chunkIndex ?? null,
       totalChunks: input.totalChunks ?? null,
@@ -1214,6 +1224,7 @@ export class InMemoryReservationStore implements ReservationStore {
       lastUpdatedAtMs: nowMs
     });
     this.entitlements.set(uid, entitlement);
+    const isFreeReservation = evaluation.effectivePlan === "FREE";
     this.dailyUsage.set(globalUsage.dayKeyUtc, {
       ...globalUsage,
       activeReservedRequests: (globalUsage.activeReservedRequests ?? 0) + 1,
@@ -1221,6 +1232,14 @@ export class InMemoryReservationStore implements ReservationStore {
       activeReservedCostUsd: Number(
         ((globalUsage.activeReservedCostUsd ?? 0) + evaluation.reservedCostUsd).toFixed(6)
       ),
+      ...(isFreeReservation
+        ? {
+            freeActiveReservedRequests: (globalUsage.freeActiveReservedRequests ?? 0) + 1,
+            freeActiveReservedCostUsd: Number(
+              ((globalUsage.freeActiveReservedCostUsd ?? 0) + evaluation.reservedCostUsd).toFixed(6)
+            )
+          }
+        : {}),
       updatedAtMs: nowMs
     });
     if (evaluation.effectivePlan === "FREE" && evaluation.willConsumeUniqueDocumentSlot) {
@@ -1451,6 +1470,7 @@ export class InMemoryReservationStore implements ReservationStore {
       outputTokens: params.usage.candidatesTokenCount,
       thinkingTokens: params.usage.thoughtsTokenCount
     });
+    const isFreeOp = (op.effectivePlan ?? "FREE") === "FREE";
     const reservedDayKey = utcDayKey(op.reservedAtMs);
     if (reservedDayKey !== globalUsage.dayKeyUtc) {
       const prevDayUsage = this.dailyUsage.get(reservedDayKey);
@@ -1462,6 +1482,14 @@ export class InMemoryReservationStore implements ReservationStore {
           activeReservedCostUsd: Number(
             Math.max(0, (prevDayUsage.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
           ),
+          ...(isFreeOp
+            ? {
+                freeActiveReservedRequests: Math.max(0, (prevDayUsage.freeActiveReservedRequests ?? 0) - 1),
+                freeActiveReservedCostUsd: Number(
+                  Math.max(0, (prevDayUsage.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
+                )
+              }
+            : {}),
           updatedAtMs: params.nowMs
         });
       }
@@ -1486,6 +1514,29 @@ export class InMemoryReservationStore implements ReservationStore {
       totalEstimatedCostUsd: Number(
         ((globalUsage.totalEstimatedCostUsd ?? 0) + actualCostUsd).toFixed(6)
       ),
+      ...(isFreeOp
+        ? {
+            freeRequests: (globalUsage.freeRequests ?? 0) + 1,
+            freeActiveReservedRequests:
+              reservedDayKey === globalUsage.dayKeyUtc
+                ? Math.max(0, (globalUsage.freeActiveReservedRequests ?? 0) - 1)
+                : Math.max(0, globalUsage.freeActiveReservedRequests ?? 0),
+            freeActiveReservedCostUsd:
+              reservedDayKey === globalUsage.dayKeyUtc
+                ? Number(
+                    Math.max(0, (globalUsage.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
+                  )
+                : Number(Math.max(0, globalUsage.freeActiveReservedCostUsd ?? 0).toFixed(6)),
+            freeEstimatedCostUsd: Number(
+              ((globalUsage.freeEstimatedCostUsd ?? 0) + actualCostUsd).toFixed(6)
+            )
+          }
+        : {
+            premiumRequests: (globalUsage.premiumRequests ?? 0) + 1,
+            premiumEstimatedCostUsd: Number(
+              ((globalUsage.premiumEstimatedCostUsd ?? 0) + actualCostUsd).toFixed(6)
+            )
+          }),
       totalInputTokens: globalUsage.totalInputTokens + params.usage.promptTokenCount,
       totalOutputTokens: globalUsage.totalOutputTokens + params.usage.candidatesTokenCount,
       totalThinkingTokens: globalUsage.totalThinkingTokens + params.usage.thoughtsTokenCount,
@@ -1565,6 +1616,7 @@ export class InMemoryReservationStore implements ReservationStore {
     const reservedDayKey = utcDayKey(op.reservedAtMs);
     const dayUsage = this.dailyUsage.get(reservedDayKey);
     if (dayUsage) {
+      const isFreeOp = (op.effectivePlan ?? "FREE") === "FREE";
       this.dailyUsage.set(reservedDayKey, {
         ...dayUsage,
         totalRequests: dayUsage.totalRequests + (uncertainAccounting ? 1 : 0),
@@ -1573,6 +1625,23 @@ export class InMemoryReservationStore implements ReservationStore {
         activeReservedCostUsd: Number(
           Math.max(0, (dayUsage.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
         ),
+        ...(isFreeOp
+          ? {
+              freeRequests: (dayUsage.freeRequests ?? 0) + (uncertainAccounting ? 1 : 0),
+              freeActiveReservedRequests: Math.max(0, (dayUsage.freeActiveReservedRequests ?? 0) - 1),
+              freeActiveReservedCostUsd: Number(
+                Math.max(0, (dayUsage.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
+              ),
+              freeEstimatedCostUsd: Number(
+                ((dayUsage.freeEstimatedCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+              )
+            }
+          : {
+              premiumRequests: (dayUsage.premiumRequests ?? 0) + (uncertainAccounting ? 1 : 0),
+              premiumEstimatedCostUsd: Number(
+                ((dayUsage.premiumEstimatedCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+              )
+            }),
         totalInputTokens: dayUsage.totalInputTokens + (uncertainAccounting?.inputTokens ?? 0),
         totalOutputTokens: dayUsage.totalOutputTokens + (uncertainAccounting?.outputTokens ?? 0),
         totalThinkingTokens: dayUsage.totalThinkingTokens + (uncertainAccounting?.thinkingTokens ?? 0),
@@ -2525,6 +2594,7 @@ export class FirestoreReservationStore implements ReservationStore {
         reservedOutputTokens: evaluation.reservedOutputTokens,
         reservedThinkingTokens: evaluation.reservedThinkingTokens,
         reservedCostUsd: evaluation.reservedCostUsd,
+        effectivePlan: evaluation.effectivePlan,
         documentGroupId: input.documentGroupId ?? null,
         chunkIndex: input.chunkIndex ?? null,
         totalChunks: input.totalChunks ?? null,
@@ -2559,6 +2629,7 @@ export class FirestoreReservationStore implements ReservationStore {
       if (!entitlementSnap.exists) {
         tx.set(entitlementRef, entitlement);
       }
+      const isFreeReservation = evaluation.effectivePlan === "FREE";
       tx.set(globalUsageRef, {
         ...globalUsage,
         activeReservedRequests: (globalUsage.activeReservedRequests ?? 0) + 1,
@@ -2567,6 +2638,14 @@ export class FirestoreReservationStore implements ReservationStore {
         activeReservedCostUsd: Number(
           ((globalUsage.activeReservedCostUsd ?? 0) + evaluation.reservedCostUsd).toFixed(6)
         ),
+        ...(isFreeReservation
+          ? {
+              freeActiveReservedRequests: (globalUsage.freeActiveReservedRequests ?? 0) + 1,
+              freeActiveReservedCostUsd: Number(
+                ((globalUsage.freeActiveReservedCostUsd ?? 0) + evaluation.reservedCostUsd).toFixed(6)
+              )
+            }
+          : {}),
         updatedAtMs: nowMs
       });
       if (evaluation.effectivePlan === "FREE" && evaluation.willConsumeUniqueDocumentSlot) {
@@ -2940,6 +3019,7 @@ export class FirestoreReservationStore implements ReservationStore {
         outputTokens: params.usage.candidatesTokenCount,
         thinkingTokens: params.usage.thoughtsTokenCount
       });
+      const isFreeOp = (op.effectivePlan ?? "FREE") === "FREE";
       if (reservedUsageRef && prevDayUsageSnap?.exists) {
         const prevDayUsage = prevDayUsageSnap.data() as SystemUsageDailyDoc;
         tx.update(reservedUsageRef, {
@@ -2954,6 +3034,17 @@ export class FirestoreReservationStore implements ReservationStore {
               (prevDayUsage.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)
             ).toFixed(6)
           ),
+          ...(isFreeOp
+            ? {
+                freeActiveReservedRequests: Math.max(0, (prevDayUsage.freeActiveReservedRequests ?? 0) - 1),
+                freeActiveReservedCostUsd: Number(
+                  Math.max(
+                    0,
+                    (prevDayUsage.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)
+                  ).toFixed(6)
+                )
+              }
+            : {}),
           updatedAtMs: params.nowMs
         });
       }
@@ -2980,6 +3071,32 @@ export class FirestoreReservationStore implements ReservationStore {
         totalEstimatedCostUsd: Number(
           ((prevGlobal.totalEstimatedCostUsd ?? 0) + actualCostUsd).toFixed(6)
         ),
+        ...(isFreeOp
+          ? {
+              freeRequests: (prevGlobal.freeRequests ?? 0) + 1,
+              freeActiveReservedRequests:
+                reservedDayKey === dayKey
+                  ? Math.max(0, (prevGlobal.freeActiveReservedRequests ?? 0) - 1)
+                  : Math.max(0, prevGlobal.freeActiveReservedRequests ?? 0),
+              freeActiveReservedCostUsd:
+                reservedDayKey === dayKey
+                  ? Number(
+                      Math.max(
+                        0,
+                        (prevGlobal.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)
+                      ).toFixed(6)
+                    )
+                  : Number(Math.max(0, prevGlobal.freeActiveReservedCostUsd ?? 0).toFixed(6)),
+              freeEstimatedCostUsd: Number(
+                ((prevGlobal.freeEstimatedCostUsd ?? 0) + actualCostUsd).toFixed(6)
+              )
+            }
+          : {
+              premiumRequests: (prevGlobal.premiumRequests ?? 0) + 1,
+              premiumEstimatedCostUsd: Number(
+                ((prevGlobal.premiumEstimatedCostUsd ?? 0) + actualCostUsd).toFixed(6)
+              )
+            }),
         totalInputTokens: prevGlobal.totalInputTokens + params.usage.promptTokenCount,
         totalOutputTokens: prevGlobal.totalOutputTokens + params.usage.candidatesTokenCount,
         totalThinkingTokens:
@@ -3074,6 +3191,7 @@ export class FirestoreReservationStore implements ReservationStore {
 
       if (reservedUsageSnap.exists) {
         const u = reservedUsageSnap.data() as SystemUsageDailyDoc;
+        const isFreeOp = (op.effectivePlan ?? "FREE") === "FREE";
         tx.update(reservedUsageRef, {
           totalRequests: u.totalRequests + (uncertainAccounting ? 1 : 0),
           activeReservedRequests: Math.max(0, (u.activeReservedRequests ?? 0) - 1),
@@ -3081,6 +3199,23 @@ export class FirestoreReservationStore implements ReservationStore {
           activeReservedCostUsd: Number(
             Math.max(0, (u.activeReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
           ),
+          ...(isFreeOp
+            ? {
+                freeRequests: (u.freeRequests ?? 0) + (uncertainAccounting ? 1 : 0),
+                freeActiveReservedRequests: Math.max(0, (u.freeActiveReservedRequests ?? 0) - 1),
+                freeActiveReservedCostUsd: Number(
+                  Math.max(0, (u.freeActiveReservedCostUsd ?? 0) - (op.reservedCostUsd ?? 0)).toFixed(6)
+                ),
+                freeEstimatedCostUsd: Number(
+                  ((u.freeEstimatedCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+                )
+              }
+            : {
+                premiumRequests: (u.premiumRequests ?? 0) + (uncertainAccounting ? 1 : 0),
+                premiumEstimatedCostUsd: Number(
+                  ((u.premiumEstimatedCostUsd ?? 0) + (uncertainAccounting?.costUsd ?? 0)).toFixed(6)
+                )
+              }),
           totalInputTokens: u.totalInputTokens + (uncertainAccounting?.inputTokens ?? 0),
           totalOutputTokens: u.totalOutputTokens + (uncertainAccounting?.outputTokens ?? 0),
           totalThinkingTokens: u.totalThinkingTokens + (uncertainAccounting?.thinkingTokens ?? 0),

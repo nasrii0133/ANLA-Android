@@ -361,6 +361,45 @@ export function evaluateServerQuotaPolicy(
     });
   }
 
+  // 2b. Premium kapasite koruması (opsiyonel FREE alt tavanı):
+  // Yapılandırıldığında ücretsiz trafik yalnızca kendine ayrılan alt tavanı kullanır;
+  // kalan global kapasite ödeme yapan PLUS ve PRO aboneleri için korunur.
+  if (effectivePlan === "FREE" && !isInternalTestMode) {
+    if (
+      aiControl.maxFreeGlobalDailyRequests !== undefined &&
+      aiControl.maxFreeGlobalDailyRequests >= 0
+    ) {
+      const freeReqs = Math.max(0, globalUsage.freeRequests ?? 0);
+      const freeInFlightReqs = Math.max(0, globalUsage.freeActiveReservedRequests ?? 0);
+      if (freeReqs + freeInFlightReqs >= aiControl.maxFreeGlobalDailyRequests) {
+        throw new GatewayError({
+          code: "GLOBAL_LIMIT_EXCEEDED",
+          userMessage:
+            "Ücretsiz yapay zekâ günlük sistem kapasitesi geçici olarak doldu. Hızlı özet çevrimdışı çalışmaya devam eder veya ANLA Plus/Pro ile öncelikli devam edebilirsiniz.",
+          retryable: true,
+          retryAfterSeconds: 3600
+        });
+      }
+    }
+
+    if (
+      aiControl.maxFreeGlobalDailyCostUsd !== undefined &&
+      aiControl.maxFreeGlobalDailyCostUsd >= 0
+    ) {
+      const freeCost = Math.max(0, globalUsage.freeEstimatedCostUsd ?? 0);
+      const freeInFlightCost = Math.max(0, globalUsage.freeActiveReservedCostUsd ?? 0);
+      if (freeCost + freeInFlightCost + reservedCostUsd > aiControl.maxFreeGlobalDailyCostUsd) {
+        throw new GatewayError({
+          code: "GLOBAL_LIMIT_EXCEEDED",
+          userMessage:
+            "Ücretsiz yapay zekâ günlük bütçe kotası geçici olarak doldu. Hızlı özet çevrimdışı çalışmaya devam eder veya ANLA Plus/Pro ile öncelikli devam edebilirsiniz.",
+          retryable: true,
+          retryAfterSeconds: 3600
+        });
+      }
+    }
+  }
+
   // 3. Kullanıcı pencerelerini normalize et
   const normalizedQuota = normalizeQuotaWindows(input.userQuota, nowMs);
 

@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { CostGuardConfig } from "../config/costGuardConfig";
+import { CostGuardConfig, estimateOperationCostUsd } from "../config/costGuardConfig";
 import { optimizeTextForAiProvider } from "../cost/ocrTextOptimizer";
 import { estimateInputTokens } from "../cost/tokenBudget";
 import { GatewayError } from "../errors/gatewayErrors";
@@ -7,6 +7,7 @@ import { ReservationStore } from "../operations/reservationService";
 import { ProviderGenerationResult, ServerAiProvider } from "../providers/aiProvider";
 import { ResolvedIdentityKeys } from "../security/identityFingerprint";
 import { sanitizeTextForAiProvider } from "../security/privacyShield";
+import { emitSafeTelemetryEvent } from "../telemetry/structuredTelemetry";
 import {
   AnalysisOperationType,
   AnalysisRequestPayload,
@@ -135,30 +136,45 @@ export class AnalysisGatewayService {
 
     // 2. Süresi dolmuş eski rezervasyonları kurtar ve atomik rezervasyon oluştur
     await this.store.recoverExpiredReservations(auth.uid, nowMs, auth.identityKeys);
-    const reservation = await this.store.reserveAtomically({
-      uid: auth.uid,
-      identityKeys: auth.identityKeys,
-      operationId: validated.operationId,
-      operationType: validated.operationType,
-      requestFingerprint: validated.requestFingerprint,
-      documentFingerprint: validated.serverDocumentFingerprint,
-      secondaryDocumentFingerprint: validated.secondaryServerDocumentFingerprint,
-      comparisonPairFingerprint: validated.comparisonPairFingerprint,
-      clientReportedHash: validated.clientReportedHash,
-      secondaryClientReportedHash: validated.secondaryClientReportedHash,
-      isIntermediateChunk: validated.isIntermediateChunk,
-      documentGroupId: validated.documentGroupId,
-      chunkIndex: validated.chunkIndex,
-      totalChunks: validated.totalChunks,
-      isFinalSynthesis: validated.isFinalSynthesis,
-      reportedPageCount: validated.reportedPageCount,
-      estimatedInputTokens,
-      totalInputChars: validated.totalInputChars,
-      pageCount: validated.pageCount,
-      providerName: this.provider.providerName,
-      modelName: this.config.economicModel,
-      nowMs
-    });
+    let reservation: Awaited<ReturnType<ReservationStore["reserveAtomically"]>>;
+    try {
+      reservation = await this.store.reserveAtomically({
+        uid: auth.uid,
+        identityKeys: auth.identityKeys,
+        operationId: validated.operationId,
+        operationType: validated.operationType,
+        requestFingerprint: validated.requestFingerprint,
+        documentFingerprint: validated.serverDocumentFingerprint,
+        secondaryDocumentFingerprint: validated.secondaryServerDocumentFingerprint,
+        comparisonPairFingerprint: validated.comparisonPairFingerprint,
+        clientReportedHash: validated.clientReportedHash,
+        secondaryClientReportedHash: validated.secondaryClientReportedHash,
+        isIntermediateChunk: validated.isIntermediateChunk,
+        documentGroupId: validated.documentGroupId,
+        chunkIndex: validated.chunkIndex,
+        totalChunks: validated.totalChunks,
+        isFinalSynthesis: validated.isFinalSynthesis,
+        reportedPageCount: validated.reportedPageCount,
+        estimatedInputTokens,
+        totalInputChars: validated.totalInputChars,
+        pageCount: validated.pageCount,
+        providerName: this.provider.providerName,
+        modelName: this.config.economicModel,
+        nowMs
+      });
+    } catch (reserveErr) {
+      if (reserveErr instanceof GatewayError) {
+        emitSafeTelemetryEvent(
+          reserveErr.code === "QUOTA_EXHAUSTED" ? "quota_exhausted" : "ai_analysis_rejected",
+          {
+            operationType: validated.operationType,
+            errorCode: reserveErr.code,
+            pageCount: validated.pageCount ?? undefined
+          }
+        );
+      }
+      throw reserveErr;
+    }
 
     const cacheKey = this.buildScopedCacheKey({
       uid: auth.uid,
@@ -202,17 +218,29 @@ export class AnalysisGatewayService {
     }
 
     // 3. Transaction DIŞINDA Privacy Shield + anlam-korumalı OCR girdi optimizasyonu
-    const sanitizedText = optimizeTextForAiProvider(
+    const primaryOptimized = optimizeTextForAiProvider(
       sanitizeTextForAiProvider(validated.normalizedText).sanitizedText
-    ).optimizedText;
-    const sanitizedSecondaryText = validated.normalizedSecondaryText
+    );
+    const sanitizedText = primaryOptimized.optimizedText;
+    const secondaryOptimized = validated.normalizedSecondaryText
       ? optimizeTextForAiProvider(
           sanitizeTextForAiProvider(validated.normalizedSecondaryText).sanitizedText
-        ).optimizedText
+        )
       : undefined;
+    const sanitizedSecondaryText = secondaryOptimized?.optimizedText;
     const sanitizedQuestion = validated.normalizedQuestion
       ? sanitizeTextForAiProvider(validated.normalizedQuestion).sanitizedText
       : undefined;
+    const totalCharsSavedByOptimizer =
+      primaryOptimized.charsSaved + (secondaryOptimized?.charsSaved ?? 0);
+
+    emitSafeTelemetryEvent("ai_analysis_started", {
+      operationType: validated.operationType,
+      effectivePlan: reservation.effectivePlan,
+      model: this.config.economicModel,
+      pageCount: validated.pageCount ?? undefined,
+      charsSavedByOptimizer: totalCharsSavedByOptimizer
+    });
 
     let providerDispatched = false;
     let receivedProviderResult: ProviderGenerationResult | null = null;
@@ -262,6 +290,26 @@ export class AnalysisGatewayService {
         provider: aiResult.provider,
         model: aiResult.model,
         nowMs: completedAtMs
+      });
+
+      emitSafeTelemetryEvent("ai_analysis_completed", {
+        operationType: validated.operationType,
+        effectivePlan: reservation.effectivePlan,
+        provider: aiResult.provider,
+        model: aiResult.model,
+        durationMs: Math.max(0, completedAtMs - nowMs),
+        promptTokens: effectiveUsage.promptTokenCount,
+        outputTokens: effectiveUsage.candidatesTokenCount,
+        thinkingTokens: effectiveUsage.thoughtsTokenCount,
+        totalTokens: effectiveUsage.totalTokenCount,
+        estimatedCostUsd: estimateOperationCostUsd({
+          model: aiResult.model,
+          inputTokens: effectiveUsage.promptTokenCount,
+          outputTokens: effectiveUsage.candidatesTokenCount,
+          thinkingTokens: effectiveUsage.thoughtsTokenCount
+        }),
+        charsSavedByOptimizer: totalCharsSavedByOptimizer,
+        reusedExistingResult: false
       });
 
       this.putPerUserCache(cacheKey, {
@@ -317,15 +365,24 @@ export class AnalysisGatewayService {
           : null;
 
       // Başarısız veya iptal edilen işlemde benzersiz belge hakkı tüketilmez ve kilit serbest bırakılır
+      const failedAtMs = this.clock();
       await this.store.releaseFailedOrCancelled({
         uid: auth.uid,
         identityKeys: auth.identityKeys,
         operationId: validated.operationId,
         status: isCancelled ? "CANCELLED" : "FAILED",
         errorCategory: gatewayErr.code,
-        nowMs: this.clock(),
+        nowMs: failedAtMs,
         incurredUncertainProviderCost,
         conservativeUsage
+      });
+
+      emitSafeTelemetryEvent("ai_analysis_failed", {
+        operationType: validated.operationType,
+        effectivePlan: reservation.effectivePlan,
+        model: this.config.economicModel,
+        durationMs: Math.max(0, failedAtMs - nowMs),
+        errorCode: gatewayErr.code
       });
 
       throw gatewayErr;
@@ -336,9 +393,21 @@ export class AnalysisGatewayService {
     req: Parameters<ServerAiProvider["generateStructured"]>[0],
     timeoutMs: number
   ): Promise<ProviderGenerationResult> {
+    const controller = new AbortController();
+    const externalSignal = req.signal;
+    const forwardAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", forwardAbort, { once: true });
+      }
+    }
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        controller.abort();
         reject(
           new GatewayError({
             code: "PROVIDER_TIMEOUT",
@@ -351,9 +420,15 @@ export class AnalysisGatewayService {
     });
 
     try {
-      return await Promise.race([this.provider.generateStructured(req), timeoutPromise]);
+      return await Promise.race([
+        this.provider.generateStructured({ ...req, signal: controller.signal }),
+        timeoutPromise
+      ]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", forwardAbort);
+      }
     }
   }
 
