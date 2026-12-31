@@ -102,8 +102,7 @@ export function mapPlaySubscriptionV2ToEntitlement(params: {
         autoRenewing,
         needsServerAcknowledgement: false,
         currentCycleId: null,
-        userMessage:
-          "Ödemeniz Google Play tarafından onay bekliyor. Ödeme tamamlandığında aboneliğiniz otomatik etkinleşecektir."
+        userMessage: "Satın alma işleminiz henüz tamamlanmadı."
       };
 
     case "SUBSCRIPTION_STATE_ACTIVE":
@@ -118,7 +117,7 @@ export function mapPlaySubscriptionV2ToEntitlement(params: {
           autoRenewing: false,
           needsServerAcknowledgement: false,
           currentCycleId: null,
-          userMessage: "Abonelik süreniz sona erdiği için Ücretsiz plan geçerlidir."
+          userMessage: "Aboneliğinizin süresi doldu."
         };
       }
       return {
@@ -131,7 +130,7 @@ export function mapPlaySubscriptionV2ToEntitlement(params: {
         autoRenewing,
         needsServerAcknowledgement: !isAlreadyAcknowledged,
         currentCycleId: cycleId,
-        userMessage: `${tierLabel} aboneliğiniz sunucu tarafından doğrulandı ve etkinleştirildi.`
+        userMessage: `${tierLabel} aktif.`
       };
 
     case "SUBSCRIPTION_STATE_IN_GRACE_PERIOD":
@@ -235,7 +234,7 @@ export function mapPlaySubscriptionV2ToEntitlement(params: {
         autoRenewing: false,
         needsServerAcknowledgement: false,
         currentCycleId: null,
-        userMessage: "Aboneliğinizin süresi dolduğu için Ücretsiz plan geçerlidir."
+        userMessage: "Aboneliğinizin süresi doldu."
       };
   }
 }

@@ -161,6 +161,31 @@ function buildGatewayAuthContext(request: {
   };
 }
 
+function buildOptionalIdentityGatewayAuthContext(request: {
+  auth?: { uid?: string; token?: Record<string, unknown> } | null;
+  app?: unknown;
+}) {
+  const verifiedIdentity = extractVerifiedAuthIdentity(request.auth);
+  const appCheckVerified = Boolean(request.app) || IS_SAFE_LOCAL_DEMO_EMULATOR;
+  const keyRing = readBoundQuotaHmacKeyRing();
+  const identityKeys =
+    verifiedIdentity.uid && keyRing
+      ? resolveIdentityKeys({
+          identity: verifiedIdentity,
+          keyRing,
+          requireVerifiedEmailForFreeQuota:
+            ACTIVE_RUNTIME_CONFIG.requireVerifiedEmailForFreeQuota
+        })
+      : undefined;
+
+  return {
+    uid: verifiedIdentity.uid,
+    appCheckVerified,
+    identityKeys,
+    authTimeSeconds: verifiedIdentity.authTimeSeconds
+  };
+}
+
 function createQuotaGatewayService(): AnalysisGatewayService {
   const db = getFirestore();
   const store = new FirestoreReservationStore(db, ACTIVE_RUNTIME_CONFIG);
@@ -437,17 +462,17 @@ export const onAuthUserDeletedCleanup = functionsV1
   });
 
 // FAZ 6 + V12: Sunucu yetkili Google Play satın alma doğrulama geçidi.
-// En az yetki ilkesi: GEMINI_API_KEY sırrına ASLA erişmez; QUOTA_IDENTITY_HMAC_KEY yalnızca
-// silinip aynı doğrulanmış kimlikle yeniden oluşturulan hesapların ücretli aboneliğini güvenle
-// geri yüklemek (Identity-Bound Safe Restore) için kullanılır. Ham purchaseToken/e-posta loglanmaz.
+// En az yetki ilkesi: GEMINI_API_KEY sırrına ASLA erişmez; ayrıca QUOTA_IDENTITY_HMAC_KEY
+// henüz canlı Secret Manager'da tanımlı değilken normal abonelik doğrulama ve geri yükleme
+// akışını bloke etmez (anahtar mevcutsa Identity-Bound Safe Restore otomatik etkinleşir).
 export const verifyGooglePlayPurchaseGateway = onCall(
-  IDENTITY_LEDGER_CALLABLE_OPTIONS,
+  CALLABLE_OPTIONS,
   async (request) => {
     const service = createBillingVerificationService();
     const payload = (request.data ?? {}) as VerifyGooglePlayPurchasePayload;
 
     try {
-      const authCtx = buildGatewayAuthContext(request);
+      const authCtx = buildOptionalIdentityGatewayAuthContext(request);
       logger.info("verifyGooglePlayPurchaseGateway invoked", {
         productId: typeof payload.productId === "string" ? payload.productId : "UNKNOWN",
         hasOperationId: Boolean(payload.operationId)

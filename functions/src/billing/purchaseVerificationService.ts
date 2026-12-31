@@ -403,7 +403,7 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
         throw new GatewayError({
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
-            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
+            "Bu satın alma başka bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         });
       }
       restoredFromDeletedUid = existingOwner.uid;
@@ -427,7 +427,7 @@ export class InMemoryBillingVerificationStore implements BillingVerificationStor
         throw new GatewayError({
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
-            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
+            "Bu satın alma başka bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         });
       }
     }
@@ -979,7 +979,7 @@ export class PurchaseVerificationService {
         throw new GatewayError({
           code: "PURCHASE_TOKEN_OWNERSHIP_CONFLICT",
           userMessage:
-            "Bu abonelik farklı bir ANLA hesabıyla ilişkilendirilmiş olabilir."
+            "Bu satın alma başka bir ANLA hesabıyla ilişkilendirilmiş olabilir."
         });
       }
     }
@@ -1112,6 +1112,7 @@ export class PurchaseVerificationService {
       productId: validated.productId,
       verificationStatus: mapped.verificationStatus,
       effectivePlan: applied.effectivePlan,
+      isTestPurchase: Boolean(playResult.isTestPurchase),
       acknowledgedByServer,
       reusedExisting: applied.reusedExisting
     });

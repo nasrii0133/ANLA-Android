@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  classifyUpstreamMessageSafely,
   GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE,
   GooglePlayDeveloperApiClient,
   GooglePlaySubscriptionV2Result,
+  parseGooglePlaySubscriptionV2Response,
   PlayApiDiagnosticEvent,
   PlaySubscriptionsApiClient,
   UnconfiguredPlaySubscriptionsApiClient,
@@ -972,6 +974,145 @@ describe("FAZ 6 — Google Play Billing Server Verification & RTDN Unit Suite", 
     );
     assert.equal(retried.effectivePlan, "PRO");
     assert.equal(retried.acknowledgedByServer, true);
+    assert.equal(retried.userMessage, "ANLA Pro aktif.");
     assert.equal(store.purchaseTokens.get(sha256BillingHash(unackToken))?.acknowledgedByServer, true);
+  });
+
+  it("11. License Test aboneliği (testPurchase: {}), Cloud Run enforce_scopes=true kurtarma, idempotent acknowledge ve güvenli hata sınıflandırması", async () => {
+    // 1. License Test SubscriptionPurchaseV2 yanıtı isTestPurchase=true olarak ayrıştırılır ve PLUS (100 belge) aktif olur
+    const parsedLicenseTest = parseGooglePlaySubscriptionV2Response({
+      kind: "androidpublisher#subscriptionPurchaseV2",
+      regionCode: "TR",
+      startTime: new Date(NOW - 60_000).toISOString(),
+      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+      acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
+      latestOrderId: "GPA.3399-1111-2222-33333",
+      testPurchase: {},
+      lineItems: [
+        {
+          productId: ANLA_PRODUCT_ID_PLUS,
+          expiryTime: new Date(NOW + 5 * 60_000).toISOString(),
+          autoRenewingPlan: { autoRenewEnabled: true },
+          offerDetails: { basePlanId: "anla-plus-monthly" }
+        }
+      ]
+    });
+    assert.equal(parsedLicenseTest.isTestPurchase, true);
+    assert.equal(parsedLicenseTest.subscriptionState, "SUBSCRIPTION_STATE_ACTIVE");
+    assert.equal(parsedLicenseTest.lineItems[0].productId, ANLA_PRODUCT_ID_PLUS);
+
+    const store = new InMemoryBillingVerificationStore(DEFAULT_COST_GUARD_CONFIG);
+    const api = new MockPlaySubscriptionsApiClient(parsedLicenseTest);
+    const service = new PurchaseVerificationService(store, api, DEFAULT_COST_GUARD_CONFIG, () => NOW);
+
+    const verifiedTest = await service.verifyGooglePlayPurchase(
+      { uid: "user_license_tester", appCheckVerified: true },
+      {
+        operationId: "bill_license_test_01",
+        packageName: ANLA_ANDROID_PACKAGE_NAME,
+        productId: ANLA_PRODUCT_ID_PLUS,
+        purchaseToken: "tok_license_test_1234567890ab"
+      }
+    );
+    assert.equal(verifiedTest.effectivePlan, "PLUS");
+    assert.equal(verifiedTest.verificationStatus, "ACTIVE");
+    assert.equal(verifiedTest.acknowledgedByServer, true);
+    assert.equal(verifiedTest.userMessage, "ANLA Plus aktif.");
+    assert.equal(verifiedTest.quotaSnapshot.plusMonthlyDocumentLimit, 100);
+
+    // 2. Cloud Run metadata sunucusu androidpublisher kapsamını atladıysa enforce_scopes=true ile 1 kez otomatik kurtarır
+    const seenAuthHeaders: string[] = [];
+    const selfHealingClient = new GooglePlayDeveloperApiClient({
+      accessTokenProvider: async () => "token_missing_play_scope",
+      tokenDiagnosticsProvider: async () => ({
+        tokenHasAndroidPublisherScope: false,
+        tokenHasCloudPlatformScope: true,
+        tokenScopeCount: 1,
+        tokenPrincipalType: "COMPUTE_DEFAULT"
+      }),
+      enforcedScopeTokenProvider: async () => "token_with_androidpublisher_scope",
+      fetchImpl: (async (_url: string, init?: RequestInit) => {
+        const authHeader = (init?.headers as Record<string, string>)?.Authorization || "";
+        seenAuthHeaders.push(authHeader);
+        if (authHeader === "Bearer token_missing_play_scope") {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 401,
+                status: "UNAUTHENTICATED",
+                message: "Request had insufficient authentication scopes."
+              }
+            }),
+            { status: 401, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+            acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+            testPurchase: {},
+            lineItems: [
+              {
+                productId: ANLA_PRODUCT_ID_PLUS,
+                expiryTime: new Date(NOW + 300_000).toISOString(),
+                autoRenewingPlan: { autoRenewEnabled: true }
+              }
+            ]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }) as unknown as typeof fetch
+    });
+
+    const recovered = await selfHealingClient.getSubscriptionV2({
+      packageName: ANLA_ANDROID_PACKAGE_NAME,
+      purchaseToken: VALID_TOKEN,
+      timeoutMs: 2000
+    });
+    assert.equal(seenAuthHeaders.length, 2);
+    assert.equal(seenAuthHeaders[0], "Bearer token_missing_play_scope");
+    assert.equal(seenAuthHeaders[1], "Bearer token_with_androidpublisher_scope");
+    assert.equal(recovered.subscriptionState, "SUBSCRIPTION_STATE_ACTIVE");
+    assert.equal(recovered.isTestPurchase, true);
+
+    // 3. Idempotent acknowledge: Google Play zaten onaylı aboneliğe HTTP 400 dönse de hata vermez
+    const alreadyAckClient = new GooglePlayDeveloperApiClient({
+      accessTokenProvider: async () => "tok_ok",
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: "The subscription purchase has already been acknowledged."
+            }
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        )) as unknown as typeof fetch
+    });
+    const ackRes = await alreadyAckClient.acknowledgeSubscription({
+      packageName: ANLA_ANDROID_PACKAGE_NAME,
+      subscriptionId: ANLA_PRODUCT_ID_PLUS,
+      purchaseToken: VALID_TOKEN,
+      timeoutMs: 2000
+    });
+    assert.equal(ackRes.acknowledged, true);
+
+    // 4. Güvenli upstreamMessageCategory sınıflandırması (ham hata metni asla sızmaz)
+    assert.equal(
+      classifyUpstreamMessageSafely("The current user has insufficient permissions to perform the requested operation."),
+      "INSUFFICIENT_PERMISSIONS"
+    );
+    assert.equal(
+      classifyUpstreamMessageSafely("The project id used to call the Google Play Developer API has not been linked."),
+      "PROJECT_NOT_LINKED"
+    );
+    assert.equal(
+      classifyUpstreamMessageSafely("Google Play Android Developer API has not been used in project."),
+      "API_NOT_ENABLED"
+    );
+    assert.equal(
+      classifyUpstreamMessageSafely("Request had insufficient authentication scopes."),
+      "INSUFFICIENT_SCOPE"
+    );
   });
 });

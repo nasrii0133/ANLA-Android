@@ -39,6 +39,7 @@ export interface GooglePlaySubscriptionV2Result {
   readonly linkedPurchaseToken: string | null;
   readonly obfuscatedExternalAccountId: string | null;
   readonly isRevokedOrRefunded: boolean;
+  readonly isTestPurchase?: boolean;
   readonly lineItems: readonly GooglePlaySubscriptionLineItem[];
   readonly startTimeMs: number | null;
 }
@@ -70,6 +71,33 @@ export type PlayApiDiagnosticCategory =
   | "TRANSIENT_PLAY_ERROR"
   | "CONFIGURATION_MISMATCH";
 
+export type UpstreamMessageCategory =
+  | "INSUFFICIENT_PERMISSIONS"
+  | "PROJECT_NOT_LINKED"
+  | "API_NOT_ENABLED"
+  | "INVALID_CREDENTIALS"
+  | "INSUFFICIENT_SCOPE"
+  | "SUBSCRIPTION_NOT_FOUND"
+  | "PACKAGE_NOT_FOUND"
+  | "INVALID_TOKEN"
+  | "ALREADY_ACKNOWLEDGED"
+  | "OTHER"
+  | "UNKNOWN";
+
+export type TokenPrincipalCategory =
+  | "COMPUTE_DEFAULT"
+  | "FIREBASE_ADMINSDK"
+  | "APPSPOT_DEFAULT"
+  | "OTHER"
+  | "UNKNOWN";
+
+export interface SafeAccessTokenDiagnostics {
+  readonly tokenHasAndroidPublisherScope: boolean | null;
+  readonly tokenHasCloudPlatformScope: boolean | null;
+  readonly tokenScopeCount: number | null;
+  readonly tokenPrincipalType: TokenPrincipalCategory;
+}
+
 export interface PlayApiDiagnosticEvent {
   readonly operation: "GET_SUBSCRIPTION_V2" | "ACKNOWLEDGE_SUBSCRIPTION";
   readonly diagnosticCategory: PlayApiDiagnosticCategory;
@@ -78,11 +106,14 @@ export interface PlayApiDiagnosticEvent {
   readonly upstreamStatus: string;
   readonly upstreamReason: string;
   readonly upstreamDomain: string;
+  readonly upstreamMessageCategory?: UpstreamMessageCategory;
+  readonly tokenDiagnostics?: SafeAccessTokenDiagnostics;
+  readonly retriedWithEnforcedScope?: boolean;
   readonly durationMs: number;
 }
 
 export const USER_FACING_BILLING_VERIFY_TEMP_ERROR =
-  "Abonelik bilgilerinizi şu anda doğrulayamıyoruz. Lütfen tekrar deneyin.";
+  "Google Play aboneliğinizi tespit ettik. Doğrulama şu anda tamamlanamadı. Lütfen tekrar deneyin.";
 
 /**
  * Fail-closed varsayılan istemci: Google Play Developer API doğrulama yetkisi
@@ -142,11 +173,15 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
   public readonly isConfigured = true;
 
   private readonly accessTokenProvider: () => Promise<string>;
+  private readonly enforcedScopeTokenProvider?: () => Promise<string | null>;
+  private readonly tokenDiagnosticsProvider?: (token: string) => Promise<SafeAccessTokenDiagnostics>;
   private readonly fetchImpl: FetchLike;
   private readonly onDiagnosticEvent?: (event: PlayApiDiagnosticEvent) => void;
 
   constructor(options?: {
     accessTokenProvider?: () => Promise<string>;
+    enforcedScopeTokenProvider?: () => Promise<string | null>;
+    tokenDiagnosticsProvider?: (token: string) => Promise<SafeAccessTokenDiagnostics>;
     fetchImpl?: FetchLike;
     onDiagnosticEvent?: (event: PlayApiDiagnosticEvent) => void;
   }) {
@@ -181,6 +216,16 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
         return token;
       });
     this.fetchImpl = options?.fetchImpl ?? fetch;
+    this.enforcedScopeTokenProvider =
+      options?.enforcedScopeTokenProvider ??
+      (options?.accessTokenProvider
+        ? undefined
+        : () => fetchEnforcedScopeMetadataToken(this.fetchImpl));
+    this.tokenDiagnosticsProvider =
+      options?.tokenDiagnosticsProvider ??
+      (options?.accessTokenProvider
+        ? undefined
+        : (tok) => inspectAccessTokenSafely(tok, this.fetchImpl));
     this.onDiagnosticEvent = options?.onDiagnosticEvent;
   }
 
@@ -243,6 +288,7 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
     body?: Record<string, unknown>;
     timeoutMs: number;
     allowEmptyBody?: boolean;
+    retriedWithEnforcedScope?: boolean;
   }): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1000, params.timeoutMs));
@@ -262,6 +308,39 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
 
       if (!response.ok) {
         const upstreamDiag = await extractSafeGoogleApiErrorDiagnostics(response);
+
+        // Idempotent acknowledge: Google Play zaten onaylı kayda 400 dönerse başarılı kabul et.
+        if (
+          params.operation === "ACKNOWLEDGE_SUBSCRIPTION" &&
+          response.status === 400 &&
+          upstreamDiag.messageCategory === "ALREADY_ACKNOWLEDGED"
+        ) {
+          return {};
+        }
+
+        let tokenDiag: SafeAccessTokenDiagnostics | undefined;
+        if (response.status === 401 || response.status === 403) {
+          if (this.tokenDiagnosticsProvider) {
+            tokenDiag = await this.tokenDiagnosticsProvider(params.accessToken);
+          }
+          // Cloud Run metadata sunucusu androidpublisher kapsamını atladıysa enforce_scopes=true ile 1 kez kurtar.
+          if (
+            !params.retriedWithEnforcedScope &&
+            tokenDiag?.tokenHasAndroidPublisherScope === false &&
+            this.enforcedScopeTokenProvider
+          ) {
+            const enforcedToken = await this.enforcedScopeTokenProvider();
+            if (enforcedToken && enforcedToken !== params.accessToken) {
+              clearTimeout(timer);
+              return await this.executeJsonRequest({
+                ...params,
+                accessToken: enforcedToken,
+                retriedWithEnforcedScope: true
+              });
+            }
+          }
+        }
+
         const diagnosticCategory = classifyPlayHttpStatus(response.status);
         const event: PlayApiDiagnosticEvent = {
           operation: params.operation,
@@ -271,6 +350,9 @@ export class GooglePlayDeveloperApiClient implements PlaySubscriptionsApiClient 
           upstreamStatus: upstreamDiag.status,
           upstreamReason: upstreamDiag.reason,
           upstreamDomain: upstreamDiag.domain,
+          upstreamMessageCategory: upstreamDiag.messageCategory,
+          ...(tokenDiag ? { tokenDiagnostics: tokenDiag } : {}),
+          ...(params.retriedWithEnforcedScope ? { retriedWithEnforcedScope: true } : {}),
           durationMs: Math.max(0, Date.now() - startedAtMs)
         };
         this.onDiagnosticEvent?.(event);
@@ -377,6 +459,124 @@ function classifyPlayHttpStatus(status: number): PlayApiDiagnosticCategory {
   return "TRANSIENT_PLAY_ERROR";
 }
 
+export function classifyUpstreamMessageSafely(rawMessage: unknown): UpstreamMessageCategory {
+  if (typeof rawMessage !== "string" || !rawMessage.trim()) return "UNKNOWN";
+  const lower = rawMessage.toLowerCase();
+  if (lower.includes("already been acknowledged") || lower.includes("already acknowledged")) {
+    return "ALREADY_ACKNOWLEDGED";
+  }
+  if (lower.includes("insufficient permissions") || lower.includes("does not have permission")) {
+    return "INSUFFICIENT_PERMISSIONS";
+  }
+  if (lower.includes("not linked") || lower.includes("not been linked") || lower.includes("project not linked")) {
+    return "PROJECT_NOT_LINKED";
+  }
+  if (lower.includes("has not been used") || lower.includes("api is not enabled") || lower.includes("service disabled")) {
+    return "API_NOT_ENABLED";
+  }
+  if (lower.includes("insufficient authentication scopes") || lower.includes("scope")) {
+    return "INSUFFICIENT_SCOPE";
+  }
+  if (lower.includes("invalid credentials") || lower.includes("invalid authentication") || lower.includes("unauthenticated")) {
+    return "INVALID_CREDENTIALS";
+  }
+  if (lower.includes("package") && lower.includes("not found")) {
+    return "PACKAGE_NOT_FOUND";
+  }
+  if (lower.includes("subscription") && (lower.includes("not found") || lower.includes("expired"))) {
+    return "SUBSCRIPTION_NOT_FOUND";
+  }
+  if (lower.includes("purchase token") || lower.includes("invalid value")) {
+    return "INVALID_TOKEN";
+  }
+  return "OTHER";
+}
+
+async function fetchEnforcedScopeMetadataToken(fetchImpl: FetchLike): Promise<string | null> {
+  if (!process.env.K_SERVICE && !process.env.GCE_METADATA_HOST) {
+    return null;
+  }
+  const baseHost = process.env.GCE_METADATA_HOST?.trim() || "metadata.google.internal";
+  const prefix = /^https?:\/\//.test(baseHost) ? baseHost : `http://${baseHost}`;
+  const url =
+    `${prefix}/computeMetadata/v1/instance/service-accounts/default/token` +
+    `?enforce_scopes=true&scopes=${encodeURIComponent(GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetchImpl(url, {
+      method: "GET",
+      headers: { "Metadata-Flavor": "Google" },
+      signal: controller.signal
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { access_token?: unknown };
+    return typeof data?.access_token === "string" && data.access_token.trim()
+      ? data.access_token.trim()
+      : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function inspectAccessTokenSafely(
+  accessToken: string,
+  fetchImpl: FetchLike
+): Promise<SafeAccessTokenDiagnostics> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetchImpl("https://oauth2.googleapis.com/tokeninfo", {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json"
+      },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return {
+        tokenHasAndroidPublisherScope: null,
+        tokenHasCloudPlatformScope: null,
+        tokenScopeCount: null,
+        tokenPrincipalType: "UNKNOWN"
+      };
+    }
+    const info = (await res.json()) as { scope?: unknown; email?: unknown };
+    const scopes =
+      typeof info.scope === "string"
+        ? info.scope.split(/\s+/).map((s) => s.trim()).filter(Boolean)
+        : [];
+    const email = typeof info.email === "string" ? info.email.toLowerCase() : "";
+    const principalType: TokenPrincipalCategory = email.endsWith("-compute@developer.gserviceaccount.com")
+      ? "COMPUTE_DEFAULT"
+      : email.startsWith("firebase-adminsdk")
+        ? "FIREBASE_ADMINSDK"
+        : email.endsWith("@appspot.gserviceaccount.com")
+          ? "APPSPOT_DEFAULT"
+          : email
+            ? "OTHER"
+            : "UNKNOWN";
+    return {
+      tokenHasAndroidPublisherScope: scopes.includes(GOOGLE_PLAY_ANDROIDPUBLISHER_SCOPE),
+      tokenHasCloudPlatformScope: scopes.includes("https://www.googleapis.com/auth/cloud-platform"),
+      tokenScopeCount: scopes.length,
+      tokenPrincipalType: principalType
+    };
+  } catch {
+    return {
+      tokenHasAndroidPublisherScope: null,
+      tokenHasCloudPlatformScope: null,
+      tokenScopeCount: null,
+      tokenPrincipalType: "UNKNOWN"
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Google Play Developer API non-2xx JSON gövdesinden yalnızca güvenli, kişisel veri ve
  * token içermeyen kısa durum/neden kodlarını çıkarır (ham mesaj/token ASLA loglanmaz).
@@ -385,6 +585,7 @@ async function extractSafeGoogleApiErrorDiagnostics(response: Response): Promise
   readonly status: string;
   readonly reason: string;
   readonly domain: string;
+  readonly messageCategory: UpstreamMessageCategory;
 }> {
   const safeToken = (val: unknown): string => {
     if (typeof val !== "string") return "UNKNOWN";
@@ -395,12 +596,13 @@ async function extractSafeGoogleApiErrorDiagnostics(response: Response): Promise
   try {
     const rawText = await response.text();
     if (!rawText || !rawText.trim()) {
-      return { status: "UNKNOWN", reason: "UNKNOWN", domain: "UNKNOWN" };
+      return { status: "UNKNOWN", reason: "UNKNOWN", domain: "UNKNOWN", messageCategory: "UNKNOWN" };
     }
     const parsed = JSON.parse(rawText) as {
       error?: {
         status?: unknown;
-        errors?: Array<{ reason?: unknown; domain?: unknown }>;
+        message?: unknown;
+        errors?: Array<{ reason?: unknown; domain?: unknown; message?: unknown }>;
         details?: Array<{ reason?: unknown; domain?: unknown }>;
       };
     };
@@ -413,10 +615,11 @@ async function extractSafeGoogleApiErrorDiagnostics(response: Response): Promise
     return {
       status: safeToken(errObj?.status),
       reason: safeToken(firstErr?.reason ?? firstDetail?.reason),
-      domain: safeToken(firstErr?.domain ?? firstDetail?.domain)
+      domain: safeToken(firstErr?.domain ?? firstDetail?.domain),
+      messageCategory: classifyUpstreamMessageSafely(errObj?.message ?? firstErr?.message)
     };
   } catch {
-    return { status: "UNPARSEABLE", reason: "UNKNOWN", domain: "UNKNOWN" };
+    return { status: "UNPARSEABLE", reason: "UNKNOWN", domain: "UNKNOWN", messageCategory: "UNKNOWN" };
   }
 }
 
@@ -498,6 +701,8 @@ export function parseGooglePlaySubscriptionV2Response(
     });
   }
 
+  const isTestPurchase = Boolean(raw.testPurchase && typeof raw.testPurchase === "object");
+
   return {
     subscriptionState,
     acknowledgementState,
@@ -505,6 +710,7 @@ export function parseGooglePlaySubscriptionV2Response(
     linkedPurchaseToken,
     obfuscatedExternalAccountId,
     isRevokedOrRefunded: hasRevocationSignal,
+    isTestPurchase,
     lineItems,
     startTimeMs: parseIsoTimestampMs(raw.startTime)
   };
